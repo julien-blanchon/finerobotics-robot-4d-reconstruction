@@ -111,12 +111,10 @@ class SilhouetteConfig:
     # image diagonal
     arm_visible: float = 0.5
     pass_spread: float = 0.25
-    # Two disjoint halves of the sampled episodes, fitted alone, must agree within these (m,
-    # degrees): one placement, and frames that pin it
-    agree_position: float = 0.02
-    agree_orientation_deg: float = 1.5
-    # The episodes' own cameras must lie within this median distance (m) of the setup's
-    pass_scatter: float = 0.04
+    # The episodes' own cameras (each refined alone) must lie within this median distance (m)
+    # of the setup's: clicks against it gave AUC 0.85 (lane02) / 0.65 (5b28), against 0.43
+    # for IoU, 0.54-0.72 for two disjoint halves' agreement
+    pass_scatter: float = 0.03
 
 
 @dataclass(frozen=True, slots=True)

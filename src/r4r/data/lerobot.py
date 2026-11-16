@@ -34,7 +34,7 @@ from .priors import (
     load_episode_record,
     load_priors,
 )
-from .tables import Column, LeRobotTables
+from .tables import Column, EpisodeFiles, LeRobotTables
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -90,7 +90,11 @@ def robot_record(root: Path) -> JsonObject:
 
 @functools.cache
 def _root(root: Path) -> _Root:
-    """A dataset root opened once per process (episodes of a run reuse its reads)."""
+    """A dataset root opened once per process (episodes of a run reuse its reads).
+
+    A root without `meta/robot.json` (kai0, robocasa365, robotwin-unified) gets the default
+    record of `robot_record`: its priors then name the description and every joint.
+    """
 
     robot = robot_record(root)
     priors = load_priors(root)
@@ -113,7 +117,7 @@ def _groups(root: Path) -> tuple[np.ndarray, list[str | None]]:
     episodes = next(iter(statistics.values()))[0]
     names = np.full(len(episodes), None, dtype=object)
     for name, conditions in matches.items():  # file order: the first matching group takes it
-        inside = np.equal(names, None)
+        inside = np.array([n is None for n in names], dtype=bool)
         for match in conditions:
             inside &= match.matches(statistics[match.stat][1])
         names[inside] = name
@@ -207,7 +211,7 @@ def load_episode(
         if not tables.features[key].get("info", {}).get("is_depth_map", False)
         and not priors.cameras.get(camera_name(key), CameraPrior()).ignore
     ]
-    feature = priors.state_feature or robot["state"]["feature"]
+    feature = priors.state_feature or _state_feature(robot)
     every = tables.rows(episode, _needed(keys, feature, priors, record))
     timestamps = cast("Tensor", every["timestamp"])[::stride].tolist()
 
@@ -218,11 +222,16 @@ def load_episode(
         name = camera_name(key)
         prior = priors.cameras.get(name, CameraPrior())
         info = tables.features[key].get("info", {})
-        height, width = tables.features[key]["shape"][:2]
+        height, width = prior.image_size(tuple(tables.features[key]["shape"][:2]))
         frames = torch.empty(0, 3, 0, 0)
         if decode is None or name in decode:
             assert files is not None
-            frames = _decode(*files.videos[key], timestamps, tables.fps)
+            if prior.cropped:  # frame by frame: whole 4K frames of an episode do not fit
+                times = files.times(key, timestamps)
+                tolerance = 0.5 * files.rates.get(key, 1.0) / tables.fps
+                frames = seek_frames(files.videos[key][0], times, tolerance, view=prior)
+            else:
+                frames = _decode(files, key, timestamps, tables.fps)
             height, width = frames.shape[-2:]
         stream = _camera(key, info, links.get(key), prior, frames, (height, width))
         if record is not None and name in record.intrinsics:
@@ -321,15 +330,16 @@ def _world_cameras(
 
 
 def _decode(
-    path: Path, start: float, timestamps: list[float], fps: float
+    files: EpisodeFiles, key: str, timestamps: list[float], fps: float
 ) -> Tensor[[int, *RGB, int, int]]:
-    """uint8 frames of a video file at `start + t` for each episode timestamp `t` (seconds),
-    each within half a frame period."""
+    """uint8 frames of video `key` at each episode timestamp `t` (seconds), each within half a
+    frame period (at the video's own rate, `EpisodeFiles.rates`)."""
 
     from lerobot.datasets.video_utils import decode_video_frames
 
-    times = [start + t for t in timestamps]
-    return decode_video_frames(path, times, 1 / fps / 2, "pyav", return_uint8=True)
+    tolerance = files.rates.get(key, 1.0) / fps / 2
+    times = files.times(key, timestamps)
+    return decode_video_frames(files.videos[key][0], times, tolerance, "pyav", return_uint8=True)
 
 
 def keyframes(
@@ -338,23 +348,49 @@ def keyframes(
     """uint8 frames of `cameras` at the episode's frame indices `frames` only, each decoded from
     the nearest key frame before it: a few frames cost a few GOPs, not the whole video."""
 
-    tables = _root(root).tables
+    opened = _root(root)
+    tables = opened.tables
     files = tables.files(episode)
     timestamps = cast("Tensor", tables.rows(episode, ["timestamp"])["timestamp"])
     out = {}
     for name in cameras:
-        path, start = files.videos[video_key(list(files.videos), name)]
-        times = [start + float(timestamps[f]) for f in frames]
-        out[name] = seek_frames(path, times, 0.5 / tables.fps)
+        key = video_key(list(files.videos), name)
+        times = files.times(key, [float(timestamps[f]) for f in frames])
+        tolerance = 0.5 * files.rates.get(key, 1.0) / tables.fps
+        # A camera's crop and size are dataset-level (not per group or station)
+        view = opened.priors.cameras.get(name)
+        out[name] = seek_frames(files.videos[key][0], times, tolerance, view=view)
     return out
 
 
+def camera_view(image: np.ndarray, prior: CameraPrior | None) -> np.ndarray:
+    """A decoded frame `[H, W, 3]` as the camera sees it: its priors' `crop`, then `size`."""
+
+    if prior is None or not prior.cropped:
+        return image
+    import cv2
+
+    if prior.crop is not None:
+        x, y, w, h = prior.crop
+        if y + h > image.shape[0] or x + w > image.shape[1]:
+            raise ValueError(f"crop {prior.crop} outside a {image.shape[1]}×{image.shape[0]} video")
+        image = image[y : y + h, x : x + w]
+    if prior.size is not None and tuple(prior.size) != (image.shape[1], image.shape[0]):
+        image = cv2.resize(image, tuple(prior.size), interpolation=cv2.INTER_AREA)
+    return image
+
+
 def seek_frames(
-    path: Path, times: Sequence[float], tolerance: float, gap: float = 1.0
+    path: Path,
+    times: Sequence[float],
+    tolerance: float,
+    gap: float = 1.0,
+    view: CameraPrior | None = None,
 ) -> Tensor[[int, *RGB, int, int]]:
     """uint8 RGB frames of a video file at increasing `times` (seconds): the first frame at or
     after `time − tolerance` for each. Decoding seeks to the key frame before a time, then runs
-    forward; a time less than `gap` seconds ahead is reached by decoding on, without a seek."""
+    forward; a time less than `gap` seconds ahead is reached by decoding on, without a seek.
+    `view`: a camera prior whose `crop` and `size` apply to every frame as it is decoded."""
 
     import av
     import numpy as np
@@ -362,6 +398,8 @@ def seek_frames(
     images = []
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
+        if view is not None and view.cropped:
+            stream.thread_type = "AUTO"  # large (4K) videos: decode on several threads
         base = float(stream.time_base or 1.0)
         decoded = None  # the open decoder and the time of its last frame
         for time in times:
@@ -376,7 +414,7 @@ def seek_frames(
                     break
             if image is None:
                 raise ValueError(f"{path}: no frame at {time:.3f} s")
-            images.append(image.to_ndarray(format="rgb24"))
+            images.append(camera_view(image.to_ndarray(format="rgb24"), view))
     return rearrange(torch.from_numpy(np.stack(images)), "n h w c -> n c h w")
 
 
@@ -476,7 +514,15 @@ def _description(root: Path, robot: JsonObject, priors: DatasetPriors) -> Path:
 
     if priors.description:
         return PRIORS / priors.description
+    if "urdf" not in robot:
+        raise ValueError(f"{root}: no meta/robot.json description: the priors must name one")
     return root / "meta" / robot["urdf"]
+
+
+def _state_feature(robot: JsonObject) -> str:
+    """The joint-state feature `robot.json` names (`observation.state` without one)."""
+
+    return robot.get("state", {}).get("feature", "observation.state")
 
 
 def _columns(rows: Mapping[str, Tensor], feature: str | tuple[str, ...]) -> Tensor[[int, int]]:
@@ -552,7 +598,7 @@ def _camera(
     return CameraStream(
         name=camera_name(key),
         frames=frames,
-        role=info.get("camera.role", "other"),
+        role=prior.role or info.get("camera.role", "other"),
         moving=moving,
         mount=mount,
         side=info.get("camera.side"),
@@ -564,28 +610,30 @@ def _camera(
 def _joints(robot: JsonObject, replaced: frozenset[str] = frozenset()) -> tuple[JointMap, ...]:
     """Arm joints and gripper joints of every arm in `robot.json`, in the description's units.
 
-    A joint's `joint_ranges` entry (column range → joint range) applies to any joint; without
-    one, degrees are converted to radians. `normalised_percent` has no fixed mapping (it
-    depends on each robot's calibration): such joints need a mapping in the dataset's priors.
-    Joints in `replaced` (set by the priors) are skipped.
+    Two layouts: `state.arms` (arm joints, then `gripper` entries with their own range) and
+    `state.slices` (each joint with its `role`, `unit` and optional `sign`). A joint's
+    `joint_ranges` entry (column range → joint range) applies to any joint; without one,
+    degrees are converted to radians, radians and metres pass through. `normalised_percent`
+    has no fixed mapping (it depends on each robot's calibration): such joints need a mapping
+    in the dataset's priors. Joints in `replaced` (set by the priors) are skipped.
     """
 
-    state = robot["state"]
+    state = robot.get("state", {})
     signs = state.get("joint_signs", {})
     ranges = state.get("joint_ranges", {})
     joints = []
-    for arm in state["arms"]:
+    for arm in state.get("arms", state.get("slices", [])):
         for joint in arm["joints"]:
             name = joint["urdf_joint"]
             if name in replaced:
                 continue
-            sign = float(signs.get(name, 1.0))
+            sign = float(joint.get("sign", signs.get(name, 1.0)))
             unit = joint.get("unit", state.get("joint_unit", "rad"))
             if name in ranges:
                 source, target = tuple(ranges[name]["from"]), tuple(ranges[name]["to"])
             elif unit == "deg":
                 source, target = (0.0, 180.0), (0.0, math.pi)
-            elif unit == "rad":
+            elif unit in ("rad", "m"):
                 source = target = None
             else:
                 raise ValueError(f"{name}: state unit {unit!r} needs a mapping in the priors")
@@ -595,6 +643,13 @@ def _joints(robot: JsonObject, replaced: frozenset[str] = frozenset()) -> tuple[
             source, target = (tuple(gripper[k]) if gripper[k] else None for k in ("from", "to"))
             joints.append(JointMap(gripper["urdf_joint"], gripper["index"], 1.0, source, target))
     return tuple(joints)
+
+
+def state_feature(root: Path) -> str | tuple[str, ...]:
+    """The joint-state feature of a root: the priors' `state_feature`, else robot.json's."""
+
+    opened = _root(root)
+    return opened.priors.state_feature or _state_feature(opened.robot)
 
 
 def episode_columns(
@@ -620,7 +675,7 @@ def joint_action(root: Path) -> bool:
     if opened.priors.action == "joint_absolute":
         return True
     features = opened.tables.features
-    state = opened.priors.state_feature or opened.robot["state"]["feature"]
+    state = opened.priors.state_feature or _state_feature(opened.robot)
     action = features.get("action")
     if action is None or not isinstance(state, str) or state not in features:
         return False

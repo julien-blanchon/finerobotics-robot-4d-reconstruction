@@ -45,6 +45,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | flexiv-rizon4 (1 station) | 412 | 10 (0) | 50.4 / 70.1 / 72.1 | 512×384 | 9.8 | +10 cm → 11.6 | fail | all drawn 45-70 px above the fingertips, flange clicks 2-11 px: the description's gripper ~10 cm shorter than the real one |
 | actionnet (GR1-T1, 2026-11-16) | 156 | 10 (0) | 31.8 / 68.4 / 72.3 → 18.7 / 38.9 / 63.9 (finger units, recorded intrinsics) | 512×320 | 3.6 | — | fail | head fisheye; per-episode head error (episode-wise rotation spread 3-4°); `priors/onboarding/fourier__gr1t1.md`, "Head camera 2026-11-16" |
 | dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) | 512×320 | 3.2 | — | fail (borderline) | per episode, as ActionNet; thumb tips drawn off the real thumb |
+| humanoid-everyday g1 (2026-11-16) | 16 | 6 (4) | 43.4 / 52.3 / 55.4 | 512×384 | 8.5 | — | fail | Dex3 fingertips (new preset `dex3_*`); head mount by eye, not fitted |
 | humanoid-everyday h1 (2026-11-16) | 15 | 8 (2) | 23.0 / 37.4 / 53.2 | 512×384 | 4.5 | — | fail | was "ready" from overlays; not fitted yet |
 | hiw-500 | 378 | 10 (5) | 11.0 / 31.8 / 41.5 | head 256×192, wrists 512×384 | 4.3 | — | fail (% width) | flange point: head drawn 7-22 px above in 5 of 7 (≈ 26 px at 640), wrist views of the other arm 29-38 px low |
 | realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: the per-episode hand record wrong) |

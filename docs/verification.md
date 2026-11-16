@@ -33,7 +33,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 
 | dataset | h | n (skipped) | median / p90 / max px | image | % width | TCP shift → median | verdict | pattern |
 |---|---|---|---|---|---|---|---|---|
-| airoa-moma-5k (HSR) | 5025 | 8 (1) | 36.9 / 70.8 / 108 → 21.7 / 37.6 / 39.8 (fingertips) | 512×384 | 4.2 | −2 cm → 27.4 (before) | fail | the jaw model drew open fingers 4.7 cm too far (fixed: fingertips); the rest is one head camera per HSR unit (50 units, 1-4°) |
+| airoa-moma-5k (HSR) | 5025 | 8 (1) | 36.9 / 70.8 / 108 → 21.7 / 37.6 / 39.8 (fingertips) → **15.8 / 34.2 / 34.4** (per-unit head mounts) | 512×384 | 3.1 | −2 cm → 27.4 (before) | ~pass (14.6 px on the 6 fingertip clicks; 2 clicks are off the fingertips) | the jaw model drew open fingers 4.7 cm too far (fixed: fingertips). One head mount per HSR unit (46 of 50 units, 4,617 h) from DINO hand offsets pooled over 24 episodes per unit (`priors/onboarding/toyota__hsr.md`, "Per-unit head mount from DINO"); 47 other fingertip clicks 21.0 → 13.4 px |
 | agibot-world g1-cohort-04 | 2620 | 23 (7) | 71.1 / 122 / 146 | 512×384 (fisheyes 512×410) | 13.9 | +10 cm (scan edge) → 27.6 | fail (20.4 px after the hand fix) | top_head 71 px, drawn 1.3-1.6× farther from the image centre than the real grippers (the gripper is longer than described, not the focal: +10 cm → 19 px); hands seeing the other arm 98 px; fisheyes 20-46 px; jaw points at the jaw roots (TCP short); lag ±45 frames ruled out. After the wrist-section and hand-mount fixes (2026-11-16, n 32 with 2 re-clicks and 9 added hand clicks): 20.4 px, 17.0 without the 2 episodes whose state does not match the video; still fails, mainly on the hand views of the other arm (below) |
 | abc-130k abc-640x480 | 1752 | 21 (19) | 17.4 / 42.0 / 54.0 | 512×384 | 3.4 | +1 cm → 17.5 | fail | top 16.4 px (n 14), wrists 26.9 (left 38). Per station (top / wrist): 2: 17; 8: 16; 9: 54; 18: 17; 19: 21, 16 / 17; 22: 7 / 14; 24: 10; 26: wrist 42; 27: 15 / 34; 29: 8 / 26; 30: 10 / 27; 31: 20; 35: 24 / 47; 37: 41 |
 | abc-130k abc-848x480 | 723 | 19 (11) | 17.0 / 49.4 / 54.8 | 512×290 | 3.3 | +3 cm → 15.7 | fail | top 14.1 px (n 12, holds); wrists 46.5 (left 47.8): the wrist mounts |
@@ -384,7 +384,9 @@ these episodes (AUC 0.53), so the correction can't be gated on it. It would run 
 episode of such a dataset. On HSR (airoa-moma-5k, 8 held-out heads, 6 DoF), it fixed 3
 episodes (16 → 10, 22 → 4, 20 → 8 px), left 4 unchanged and made 1 worse (39 → 52); the
 median stayed at ~37 px. Script: `code/g1gather.py` and `code/g1corr.py` (results
-`res/g1corr.parquet`).
+`res/g1corr.parquet`). Pooled per HSR unit instead of per episode (hand crops, pooled
+alignment maps, generation bias removed), the same part maps give one head mount per unit:
+held-out 21.7 → 15.8 px (`priors/onboarding/toyota__hsr.md`).
 
 **Cost** (if it were used): DINOv2-S features cost 0.3 ms per frame on a GH200 (batch 64, 448
 px; 0.6 ms at 644 px). 100k episodes × 2 cameras × 8 frames come to about 8 GPU-minutes. The

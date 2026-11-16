@@ -218,6 +218,25 @@ episodes (`priors/onboarding/toyota__hsr.md`, "Held-out diagnosis"):
 (~9 h, 11.6 px) and openneodata ur5e's station (~1 h, 10.3 px) join lane103 (62 h) and
 g2-cohort-03 (6 h, 7.4 px): about 276 h. robomind ur5e-real is at the line (15.6 px).
 
+**OpenNeoData per-setup third views (2026-11-16, openneo3).** Held-out clicks on setups placed
+without clicks, one or two fingertips per setup (`/e/scratch/reformo/blanchon1/r4r-cache/onboarding/openneo3/`):
+
+| dataset | method | setups | n | median px | verdict |
+|---|---|---|---|---|---|
+| arx5 | gripper shift test (light third views) | 6 | 7 | best shift +1 cm (24.1 → 24.0) | gripper right, no change |
+| arx5 | light route with ARROW focals held (272-437 px) | 8 | 5 | 24.1 → 32.3 | worse, reverted |
+| arx5 | `r4r station --seeds 4 --focal-std 0` (passed fit check) | 10 | 19 | 20.8 (first 3 setups 10.1, next 7 21.5) | fail, not written |
+| arx5 | same setups, wrist views of the other arm | 5 | 5 | 42.1 | fail |
+| ur5e | `r4r picks` + picks-only solve, focal 362 held (accepted by residual) | 7 | 9 | 35.2 | fail, not written |
+| ur5e | same, focal free (354-608 px) | 3 | 6 | 30.5 | fail |
+| ur5e | same, auto-19980 | 1 | 8 | 21.2 (TCP +2 cm → 11.2) | fail |
+
+The fit check (epipolar < 4 px) and the pick residuals (2-4 px) do not predict the held-out
+error. ur5e's transferred picks sit on the base and shoulder, far from the gripper; arx5's
+`r4r station` passes depend on the seed. No hours added: arx5, arx5-single and ur5e ship
+wrists (arx5, arx5-single), end effectors and state on every episode, the third view NaN
+outside ur5e's stack-cups-reversely-A.
+
 
 ## Method
 

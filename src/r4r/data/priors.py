@@ -34,7 +34,9 @@ the features' columns concatenated, e.g. leg joints recorded apart from the arms
 absolute path, or relative to `priors/`; `r4r.data.tables.SideTable`), read like the
 dataset's own features, e.g. by `state_feature`: `{"side_table":
 "/e/scratch/.../panda-omron-mobile.side", "state_feature": ["observation.state",
-"upstream.arm_qpos"]}` with `joints` indexing the concatenated columns.
+"upstream.arm_qpos"]}` with `joints` indexing the concatenated columns. `ik` says where a
+dataset without joint states records each arm's end-effector pose; `r4r ik` writes the joints
+inverse kinematics recovers into the side table (`r4r.ik`).
 `description` replaces the delivered robot description by a corrected one kept under
 `priors/` (fixes to the URDF/MJCF itself: wrong joints, frames, meshes). `joints` add or
 replace (by URDF joint name) entries of the state mapping; `removed_joints`
@@ -123,8 +125,10 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`cameras` and `bodies` entry by entry, as a station's); `stations` then apply on top
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
-`stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}}}`, set on top of
-the dataset's (entry by entry) for the episodes whose `station` (episodes table) names them.
+`stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics":
+{...}}}`, set on top of the dataset's (entry by entry; `kinematics` field by field: a station's
+fitted `offsets` and `time_offset`, which `r4r rig --write` puts there for a station's episodes)
+for the episodes whose `station` (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
 its common `station`'s; only that camera's entry of the block is read (bodies come from the
@@ -405,6 +409,8 @@ class DatasetPriors:
     state_feature: str | tuple[str, ...] | None = None  # several: concatenated
     # Features kept outside the delivery (`r4r.data.tables.SideTable`): a directory
     side_table: str | None = None
+    # Recorded end-effector poses that `r4r ik` turns into joint states (`r4r.ik`): per arm
+    ik: dict[str, JsonObject] = field(default_factory=dict)
     # Kinematic refinement in `r4r rig` (absent: held)
     kinematics: KinematicsPrior | None = None
     # Named points on the robot (body origins are points without being named here)
@@ -483,8 +489,9 @@ class DatasetPriors:
     def for_station(
         self, station: str | None, camera_stations: Mapping[str, str] | None = None
     ) -> DatasetPriors:
-        """These priors with a station's overrides (cameras, bodies) applied, if any; then, for
-        each camera of `camera_stations`, that camera's entry of its own station."""
+        """These priors with a station's overrides (cameras, bodies, kinematics) applied, if
+        any; then, for each camera of `camera_stations`, that camera's entry of its own
+        station."""
 
         override = self.stations.get(str(station)) if station is not None else None
         names = camera_stations or {}
@@ -502,7 +509,16 @@ class DatasetPriors:
         cameras = _merged(self.raw.get("cameras", {}), override.get("cameras", {}))
         cameras = _merged(cameras, own)
         bodies = _merged(self.raw.get("bodies", {}), override.get("bodies", {}))
-        return replace(self, cameras=_cameras(cameras, where), bodies=_bodies(bodies, where))
+        kinematics = self.kinematics
+        if "kinematics" in override:  # the station's own fitted joint / time offsets
+            merged = {**self.raw.get("kinematics", {}), **override["kinematics"]}
+            kinematics = _kinematics(merged, where)
+        return replace(
+            self,
+            cameras=_cameras(cameras, where),
+            bodies=_bodies(bodies, where),
+            kinematics=kinematics,
+        )
 
 
 def _conditions(match: JsonObject | list[JsonObject]) -> list[JsonObject]:
@@ -632,6 +648,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         description=raw.get("description"),
         state_feature=_feature(raw.get("state_feature")),
         side_table=raw.get("side_table"),
+        ik=raw.get("ik", {}),
         kinematics=_kinematics(raw.get("kinematics"), str(path)),
         robot_points=_robot_points(raw.get("robot_points", {}), str(path)),
         stations=raw.get("stations", {}),
@@ -660,7 +677,7 @@ def _keys(cls: type) -> frozenset[str]:
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip"})
-STATION_KEYS = frozenset({"cameras", "bodies"})
+STATION_KEYS = frozenset({"cameras", "bodies", "kinematics"})
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(
     {

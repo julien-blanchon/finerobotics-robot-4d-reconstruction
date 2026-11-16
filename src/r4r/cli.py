@@ -15,9 +15,13 @@ from typing import TYPE_CHECKING, Annotated, Literal
 import tyro
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pyarrow as pa
     from torch import Tensor
 
+    from r4r.checks.parts import Correction, PartModel, PartsConfig
+    from r4r.checks.scene import Scene
     from r4r.data.episode import CameraStream, Episode
     from r4r.data.priors import CameraPrior, DatasetPriors, JsonObject
     from r4r.matching import RoMaV2
@@ -2006,6 +2010,193 @@ class Check:
 
 
 @dataclass(frozen=True, slots=True)
+class Correct:
+    """A per-episode rotation of one moving camera from the robot parts its images show
+    (`r4r.checks.parts`): for a camera whose orientation changes by a few degrees from episode
+    to episode (AgiBot G1 top_head). Reads `<out>/<family>/<dataset>/shard-*.parquet`
+    (`r4r reconstruct`). The dataset's part classifier is trained once on `--train` episodes
+    of the shards and cached as `parts-<camera>.pt` beside them. Each episode's correction that
+    passes the gate (enough parts, at most `max_rotation` degrees) rotates the camera's pose
+    column in its shard; every episode's record gets `corrections.<camera>` (degrees, parts,
+    applied or why not), which `r4r merge` copies into `meta/r4r.json`. Episodes already
+    corrected are skipped. The DINO features run on `--device` (GPU: ~0.3 ms per frame)."""
+
+    dataset: tyro.conf.Positional[str]
+    out: tyro.conf.Positional[Path] = Path("reconstruction")
+    camera: str = "top_head"
+    # Episodes to correct (default: every episode of the shards)
+    episodes: tuple[int, ...] = ()
+    # Episodes (spread over the shards) the classifier is trained on, when it is not cached
+    train: int = 30
+    device: str = "cuda"
+    # Largest rotation applied (degrees)
+    max_rotation: float = 6.0
+    # Compute and report, without rewriting the shards
+    dry_run: bool = False
+
+    def run(self) -> None:
+        import json
+
+        import numpy as np
+        import pyarrow.parquet as pq
+        import torch
+
+        from r4r.checks import parts
+        from r4r.checks.scene import scenes_from_shard
+        from r4r.data.lerobot import keyframes
+        from r4r.reconstruction import EPISODES_KEY, limit_threads
+
+        limit_threads()
+        root = dataset_root(self.dataset)
+        target = self.out / root.parent.parent.name / root.name
+        shards = sorted(target.glob("shard-*.parquet"))
+        if not shards:
+            raise SystemExit(f"no shards in {target}: run r4r reconstruct first")
+        config = parts.PartsConfig(max_rotation=self.max_rotation)
+        held = {s: pq.read_schema(s).metadata or {} for s in shards}
+        records = {s: json.loads(m.get(EPISODES_KEY, b"[]")) for s, m in held.items()}
+        done = {s: [int(r["episode"]) for r in rs if "error" not in r] for s, rs in records.items()}
+        first = next(e for es in done.values() for e in es)
+        names = _prepare_rig(self.dataset, (first,), 1, 0.7, (), "cpu").robot.body_names
+
+        def frames_of(scene: Scene) -> tuple[list[int], torch.Tensor] | None:
+            view = scene.views.get(self.camera)
+            if view is None or scene.effectors is None:
+                return None
+            steps = parts.view_steps(scene, view, scene.effectors, config)
+            if len(steps) < config.min_frames:
+                return None
+            wanted = [int(scene.frames[t]) for t in steps]
+            images = keyframes(root, scene.episode, wanted, [self.camera])[self.camera]
+            return steps, parts.fine_features(images, config, self.device)
+
+        cached = target / f"parts-{self.camera}.pt"
+        if cached.exists():
+            model = parts.PartModel.load(cached)
+        else:
+            model = self._trained(shards, done, frames_of, names, config)
+            model.save(cached)
+            print(f"-> {cached}")
+        wanted = set(self.episodes) or None
+        totals = Counter()
+        for shard in shards:
+            todo = {
+                int(r["episode"])
+                for r in records[shard]
+                if "error" not in r
+                and self.camera not in (r.get("corrections") or {})
+                and (wanted is None or int(r["episode"]) in wanted)
+            }
+            if not todo:
+                continue
+            found_by: dict[int, dict[str, object]] = {}
+            matrices: dict[int, np.ndarray] = {}
+            for scene in scenes_from_shard(shard, todo, self.dataset):
+                result = self._corrected(scene, frames_of, model, names, config)
+                if result.applied:
+                    matrices[scene.episode] = result.matrix
+                found_by[scene.episode] = result.record()
+                totals["applied" if result.applied else "kept"] += 1
+            if not self.dry_run:
+                self._rewritten(shard, held[shard], records[shard], found_by, matrices)
+        print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _rewritten(
+        self,
+        shard: Path,
+        metadata: dict[bytes, bytes],
+        records: list[dict[str, object]],
+        found: dict[int, dict[str, object]],
+        matrices: dict[int, object],
+    ) -> None:
+        """The shard written again with the applied rotations and each episode's record."""
+
+        import pyarrow.parquet as pq
+
+        from r4r.checks import parts
+        from r4r.output import LAYOUT_KEY
+        from r4r.reconstruction import write_shard
+
+        table = parts.rotated_cameras(pq.read_table(shard), self.camera, matrices)
+        for r in records:
+            if int(r["episode"]) in found:
+                r["corrections"] = (r.get("corrections") or {}) | {
+                    self.camera: found[int(r["episode"])]
+                }
+        layout = metadata.get(LAYOUT_KEY)
+        write_shard(shard, [table], records, None if layout is None else layout.decode())
+
+    def _trained(
+        self,
+        shards: list[Path],
+        done: dict[Path, list[int]],
+        frames_of: Callable[[Scene], tuple[list[int], Tensor] | None],
+        names: tuple[str, ...],
+        config: PartsConfig,
+    ) -> PartModel:
+        """The part classifier from `train` episodes spread over the shards."""
+
+        import time
+
+        import numpy as np
+
+        from r4r.checks import parts
+        from r4r.checks.scene import scenes_from_shard
+
+        began = time.perf_counter()
+        every = sorted(e for es in done.values() for e in es)
+        picks = np.linspace(0, len(every) - 1, self.train).round().astype(int)
+        chosen = {every[i] for i in picks}
+        cells, used = [], []
+        for shard in shards:
+            for scene in scenes_from_shard(shard, chosen & set(done[shard]), self.dataset):
+                found = frames_of(scene)
+                if found is not None:
+                    view = scene.views[self.camera]
+                    cells.append(parts.training_cells(scene, view, *found, names))
+                    used.append(scene.episode)
+        if not cells:
+            raise SystemExit(f"{self.camera}: no training episode shows an end effector")
+        model = parts.fit_model(cells, names, tuple(used), config)
+        print(
+            f"part classifier: {len(model.bodies)} bodies from {len(used)} episodes "
+            f"({time.perf_counter() - began:.0f} s)"
+        )
+        return model
+
+    def _corrected(
+        self,
+        scene: Scene,
+        frames_of: Callable[[Scene], tuple[list[int], Tensor] | None],
+        model: PartModel,
+        names: tuple[str, ...],
+        config: PartsConfig,
+    ) -> Correction:
+        """One episode's correction (identity when no end effector is in view), printed."""
+
+        import time
+
+        import numpy as np
+
+        from r4r.checks import parts
+
+        began = time.perf_counter()
+        seen = frames_of(scene)
+        if seen is None:
+            result = parts.Correction(np.eye(4), 0.0, 0, 0, False, "end effector not in view")
+        else:
+            view = scene.views[self.camera]
+            result = parts.correct_view(scene, view, *seen, model, names, config)
+        print(
+            f"episode {scene.episode}: {self.camera} {result.degrees:.2f} deg from "
+            f"{result.parts} parts on {result.frames} frames, "
+            + ("applied" if result.applied else f"not applied ({result.reason})")
+            + f" ({time.perf_counter() - began:.1f} s)"
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class Merge:
     """A LeRobot v3 dataset from `r4r reconstruct` shards (`r4r.merge`, docs/output-spec.md):
     by default a twin `<dest>/<dataset>--r4r` (index and r4r columns, `meta/episodes` linking
@@ -2052,6 +2243,7 @@ type Command = (
     | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Check, tyro.conf.subcommand("check")]
+    | Annotated[Correct, tyro.conf.subcommand("correct")]
 )
 
 

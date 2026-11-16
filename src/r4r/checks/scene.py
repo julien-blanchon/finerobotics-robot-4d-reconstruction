@@ -56,6 +56,8 @@ class Scene:
     views: dict[str, View]
     world_from_body: np.ndarray
     surfaces: list[Surface]
+    # End-effector (TCP) positions [T, A, 3] in the episode frame, when the shard has them
+    effectors: np.ndarray | None = None
 
 
 def _matrix(pose: np.ndarray) -> np.ndarray:
@@ -181,7 +183,18 @@ def scenes_from_shard(
             views=views_from_table(part, layout),
             world_from_body=world,
             surfaces=found,
+            effectors=effector_points(part, layout),
         )
+
+
+def effector_points(part: pa.Table, layout: dict) -> np.ndarray | None:
+    """TCP positions [T, A, 3] of every end effector of one episode's rows (spec columns)."""
+
+    names = sorted(
+        k for k in layout["features"] if k.startswith("observation.ee.") and k.endswith(".pose")
+    )
+    found = [_column(part, k)[:, :3] for k in names if k in part.column_names]
+    return np.stack(found, 1) if found else None
 
 
 def _dataset_of(shard: Path) -> str:

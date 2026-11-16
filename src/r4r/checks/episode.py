@@ -50,7 +50,7 @@ def moments(steps: int, count: int, gap: int) -> list[int]:
     """`count` timesteps spread over an episode of `steps`, each with `gap` steps after it."""
 
     starts = np.linspace(0, steps - 1 - gap, count + 2)[1:-1].round().astype(int)
-    return sorted({int(s) for s in starts if s >= 0})
+    return sorted({int(s) for s in starts if s >= 0 and s + gap < steps})
 
 
 def estimate(edge: edges.ShiftResult, moved: edges.ShiftResult, config: CheckConfig) -> float:
@@ -83,6 +83,8 @@ def check_episode(scene: Scene, root: Path, fps: float, config: CheckConfig) -> 
     began = time.process_time()
     gap = max(1, round(config.gap * fps))
     starts = moments(len(scene.frames), config.moments, gap)
+    if not starts:  # shorter than one frame pair
+        return []
     steps = sorted(set(starts) | {s + gap for s in starts})
     decoded = keyframes(root, scene.episode, [int(scene.frames[t]) for t in steps], list(views))
     rows = []

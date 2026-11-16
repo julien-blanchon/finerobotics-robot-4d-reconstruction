@@ -359,6 +359,11 @@ stay in `priors/onboarding/<embodiment>.md` (section "Tips and tricks"); general
 - **A per-episode reference calibration is only a start:** DROID's own calibration is off in
   some episodes, and the rig can drift on a dark episode where it is right. Tight ranges, and
   read every episode's overlay.
+- **A wrong per-episode record is often another setup's record:** DROID's TRI sessions switch
+  between up to ten exterior calibrations of one house within minutes, and the right pose is
+  one of the day's other records (DROID's own re-estimates land there too). Score the day's
+  distinct records on the episode's video before re-solving anything
+  ([verification](verification.md#droid-per-episode-exteriors-2026-11-16)).
 - **Where a range is measured from:** a dataset-scope camera's range is measured from the
   description's (prior) pose; an episode-scope camera's from that episode's start (recorded or
   estimated placement). Ranges on a camera with no prior pose used to pull it towards the robot

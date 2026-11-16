@@ -210,6 +210,8 @@ stay free.
   then to `meta/r4r.json` at merge. The fit check (epipolar distance on the light bursts) is
   unchanged. `r4r.checks.eval` scores any check against clicked fingertips or synthetic
   perturbations ([verification](verification.md#automatic-per-episode-checks-2026-11-16)).
+  `r4r.checks.candidates` scores candidate poses of a static camera on the same frame pairs
+  and picks one when the record fails (DROID's exteriors, `priors/droid/repair_exteriors.py`).
 - **Resumable:** a shard is written once, atomically; shards already written are skipped.
 - **Spread over processes:** `--shard i/n` takes the shards `k` with `k mod n = i`, e.g. a
   Slurm array: `--shard $SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT`.

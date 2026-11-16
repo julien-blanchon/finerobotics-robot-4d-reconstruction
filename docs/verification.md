@@ -258,8 +258,11 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
   indices are not neighbours in time: the port shuffles them. `publisher.date` holds the
   collector id. Episodes are joined to DROID's ids (lab + collector + time) by collector and
   the three language instructions, which works for 75.5 % of episodes.
-- *Detection.* The motion check of `r4r check` is used alone (AUC 1.00 on the clicked
-  episodes). A camera fails above 15 px when the shift's gain is at least 0.1.
+- *Detection.* The motion check of `r4r check` is used alone. A camera fails above 15 px when
+  the shift's gain is at least 0.1. Against both click sets drawn with the records (38 camera
+  rows, 17 above 15 px by the clicks): AUC 0.98 (0.94 on the earlier 9 episodes, 0.99 on the
+  12 new ones); the rule finds all 17 and flags 2 of the 21 good ones, both near the line
+  (clicks 13.3 and 14.5 px, motion 23 and 33 px).
 - *Repair* (`r4r.checks.candidates`). Each failing camera's candidates are the distinct records
   of the same collector and day (or the same building when the day is unknown), plus DROID's
   re-estimates from that day. Every candidate is drawn on the same frame pairs. A candidate
@@ -273,10 +276,20 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
 
   | clicks | records | repaired |
   |---|---|---|
-  | the 9 earlier episodes (n 18) | 16.5 / 90.1 px (fast route, records) | CLICKSET_AFTER |
-  | 12 new random episodes (n 20, `clicks/droid__droid_heldout2.json`) | 11.4 / 43.9 px | HELDOUT_AFTER |
+  | the 9 earlier episodes (n 18) | 16.5 / 90.1 px (fast route, records) | **6.5 / 10.8 px** (2.0 % of the width) |
+  | 12 new random episodes (n 20, `clicks/droid__droid_heldout2.json`) | 11.4 / 43.9 px | **7.0 / 16.3 px** (2.2 %), n 16: 4 clicks fall on 3 cameras written NaN (9379 both, 53123 and 5890 exterior 1) |
 
-  Medians / p90 at 320 px wide.
+  Medians / p90 at 320 px wide; both sets together 6.8 px (2.1 %, n 34), under the 2.3 % bar.
+  The repaired table was built as the full run would build it (records, `r4r check`, scan,
+  apply), then the 22 episodes were reconstructed on the fast route (`--check off`; `auto` gives
+  the same medians). The `auto` fit check still sends 5 of 22 to the light solve. robointer-droid,
+  reconstructed from its own table through the episode map, gives the same numbers on the same
+  clicks. After the repair `r4r check` reads all 22 episodes at 0-7 px except 68349 exterior 2
+  (15 px: a record the scan had kept at 14.8 px, clicks 18 px) and 18496 exterior 1 (below).
+  The scan re-scores the record on every second moment of the check, so a camera near 15 px can
+  pass one and fail the other (68349: 15.3 in `r4r check`, 14.8 in the scan). Two scans of 29119
+  (the clicks test and the sample) scored its record 74.9 and 82.8 px and picked different
+  records (5.7 and 6.7 px).
 - *Known failure.* In 18496 (exterior 1), the pick is a record 8.7 cm from the old one. It
   scores 3 px on motion but draws the gripper 25-31 px low. The arm moves mostly vertically
   there, so a vertical offset barely changes the motion overlap. Edge alignment disagrees on
@@ -285,9 +298,14 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
 - *Overlay videos* (`droid-ext/video/`, the drawn outline over both exteriors): in 29119 and
   74644, the record draws exterior 2 far from the arm all along (74644: about half the image
   away). The repaired poses draw the outline on the arm and gripper at all four moments read
-  in both views.
+  in both views. On the final table (`*_final.mp4`): 68349 exterior 1 (replaced) on the
+  gripper; its kept exterior 2 a little left of the arm all along. 53123 exterior 2 (DROID's
+  re-estimate) on the arm, and exterior 1 is not drawn (NaN). 29119 exterior 1 (a different pick
+  than in the earlier test, motion scores 5.7 and 6.7 px) draws the gripper ~25 px low at the
+  end: the same vertical ambiguity as 18496.
 - *Hours* (sample, weighted by episode length): both exteriors calibrated in 82 % of episodes
-  (~434 h of 512), at least one in 97.5 % (~501 h). These are projections from 238 episodes. The
+  (~434 h of 512, ±5 % at 95 %), at least one in 97.5 % (~501 h); 31 % of episodes have at
+  least one exterior replaced and 18 % at least one written NaN (43 % touched). These are projections from 238 episodes. The
   full run has not been made. Its cost is about 4 CPU-hours for the fast route, about 160 for
   `r4r check` (6 s wall per episode under load) and about 340 for the scan (28 s per failing
   episode). That is a Slurm CPU job, not a login-node one. robointer-droid takes the same picks

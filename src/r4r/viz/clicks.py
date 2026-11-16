@@ -386,7 +386,11 @@ def error(target: dict, shift: float | None = None) -> float:
 
 def score(clicks: Path) -> None:
     data = json.loads(clicks.read_text())
-    rows = [t for t in data["targets"] if t.get("click") is not None]
+    clicked = [t for t in data["targets"] if t.get("click") is not None]
+    # A camera written NaN in an episode (not calibrated there) draws nothing: counted apart
+    rows = [t for t in clicked if np.isfinite(np.array(t["drawn"], float)).all()]
+    if len(rows) < len(clicked):
+        print(f"{len(clicked) - len(rows)} clicked targets on cameras not calibrated (NaN)")
     groups: dict[str, list[float]] = {}
     percent: dict[str, list[float]] = {}
     for t in rows:
@@ -416,7 +420,7 @@ def score(clicks: Path) -> None:
             f"shifts, p10-p90 {low:+.0f}..{high:+.0f} cm): n {len(v)}  median {np.median(v):5.1f}  "
             f"p90 {np.percentile(v, 90):5.1f}  max {v.max():5.1f} px"
         )
-    skipped = len(data["targets"]) - len(rows)
+    skipped = len(data["targets"]) - len(clicked)
     print(f"{skipped} targets without a click")
 
 

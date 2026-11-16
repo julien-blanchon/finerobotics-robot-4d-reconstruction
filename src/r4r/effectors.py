@@ -76,6 +76,17 @@ def _tips(side: str, sign: float) -> dict[str, RobotPoint]:
     }
 
 
+def _dex3_tips(side: str, sign: float) -> dict[str, RobotPoint]:
+    """Unitree Dex3 fingertips: the farthest mesh vertex of each distal link (`sign` +1 right,
+    −1 left: the hands mirror in y and z)."""
+
+    return {
+        "thumb": RobotPoint(f"^{side}_hand_thumb_2_link$", (-0.0038, sign * 0.0519, -sign * 0.0022)),
+        "index": RobotPoint(f"^{side}_hand_index_1_link$", (0.0519, -sign * 0.0038, sign * 0.0022)),
+        "middle": RobotPoint(f"^{side}_hand_middle_1_link$", (0.0519, -sign * 0.0038, sign * 0.0022)),
+    }
+
+
 def _tip_links(side: str) -> dict[str, RobotPoint]:
     """Fourier hand fingertips: each finger's `<side>_<finger>_tip_link` frame."""
 
@@ -132,6 +143,20 @@ PRESETS: dict[str, EffectorPrior] = {
         orientation=_orientation((0, 0, -1), (0, 1, 0), (1, 0, 0)),
         pads=(RobotPoint("link7$"), RobotPoint("link8$")),
         closed=0.0498,
+    ),
+    # Trossen WXAI (Stationary AI, Solo): the gripper points along link_6's x, the carriages
+    # slide along its y; fingertips at x = 0.1561 (`ee_gripper_link`), the inner faces of the
+    # finger tips touching at q = 0 (opening = 2q, 0.088 m at the 0.044 m limit)
+    "trossen_wxai": EffectorPrior(
+        type="parallel",
+        body="(^|_)link_6$",
+        position=(0.156062, 0.0, 0.0),
+        orientation=_orientation((0, 0, -1), (0, 1, 0), (1, 0, 0)),
+        pads=(
+            RobotPoint("_gripper_left$", (0.0656, -0.023, 0.0)),
+            RobotPoint("_gripper_right$", (0.0656, 0.023, 0.0)),
+        ),
+        closed=0.0,
     ),
     # Rainbow RB-Y1: the gripper points along the end body's −z, fingers slide along its x;
     # fingertips 0.1328 m out, inner faces at x = −0.003 in each finger, touching at q = 0
@@ -288,6 +313,23 @@ PRESETS: dict[str, EffectorPrior] = {
         position=(0.0, -0.09, 0.0),
         orientation=_orientation((1, 0, 0), (0, 0, 1), (0, -1, 0)),
         fingertips=_tips("L", -1.0),
+    ),
+    # Unitree Dex3 (G1 `<side>_hand_palm_link`): fingers along the palm's +x (knuckles at
+    # x 0.123), the thumb on −y (left) / +y (right); palm centre 6 cm out; fingertips at each
+    # distal link's farthest mesh vertex
+    "dex3_right": EffectorPrior(
+        type="dexterous",
+        body="^right_hand_palm_link$",
+        position=(0.06, 0.0, 0.0),
+        orientation=_orientation((0, 0, -1), (0, 1, 0), (1, 0, 0)),
+        fingertips=_dex3_tips("right", 1.0),
+    ),
+    "dex3_left": EffectorPrior(
+        type="dexterous",
+        body="^left_hand_palm_link$",
+        position=(0.06, 0.0, 0.0),
+        orientation=_orientation((0, 0, 1), (0, -1, 0), (1, 0, 0)),
+        fingertips=_dex3_tips("left", -1.0),
     ),
     # Unitree Dex1 (MolmoSpaces G1 MJCF, `<side>_dex_base`): the gripper along the base's +y,
     # two jaws sliding along its x (`*_Link1_*` on +x); fingertips at y = 0.147 (the jaw meshes'

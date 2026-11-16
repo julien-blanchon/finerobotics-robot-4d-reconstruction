@@ -310,6 +310,81 @@ Scripts, inputs and results (not in the repo): `/e/scratch/reformo/blanchon1/r4r
 `code/vlm.py` runs the models, `code/ana.py` scores them; `res/judge.parquet`,
 `res/point_Molmo2-8B.parquet` and `res/point_Qwen3.5-9B.parquet` hold the raw answers).
 
+## VLM pilot 2: Qwen3.8-27B-FP8 in vLLM (2026-11-16): not adopted
+
+`Qwen/Qwen3.8-27B-FP8` was served by vLLM 0.33.0 with thinking off
+(`chat_template_kwargs: {enable_thinking: false}`) and greedy decoding. It was tested as clicker
+and as overlay judge on the same inputs as the pilot above (375 real clicked targets, 3,000 real
+and 952 simulated judge rows). For the auto-clicks, the 119 simulated targets were added; their
+drawn jaws are exact. Neither use meets its bar, so nothing is integrated: no
+`r4r.viz.clicks auto`, no `r4r rig --picks` input and no G1 top_head test.
+
+**Auto-clicks.** As in the pilot, the auto-click is the returned point nearest the drawn
+target jaws. For the simulated targets, the distance is to the exact drawn jaws. The columns
+are the pilot's.
+
+| variant | auto ↔ human click: median / p90 | ≤ 5 / ≤ 10 / > 20 px | ρ, AUC for bad | dataset within 5 / 10 px | sim: median, > 20 px |
+|---|---|---|---|---|---|
+| crop (the pilot's crop and prompt) | 20.1 / 88 px | 18 / 33 / 50 % | 0.65, 0.82 | 15 / 21 of 30 | 20.8, 53 % |
+| crop, arm named, drawn jaws given as a hint point | 18.7 / 74 | 20 / 34 / 47 % | 0.44, 0.71 | 11 / 16 | 10.3, 34 % |
+| crop, arm named, both jaw tips | 16.7 / 93 | 17 / 37 / 46 % | 0.65, 0.84 | 15 / 22 | 17.6, 45 % |
+| whole frame, arm named + hint, both jaw tips | 18.4 / 70 | 14 / 33 / 46 % | 0.57, 0.79 | 12 / 18 | 10.6, 38 % |
+| two steps: gripper box on the frame (named + hint), then both jaw tips in a crop around the box | 16.2 / 80 | 21 / 37 / 45 % | 0.68, 0.85 | 16 / 24 | 19.0, 50 % |
+
+No variant abstains: the model returns a point for every target.
+- *Best of the two tips:* the returned point nearest the human click still has an 11 px median
+  and is > 20 px off on a third of the targets.
+- *Consensus:* the median of the three both-tips variants gives 14.4 px. Keeping only targets
+  where the variants agree within 3 px keeps 30 % at 6.7 px, but 23 % of those are still
+  > 20 px off.
+- *Where the human click is:* many human clicks are on occluded tips, behind a held object or
+  under a cloth. The model points at the visible jaw corners.
+- *Wrist views:* 20-34 px median, against 15-19 px for scene views.
+- *Per dataset (two steps):* close on agilex-real (6.2 px auto ↔ click), xvla (6.2), rm2 ho3
+  (8.0) and realsource (8.1). Far on onb_l02 (47.6), rm2 own3 wrists (94.9),
+  r1-lite (39.1) and rm2 piper (37.4).
+
+Compared with Qwen3.5-9B (18.2 px, 48 % > 20 px), the 27B model is only 2 px better. The ~5 px
+bar is not met.
+
+**Overlay judge** (AUC for > 15 px; the bar is 0.9):
+
+| judge | real, all (3000) | real, cameras as reconstructed (375) | simulated (952) |
+|---|---|---|---|
+| P(No) for "red dots on the fingertips?" (raw crop + overlay crop + overlaid frame) | 0.74 | 0.76 | 0.69 |
+| P(No), the overlaid crop only | 0.69 | 0.69 | 0.71 |
+| auto-click (two steps) scored against each moved camera's drawn jaws | **0.85** (ρ 0.70) | 0.85 | 0.66 |
+| auto-click (crop, both tips), same | 0.83 | 0.84 | 0.65 |
+
+The auto-click used as judge is the best automatic score so far (pplx-decider 0.74, motion
+0.70, DINO parts 0.64), but it is below 0.9. On the simulated rows the truth is the drawn TCP
+displacement and the auto-click floor is ~10-20 px, which gives the low AUC there.
+
+**Throughput** (one GH200 shared with other jobs at 100 % use; server at 55 % of the GPU
+memory, 96 requests in flight):
+- Single-image clicks: 13-15 images/s. The two-step clicker runs at 6.5 targets/s.
+- Three-image judge: 7.9 requests/s.
+- Server start: 4.4 min on first use (compile), 2 min with the compile cache on the node.
+
+| job | images | GPU-h |
+|---|---|---|
+| all click sets (375 targets, two steps) | 750 | ~0.1 (mostly start-up) |
+| 8 frames × ~1,000 setups (two steps / crop) | 16k / 8k | 0.35 / 0.15 |
+| 4 frames × 100k episodes: crop / two steps / 3-image judge | 400k / 800k / 1.2M | 7.3 / 17 / 14 |
+
+Only the single-crop clicker would fit the ~12 GPU-h budget at 100k episodes. Its accuracy does
+not justify that run.
+
+**Setup** (not in the repo): `/e/scratch/reformo/blanchon1/r4r-cache/vlmchecks/`.
+- `code/qwen.py` is the client and `code/serve.sh` the server job (run through `gpu-run`).
+- `code/ana38.py` scores the results; `code/prepuv.py` gives each judge row's moved drawn jaws.
+- Results: `res/q38_clicks.parquet` and `res/q38_judge.parquet`.
+- Apptainer is not open to this account (container group not signed in JUDOOR). The vLLM env
+  is a uv venv packed as one file, `/e/scratch/reformo/blanchon1/containers/vllm-0.33.0-py312-aarch64-cu130.tar.zst`
+  (4 GB). `serve.sh` unpacks it into the node's `/tmp`.
+- The env has no CUDA toolkit, so DeepGEMM and the FlashInfer sampler are turned off
+  (`VLLM_USE_DEEP_GEMM=0`, `VLLM_USE_FLASHINFER_SAMPLER=0`).
+
 ## Automatic per-episode checks from DINO features (2026-11-16): not adopted
 
 Two image checks were tested, independent of the solve, against the held-out clicks. Neither

@@ -274,7 +274,7 @@ Findings:
 | abc-848x480 | + 12 new wrist clicks (31) | 23.9 / 14.1 / 39.9 | 20.2 / 11.0 / 28.2 | same |
 | abc-640x480 | original 21 clicks (re-run base: 20.4 / 16.6 / 27.1) | 17.4 / 16.4 / 26.9 (as published) | 17.4 / 16.6 / 20.2 | 14 fx~313 / OAK stations rigged and written (1 14 15 16 17 24 26-29 36-39), incl. searched wrist mounts of OAK stations 15 16 28; the D405 stations' rigs were still running (see below) |
 | abc-640x480 | 7 new wrist clicks | 30.7 (wrist) | 35.7 | same; per click st 27 99 → 37, st 36 19 → 52, the rest unchanged |
-| molmoact2-yam | original 10 clicks | 35.6 / 25.2 / 114 | unchanged (35.6) | hand-eye mounts with a free focal (384 / 422 px vs the inferred 262.8) fit the own tips (3 px) but put the other arm 215 px off: not written |
+| molmoact2-yam | original 10 clicks | 35.6 / 25.2 / 114 | unchanged (35.6) | hand-eye mounts with a free focal (384 / 422 px vs the inferred 262.8) fit the own tips (3 px) but put the other arm 215 px off: not written. Second pass: no camera model or intrinsics upstream (README, info.json, paper); the D405's 16:9 full-field modes give ~270 px at 512, but the wrist view is ABC's D405 view magnified ~1.6× (a crop). Rigs with the wrist focal held at 420 / 348 (top free → 474 / 462 px): 40.5 / 40.5 px, not written |
 
 Verdict: abc-848 passes the overall median on its original clicks (13.4 px) and its top camera
 holds (11.0 px, 723 h of top views), but its wrists (28 px over 19 clicks) and the pooled set

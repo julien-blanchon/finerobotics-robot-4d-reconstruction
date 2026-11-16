@@ -232,6 +232,62 @@ episodes (`priors/onboarding/toyota__hsr.md`, "Held-out diagnosis"):
   ones. That is agilex-5b28 +6.2 cm (IQR 4.8-7.8) and agilex-real +5.3 cm (4.4-7.9), leaving
   38-42 px. The `piper` preset TCP is 0.1358 m.
 
+### DROID per-episode exteriors (2026-11-16)
+
+DROID's per-episode exterior records are wrong in a large share of episodes, and most of the
+wrong ones can be replaced by another record from the same day. Scripts and results are in
+`r4r-cache/onboarding/franka-real/droid-ext/`; the repair is `priors/droid/repair_exteriors.py`.
+
+- *How many.* A random sample of 238 episodes was reconstructed from the records (fast route,
+  `--check off`), then `r4r check` was run on it. 44 % of episodes have an exterior whose
+  motion estimate is above 15 px, and 32 % above 30 px. This happens in every lab, not only
+  TRI. The motion check agrees with DROID's own validation: episodes whose two exterior poses
+  DROID marks `GT` (IoU-validated, KarlP/droid `cam2base_extrinsic_superset.json`; 45 in the
+  sample) are flagged in 2 %, and episodes DROID never validated in 55 %.
+- *Pattern.* The bad records are not swapped left/right lenses, units, or exterior 1/2 swaps
+  (tried). They are usually the calibration of another setup from the same day. At TRI
+  (collector 52ca9b6a, 24 % of DROID), one house's session switches between up to ten exterior
+  calibrations minute by minute: 72 % of TRI's joined episodes are in such days, against ~0 %
+  in every other lab. DROID's own re-estimates (`Pred`) for those episodes land 1-3 cm from
+  another of that day's records, not near the episode's own record. Neighbouring episode
+  indices are not neighbours in time: the port shuffles them. `publisher.date` holds the
+  collector id. Episodes are joined to DROID's ids (lab + collector + time) by collector and
+  the three language instructions, which works for 75.5 % of episodes.
+- *Detection.* The motion check of `r4r check` is used alone (AUC 1.00 on the clicked
+  episodes). A camera fails above 15 px when the shift's gain is at least 0.1.
+- *Repair* (`r4r.checks.candidates`). Each failing camera's candidates are the distinct records
+  of the same collector and day (or the same building when the day is unknown), plus DROID's
+  re-estimates from that day. Every candidate is drawn on the same frame pairs. A candidate
+  passes with a motion shift of at most 8 px and a support (the share of image change inside
+  the drawn robot) of at least 0.3; the one with the most support replaces the record. A
+  failing camera with no passing candidate is written NaN. In the sample, 69 % of the exterior
+  cameras keep their record, 21 % are replaced and 10 % are set to NaN (6 % of failing cameras
+  have no candidate at all).
+- *Held-out clicks.* The clicks were never used to choose anything, and the thresholds were
+  set before any repaired episode was scored.
+
+  | clicks | records | repaired |
+  |---|---|---|
+  | the 9 earlier episodes (n 18) | 16.5 / 90.1 px (fast route, records) | CLICKSET_AFTER |
+  | 12 new random episodes (n 20, `clicks/droid__droid_heldout2.json`) | 11.4 / 43.9 px | HELDOUT_AFTER |
+
+  Medians / p90 at 320 px wide.
+- *Known failure.* In 18496 (exterior 1), the pick is a record 8.7 cm from the old one. It
+  scores 3 px on motion but draws the gripper 25-31 px low. The arm moves mostly vertically
+  there, so a vertical offset barely changes the motion overlap. Edge alignment disagrees on
+  that pick (134 px), but it disagrees on two right picks as well (74644, 83693), so it is not
+  used as a veto.
+- *Overlay videos* (`droid-ext/video/`, the drawn outline over both exteriors): in 29119 and
+  74644, the record draws exterior 2 far from the arm all along (74644: about half the image
+  away). The repaired poses draw the outline on the arm and gripper at all four moments read
+  in both views.
+- *Hours* (sample, weighted by episode length): both exteriors calibrated in 82 % of episodes
+  (~434 h of 512), at least one in 97.5 % (~501 h). These are projections from 238 episodes. The
+  full run has not been made. Its cost is about 4 CPU-hours for the fast route, about 160 for
+  `r4r check` (6 s wall per episode under load) and about 340 for the scan (28 s per failing
+  episode). That is a Slurm CPU job, not a login-node one. robointer-droid takes the same picks
+  through `repair_exteriors.py map` (95,186 of 95,378 episodes mapped).
+
 **Hours at ~15 px after the fix:** g2-cohort-02 (198 h, 8.3 px), flexiv's calibrated station
 (~9 h, 11.6 px) and openneodata ur5e's station (~1 h, 10.3 px) join lane103 (62 h) and
 g2-cohort-03 (6 h, 7.4 px): about 276 h. robomind ur5e-real is at the line (15.6 px).

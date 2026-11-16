@@ -48,6 +48,7 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | tool | gives | scope | notes |
 |---|---|---|---|
 | ✅ recorded values (features, upstream calibration files, `world_anchor` compute-on-load) | pose, intrinsics | as recorded | check them: G1 hand extrinsics and DROID exteriors were wrong per episode |
+| ✅ candidate poses scored by the motion check (`r4r.checks.candidates`) | a wrong per-episode static-camera record replaced by another record of the same setup and day, or NaN | episode | DROID: `priors/droid/repair_exteriors.py`; fooled when the robot moves mostly along one image axis (a candidate 25 px off along it can still score 3 px) |
 | ✅ `r4r focal` (ARROW) | focal estimate | per camera | ~20 % off on several head cameras; recorded intrinsics first |
 | ✅ `r4r rig` (kinematic bundle on scene tracks, RoMa links) | moving mounts, focals, static cameras, arm bases | dataset or station | residuals do not prove the pose (static cameras far off at < 1 px); `--picks`, `--picks-weight`, `refine` |
 | ✅ `r4r fit` | one camera or mount on a few episodes | dataset | |

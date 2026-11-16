@@ -47,6 +47,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) | 512×320 | 3.2 | — | fail (borderline) | per episode, as ActionNet; thumb tips drawn off the real thumb |
 | humanoid-everyday g1 (2026-11-16) | 16 | 6 (4) | 43.4 / 52.3 / 55.4 | 512×384 | 8.5 | — | fail | Dex3 fingertips (new preset `dex3_*`); head mount by eye, not fitted |
 | humanoid-everyday h1 (2026-11-16) | 15 | 8 (2) | 23.0 / 37.4 / 53.2 | 512×384 | 4.5 | — | fail | was "ready" from overlays; not fitted yet |
+| hiw-500 head refit (2026-11-16) | 378 | 7 head | 10.0 / 22.6 → 6.8 / 13.9 (head rotation + focal 145.45 from 45 clicks) | 256×192 | 2.7 | — | fail, near the bar (2.3 %) | head only; wrists unchanged |
 | hiw-500 | 378 | 10 (5) | 11.0 / 31.8 / 41.5 | head 256×192, wrists 512×384 | 4.3 | — | fail (% width) | flange point: head drawn 7-22 px above in 5 of 7 (≈ 26 px at 640), wrist views of the other arm 29-38 px low |
 | realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: the per-episode hand record wrong) |
 | robomind2 agilex-5b28 Piper | 333 | 12 (3) | 59.8 / 96.9 / 205 | 512×384 | 11.7 | +6 cm → 38.9 | fail | drawn above the real jaws in front and wrist views at every station; 17882 ~200 px (held front camera off) |

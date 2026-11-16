@@ -391,6 +391,30 @@ episodes (16 → 10, 22 → 4, 20 → 8 px), left 4 unchanged and made 1 worse (
 median stayed at ~37 px. Script: `code/g1gather.py` and `code/g1corr.py` (results
 `res/g1corr.parquet`).
 
+**The same correction on the GR1 head cameras (2026-11-16, humanoid-heads agent).** It was run
+on DreamDojo whole-body `ego` (28 episodes: 47 calibration and 10 held-out fingertip clicks)
+and ActionNet `top` (21 episodes: 33 and 10). The scenes were built with
+`humanoid-heads/dgather.py` (g1gather generalised) and the rotation fit with
+`humanoid-heads/dcorr.py`, with 12 frames per episode and no click. Neither click set is used
+by the check.
+
+| dataset | clicks | before: median / p90 | rotation only | 6 DoF | episodes better / worse by > 5 px (rotation) |
+|---|---|---|---|---|---|
+| DreamDojo | held-out 10 | 15.0 / 32.1 | 13.2 / 19.8 | 14.7 / 25.7 | 7 / 1 of 28 |
+| DreamDojo | all 57 | 17.1 / 37.0 | 14.7 / 38.9 | 18.5 / 36.5 | |
+| ActionNet | held-out 10 | 18.7 / 38.9 | 19.3 / 32.6 | 16.2 / 25.7 | 6 / 2 of 21 |
+| ActionNet | all 43 | 17.3 / 39.1 | 17.0 / 34.7 | 17.3 / 32.5 | |
+
+- DreamDojo: the rotation correction helps about as much as on G1 (2.4° median), but it does
+  not reach G1's 6 px.
+- ActionNet (fisheye): no gain on the median.
+- A bug in the shared scratch projection `dinochecks/code/sc.py`: `project_local` takes the
+  pinhole branch for a fisheye whose coefficients are all zero. `dcorr.py` patches it. The
+  first ActionNet run without the patch gave a wrong "before" of 24.6 px. The file was left
+  unchanged for its owner.
+- Results: `dinochecks/res/dcorr_dd.parquet`, `dcorr_an2.parquet`. Not wired in: another agent
+  is wiring the G1 version.
+
 **Cost** (if it were used): DINOv2-S features cost 0.3 ms per frame on a GH200 (batch 64, 448
 px; 0.6 ms at 644 px). 100k episodes × 2 cameras × 8 frames come to about 8 GPU-minutes. The
 CPU side costs ~0.3 s per camera and episode for 8 body maps and shifts, plus the frame decode.

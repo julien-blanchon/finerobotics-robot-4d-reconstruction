@@ -44,8 +44,10 @@ Clicks, targets and drawn points, one JSON per dataset:
 | galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32 (not worked on) |
 | flexiv-rizon4 (1 station) | 412 | 10 (0) | 50.4 / 70.1 / 72.1 | 512×384 | 9.8 | +10 cm → 11.6 | fail | all drawn 45-70 px above the fingertips, flange clicks 2-11 px: the description's gripper ~10 cm shorter than the real one |
 | actionnet (GR1-T1, 2026-11-16) | 156 | 10 (0) | 31.8 / 68.4 / 72.3 → 18.7 / 38.9 / 63.9 (finger units, recorded intrinsics) | 512×320 | 3.6 | — | fail | head fisheye; per-episode head error (episode-wise rotation spread 3-4°); `priors/onboarding/fourier__gr1t1.md`, "Head camera 2026-11-16" |
-| dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) | 512×320 | 3.2 | — | fail (borderline) | per episode, as ActionNet; thumb tips drawn off the real thumb |
+| dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) → 15.0 / 32.1 / 33.1 (thumb pitch reversed) | 512×320 | 2.9 | — | at the bar (borderline) | per episode, as ActionNet |
+| humanoid-everyday g1 (2026-11-16) | 16 | 6 (4) | 43.4 / 52.3 / 55.4 | 512×384 | 8.5 | — | fail | Dex3 fingertips (new preset `dex3_*`); head mount by eye, not fitted |
 | humanoid-everyday h1 (2026-11-16) | 15 | 8 (2) | 23.0 / 37.4 / 53.2 | 512×384 | 4.5 | — | fail | was "ready" from overlays; not fitted yet |
+| hiw-500 head refit (2026-11-16) | 378 | 7 head | 10.0 / 22.6 → 6.8 / 13.9 (head rotation + focal 145.45 from 45 clicks) | 256×192 | 2.7 | — | fail, near the bar (2.3 %) | head only; wrists unchanged |
 | hiw-500 | 378 | 10 (5) | 11.0 / 31.8 / 41.5 | head 256×192, wrists 512×384 | 4.3 | — | fail (% width) | flange point: head drawn 7-22 px above in 5 of 7 (≈ 26 px at 640), wrist views of the other arm 29-38 px low |
 | realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: the per-episode hand record wrong) |
 | robomind2 agilex-5b28 Piper | 333 | 12 (3) | 59.8 / 96.9 / 205 | 512×384 | 11.7 | +6 cm → 38.9 | fail | drawn above the real jaws in front and wrist views at every station; 17882 ~200 px (held front camera off) |
@@ -432,6 +434,30 @@ episode of such a dataset. On HSR (airoa-moma-5k, 8 held-out heads, 6 DoF), it f
 episodes (16 → 10, 22 → 4, 20 → 8 px), left 4 unchanged and made 1 worse (39 → 52); the
 median stayed at ~37 px. Script: `code/g1gather.py` and `code/g1corr.py` (results
 `res/g1corr.parquet`).
+
+**The same correction on the GR1 head cameras (2026-11-16, humanoid-heads agent).** It was run
+on DreamDojo whole-body `ego` (28 episodes: 47 calibration and 10 held-out fingertip clicks)
+and ActionNet `top` (21 episodes: 33 and 10). The scenes were built with
+`humanoid-heads/dgather.py` (g1gather generalised) and the rotation fit with
+`humanoid-heads/dcorr.py`, with 12 frames per episode and no click. Neither click set is used
+by the check.
+
+| dataset | clicks | before: median / p90 | rotation only | 6 DoF | episodes better / worse by > 5 px (rotation) |
+|---|---|---|---|---|---|
+| DreamDojo | held-out 10 | 15.0 / 32.1 | 13.2 / 19.8 | 14.7 / 25.7 | 7 / 1 of 28 |
+| DreamDojo | all 57 | 17.1 / 37.0 | 14.7 / 38.9 | 18.5 / 36.5 | |
+| ActionNet | held-out 10 | 18.7 / 38.9 | 19.3 / 32.6 | 16.2 / 25.7 | 6 / 2 of 21 |
+| ActionNet | all 43 | 17.3 / 39.1 | 17.0 / 34.7 | 17.3 / 32.5 | |
+
+- DreamDojo: the rotation correction helps about as much as on G1 (2.4° median), but it does
+  not reach G1's 6 px.
+- ActionNet (fisheye): no gain on the median.
+- A bug in the shared scratch projection `dinochecks/code/sc.py`: `project_local` takes the
+  pinhole branch for a fisheye whose coefficients are all zero. `dcorr.py` patches it. The
+  first ActionNet run without the patch gave a wrong "before" of 24.6 px. The file was left
+  unchanged for its owner.
+- Results: `dinochecks/res/dcorr_dd.parquet`, `dcorr_an2.parquet`. Not wired in: another agent
+  is wiring the G1 version.
 
 **Cost** (if it were used): DINOv2-S features cost 0.3 ms per frame on a GH200 (batch 64, 448
 px; 0.6 ms at 644 px). 100k episodes × 2 cameras × 8 frames come to about 8 GPU-minutes. The

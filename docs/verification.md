@@ -41,7 +41,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | openneodata arx5 (8 stations) | 660 | 7 (13) | 24.1 / 69.5 / 137 | 512×384 | 4.7 | +1 cm → 24.0 | fail (low confidence) | third view 16-25 px in no common direction (light solve per episode); one wrist 137 px |
 | g2-cohort-01 | 516 | 18 (12) | 29.6 / 85.2 / 148 | 512×320 / 410 / 422 | 5.8 | +4 cm → 26.9 | fail | top_head 41 px, hands 27, head fisheye 14; per episode (cart episodes 1696, 10102, 26517 and 5166 worst: problem 8) |
 | droid | 512 | 18 (2) | 13.4 / 86.6 / 109 | 320×180 | 4.2 | +3 cm → 12.9 | fail (% width) | 6 of 9 episodes 3-17 px; 29119 and 74644 (recorded calibration, not flagged) 80-110 px, 27915 (flagged, light solve) 57-86 px: exterior pose wrong per episode |
-| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32 (not worked on) |
+| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail → **holds (2026-11-17): 13.9 px, n 25** | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32. 2026-11-17: 2 more misclicks reviewed, 12 fresh episodes: 13.9 px over 25 clicks ([below](#held-out-push-2026-11-17)) |
 | flexiv-rizon4 (1 station) | 412 | 10 (0) | 50.4 / 70.1 / 72.1 | 512×384 | 9.8 | +10 cm → 11.6 | fail | all drawn 45-70 px above the fingertips, flange clicks 2-11 px: the description's gripper ~10 cm shorter than the real one |
 | actionnet (GR1-T1, 2026-11-16) | 156 | 10 (0) | 31.8 / 68.4 / 72.3 → 18.7 / 38.9 / 63.9 (finger units, recorded intrinsics) | 512×320 | 3.6 | — | fail | head fisheye; per-episode head error (episode-wise rotation spread 3-4°); `priors/onboarding/fourier__gr1t1.md`, "Head camera 2026-11-16" |
 | dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) → 15.0 / 32.1 / 33.1 (thumb pitch reversed) | 512×320 | 2.9 | — | at the bar (borderline) | per episode, as ActionNet |
@@ -49,7 +49,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | humanoid-everyday h1 (2026-11-16) | 15 | 8 (2) | 23.0 / 37.4 / 53.2 | 512×384 | 4.5 | — | fail | was "ready" from overlays; not fitted yet |
 | hiw-500 head refit (2026-11-16) | 378 | 7 head | 10.0 / 22.6 → 6.8 / 13.9 (head rotation + focal 145.45 from 45 clicks) | 256×192 | 2.7 | — | fail, near the bar (2.3 %) | head only; wrists unchanged |
 | hiw-500 | 378 | 10 (5) | 11.0 / 31.8 / 41.5 | head 256×192, wrists 512×384 | 4.3 | — | fail (% width) | flange point: head drawn 7-22 px above in 5 of 7 (≈ 26 px at 640), wrist views of the other arm 29-38 px low |
-| realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: the per-episode hand record wrong) |
+| realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) → **holds (2026-11-17): 14.0 px, n 27** | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: misclicks on the other arm's camera box, not wrong records). 2026-11-17: 1,819 off records repaired, right arm base per station from the upstream hand-eye, 10 fresh episodes: 14.0 px over 27 clicks ([below](#held-out-push-2026-11-17)) |
 | robomind2 agilex-5b28 Piper | 333 | 12 (3) | 59.8 / 96.9 / 205 | 512×384 | 11.7 | +6 cm → 38.9 | fail | drawn above the real jaws in front and wrist views at every station; 17882 ~200 px (held front camera off) |
 | g2-cohort-02 | 198 | 10 (5) | 20.0 / 38.3 / 43.1 | 512×320 / 410 / 422 | 3.9 | +6 cm → 11.6 | fail | mostly TCP depth (omnipicker_g2) |
 | rw-rl r1lite (5 datasets, pooled) | 165 | 10 (10) | 15.1 / 57 / 59 → 14.1 / 50.2 / 58.8 (head pitch) | 512×288 | 2.8 | per dataset, signs differ | holds at the bar (borderline) | top views 5-16 px after the head pitch fix, outliers tissue 403 (49) and 1712 (31), plug 239 wrist (59) |
@@ -284,6 +284,26 @@ columns): `yam/w3/vid/abc848_6537.mp4`, `abc640_48467.mp4`, `molmo_775.mp4`.
 The abc-640 D405-family station rigs (0 2 5 6 8-13 19-23, 33, 7*, 25 30 3 18 34 35 40 41) were
 not finished: `yam/w3/bin/feed.sh` submits them at most 3 at a time (largest first); merge with
 `bin/merge.py` into `pri/I640` and re-score with `bin/rs.sh`.
+
+### Held-out push (2026-11-17)
+Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
+`verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by
+a rig, fit or click set, clicked blind on gridded crops with nothing drawn.
+
+| dataset | h | before | after | what changed |
+|---|---|---|---|---|
+| galaxea-open-world r1-lite | 484 | 20.5 px, n 11 | **13.9 px, n 25** (p90 35); 16.3 if 3 hidden-tip clicks are kept | No priors change. One wrist click was on the gripper body (re-clicked). Three head clicks were on the gripper housing while the tips were behind a laptop lid or in a curtain, as the arm's own wrist view of that frame shows (skipped). 12 fresh episodes were added. |
+| realsource-world | 341 | 14.8 px, n 15 (p90 120) | **14.0 px, n 27** (p90 51; scene 14.4) | The two 181-218 px "wrong hand records" were misclicks. 1,819 per-episode records are > 5 cm / 20° from their camera's median and were replaced by their station's good records. The right arm base is placed per station from the upstream head hand-eye to both arm bases (1-5° off the description). 10 fresh episodes were added (21.7 → 14.7 px on them). |
+| robocoin Kuavo lane01 / lane100 | 273 | 20.1 / 17.2 px | unchanged | Head rotation, joint 2 or joints 1-3 offsets fitted on half the episodes and scored on the other half: lane01 at best 19.7 → 18.5, lane100 worse with every correction. In lane01 both hands are drawn inboard in the same episode, which no camera correction fixes. |
+| HABIT | 164 | partial | not scored | Of 10 fresh episodes, the front_view targets mostly show the person and no gripper (handover tasks). Not clicked. |
+
+How the records were checked (`rsfix.py`): records within a station spread 1-4 cm / 1-12°. Two
+blocks fall outside: right_hand_camera of unit `344522300755-…` (1,706 episodes, 14 cm; the own
+jaws drawn ~65 px beside the real ones) and the head of unit `408222301835-…` (113 episodes, 47°).
+The same check applies to any dataset whose per-episode records come in families.
+
+**Hours at ~15 px:** galaxea-open-world (484 h) and realsource-world (341 h) join the 276 h
+above: about 1,100 h.
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

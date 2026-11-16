@@ -285,6 +285,14 @@ stay in `priors/onboarding/<embodiment>.md` (section "Tips and tricks"); general
   The arm joints became a side table (57k episodes fetched into memory in ~1 h, 1.8 GB in 58
   parquet files, no per-episode files) checked per episode against the delivered end-effector
   pose (0.000 mm). The simulator then gives ground truth for every camera.
+- **A MuJoCo joint equality drives `joint1` from `joint2`, and r4r follows it.** FetchMan's
+  MJCF couples the Dex1 jaws with `joint1 = recorded jaw, joint2 = other jaw`, so the recorded
+  value was overwritten by the unrecorded one (0) and the jaws were drawn 4-7 cm off in the
+  wrist view. Reverse the equality so the recorded joint is `joint2`.
+- **A simulator may record a projection that pins its jittered camera.** FetchMan randomises
+  its head camera per episode without recording it, but `observation.target_point` is the
+  target object projected through that camera: a per-episode fit to it gives the camera to
+  0.05 px. Look for such columns (target points, keypoints, visibility pixels) before solving.
 - **States may be commanded, not measured** (xrobotwin). Or absent: many Open X-Embodiment
   sets record only the end-effector pose. With no joint states there is no FK, so blocked.
 
@@ -325,6 +333,15 @@ stay in `priors/onboarding/<embodiment>.md` (section "Tips and tricks"); general
 - **A "static" camera can move in the robot frame:** InternData-M1's cameras are fixed in the
   scene but the robot base is re-placed ±5 cm per episode. Model the cameras fixed for the
   dataset and the base free per episode.
+- **A coloured part on the robot is a free, automatic correspondence** (LingYu TA2, 2026-11-16):
+  each gripper carries a small teal-green PCB that a fixed HSV threshold finds in every head
+  frame (one blob per gripper, fold_socks / fold_towel). Unknowns: the head pose, the focal and
+  the PCB's point on the gripper (one 3-vector, mirrored for the other gripper); blobs go to the
+  nearest predicted gripper with a shrinking gate. 1,401 blobs on 8 episodes gave the head at
+  6.5 px median, 11 px held-out fingertip clicks on four other roots, no click spent. The video
+  lag falls out too (residual lowest at shift 0). Scenes with green objects (fruit, blocks) add
+  thousands of false blobs: calibrate on clean roots, then apply. Scratch script:
+  `r4r-cache/onboarding/lingyu/calib_green.py`.
 - **Gate PnP starts with the prior:** PnP from wrist-triangulated points can land metres away at
   a low residual (interndata head camera 0.7–2.4 m off at 2.27 px).
 - **Per-episode focals:** one focal per camera across episodes silently breaks every episode but

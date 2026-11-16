@@ -69,14 +69,15 @@ def thumbnails(root: Path, episodes: Sequence[int], camera: str) -> Thumbnails:
     """Two decoded frames of `camera` per episode (its first and one `LATER` in), as gradient
     thumbnails and still masks (module doc). Episodes sharing a video file share one opening."""
 
-    from .lerobot import IMAGE_PREFIX, _root, seek_frames
+    from .lerobot import _root, seek_frames, video_key
 
     tables = _root(root).tables
-    key = IMAGE_PREFIX + camera
+    key = video_key(tables.video_keys, camera)
     by_file: dict[Path, list[tuple[int, float, float]]] = {}
     for e in episodes:
-        path, start = tables.files(e).videos[key]
-        later = start + LATER * (tables.length(e) - 1) / tables.fps
+        files = tables.files(e)
+        path = files.videos[key][0]
+        start, later = files.times(key, [0.0, LATER * (tables.length(e) - 1) / tables.fps])
         by_file.setdefault(path, []).append((e, start, later))
     gradient, still = {}, {}
     for path, rows in by_file.items():

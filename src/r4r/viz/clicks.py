@@ -76,9 +76,11 @@ def _column(table: pa.Table, name: str) -> np.ndarray | None:
 def _episodes(shard: Path) -> Iterator[tuple[int, pa.Table, dict, list[str], dict]]:
     """Per episode: its frame indices, camera columns and end-effector points."""
 
+    from r4r.data.lerobot import camera_name
+
     table = pq.read_table(shard)
     layout = json.loads(table.schema.metadata[b"r4r.layout"])
-    cams = {k.removeprefix("observation.images."): v for k, v in layout["cameras"].items()}
+    cams = {camera_name(k): v for k, v in layout["cameras"].items()}
     arms = sorted({k.split(".")[2] for k in layout["features"] if k.startswith("observation.ee.")})
     index = np.array(table.column("episode_index").to_pylist())
     for episode in dict.fromkeys(index.tolist()):
@@ -196,8 +198,16 @@ def _targets(
 
     frames = np.array(part.column("frame_index").to_pylist())
     points = {a: p for a in arms if (p := _arm_points(part, a, opened)) is not None}
-    scene = [c for c, v in cams.items() if v["camera.role"] != "wrist" and v["camera.calibrated"]]
-    wrist = [c for c, v in cams.items() if v["camera.role"] == "wrist" and v["camera.calibrated"]]
+    # Calibrated in this episode: the dataset's flag, and finite intrinsics (a camera written
+    # as NaN in this episode by `--uncalibrated nan`)
+    shown = {
+        c
+        for c, v in cams.items()
+        if v["camera.calibrated"]
+        and np.isfinite(_column(part, f"observation.camera.{c}.intrinsics")).any()
+    }
+    scene = [c for c, v in cams.items() if v["camera.role"] != "wrist" and c in shown]
+    wrist = [c for c, v in cams.items() if v["camera.role"] == "wrist" and c in shown]
     out = []
     for kind, cameras, wanted in (("scene", scene, views), ("wrist", wrist, 1)):
         cameras = cameras[turn % len(cameras) :] + cameras[: turn % len(cameras)] if cameras else []

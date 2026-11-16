@@ -1520,7 +1520,9 @@ class Stations:
     `--per-camera` the camera's own setup key `station.<camera>` (runs named
     `<camera>-auto-<first episode>`): for static cameras re-placed independently of each other.
     `--group` keeps a priors group's episodes only (a dataset mixing robots: setups within each
-    robot)."""
+    robot). `--compare A B …` only prints, for each pair of these episodes, the static
+    background's pixel shift and its inlier count (`r4r.data.placements`): do two setups share
+    the camera's placement? A diagnostic; nothing is written."""
 
     dataset: tyro.conf.Positional[str]
     camera: tyro.conf.Positional[str]
@@ -1532,6 +1534,8 @@ class Stations:
     # Write the camera's own setup key (`station.<camera>`) instead of the common `station`
     per_camera: bool = False
     write: bool = False
+    # Episodes whose background shifts are printed pairwise (instead of finding runs)
+    compare: tuple[int, ...] = ()
 
     def run(self) -> None:
         import time
@@ -1541,6 +1545,19 @@ class Stations:
         from r4r.data.setups import SetupConfig, labelled, setups, thumbnails, write_stations
 
         root = dataset_root(self.dataset)
+        if self.compare:
+            from itertools import combinations
+
+            from r4r.data.placements import REPORT_WIDTH, backgrounds, shift
+
+            found = backgrounds(root, self.compare, self.camera)
+            for a, b in combinations(self.compare, 2):
+                moved, inliers = shift(found[a], found[b])
+                print(
+                    f"{a} - {b}: background shift {moved:.1f} px (at {REPORT_WIDTH} px width), "
+                    f"{inliers} inliers"
+                )
+            return
         last = episode_count(root) - 1 if self.last is None else self.last
         episodes = list(range(self.first, last + 1))
         if self.group is not None:
@@ -1739,6 +1756,168 @@ class Station:
                 done.sort(key=lambda n: min(runs[n]))
 
 
+@dataclass(frozen=True, slots=True)
+class Silhouette:
+    """Calibrate one static camera per setup from the robot's silhouette
+    (`r4r.rago.silhouette`, CPU, 10-50 s per setup): for a camera re-placed between setups that
+    scene matches and neighbour seeds cannot place. Per setup of the episodes table (the
+    camera's own key `station.<camera>` when present, else `station`), `samples` episodes fit
+    the camera's pose (the focal held when the priors give one) to robot masks, from the
+    setup's own prior and up to `seeds` calibrated setups; `held` other episodes score it.
+    Masks: SAM 3 (`--select` writes the frames, `python -m r4r.rago.segment` masks them on a
+    GPU, `--masks` reads them), else background subtraction. A setup under the config's pass
+    values (IoU, precision, two arms seen or one spread across the image) is flagged and
+    written as a start only (orientation range 180°: `--uncalibrated nan` leaves it NaN).
+    `--write` stores the camera alone under `stations.<name>`."""
+
+    dataset: tyro.conf.Positional[str]
+    camera: tyro.conf.Positional[str]
+    # Only these setups (default: every one with at least 10 episodes and no calibrated camera)
+    stations: tuple[str, ...] = ()
+    samples: int = 4
+    held: int = 2
+    # Calibrated setups used as extra starts (distinct placements, nearest in episode order)
+    seeds: int = 3
+    # Fit the focal too (default: only when the priors give none)
+    free_focal: bool = False
+    # Stop after this many setups (0: all)
+    limit: int = 0
+    # Fit again the setups a previous run flagged
+    retry: bool = False
+    write: bool = False
+    # Write the frames a segmentation model should mask, per setup and episode, to this JSON
+    # and stop (`python -m r4r.rago.segment` masks them on a GPU)
+    select: Path | None = None
+    # Robot masks of a segmentation model: `<setup>.npz` files in this folder
+    # (`r4r.rago.segment`), used instead of background subtraction
+    masks: Path | None = None
+
+    def run(self) -> None:
+        import json
+        import time
+
+        import pyarrow.parquet as pq
+
+        from r4r.data.lerobot import _root
+        from r4r.data.priors import episode_table_path
+        from r4r.plan import MIN_SETUP
+        from r4r.rago import segment, silhouette
+        from r4r.rago.station import distinct, samples
+
+        root = dataset_root(self.dataset)
+        priors = _root(root).priors
+        path = episode_table_path(root)
+        column = f"station.{self.camera}"
+        if column not in pq.read_schema(path).names:
+            column = "station"
+        table = pq.read_table(path, columns=["episode", column])
+        runs: dict[str, list[int]] = {}
+        for episode, name in zip(
+            table["episode"].to_pylist(), table[column].to_pylist(), strict=True
+        ):
+            if name is not None and episode not in runs.setdefault(name, []):
+                runs[name].append(episode)
+        order = sorted(runs, key=lambda n: min(runs[n]))
+        done = [n for n in order if _placed(priors.stations.get(n, {}), self.camera)]
+        tried = {
+            n
+            for n in order
+            if priors.stations.get(n, {}).get("cameras", {}).get(self.camera, {}).get("fitted")
+        }
+        todo = [
+            n
+            for n in (self.stations or order)
+            if self.stations
+            or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
+        ][: self.limit or None]
+        config = silhouette.SilhouetteConfig()
+        chosen: dict[str, dict[str, list[int]]] = {}
+        for name in todo:
+            start = time.perf_counter()
+            numbers = samples(sorted(runs[name]), self.samples + self.held)
+            held = numbers[1::3][: self.held] if len(numbers) > self.samples else []
+            if self.select is not None:
+                chosen[name] = {
+                    str(e): frames
+                    for e in numbers
+                    if (frames := silhouette.segment_frames(root, e, config))
+                }
+                self.select.write_text(json.dumps(chosen))
+                print(f"{name}: frames selected")
+                continue
+            masks = {} if self.masks is None else segment.read(self.masks / f"{name}.npz")
+            loaded = {
+                e: silhouette.load(root, e, self.camera, config, masks.get(e))
+                for e in numbers
+                if self.masks is None or e in masks
+            }
+            fitting = [x for e, x in loaded.items() if x and x.frames.masks and e not in held]
+            scoring = [x for e, x in loaded.items() if x and x.frames.masks and e in held]
+            if not fitting:
+                print(f"{name}: no usable episode, skipped")
+                continue
+            pose, focal, focal_range = fitting[0].prior
+            if focal is None:
+                raise SystemExit(
+                    f"{self.camera}: no focal in the priors (give one, then --free-focal)"
+                )
+            nearest = sorted(done, key=lambda n: abs(min(runs[n]) - min(runs[name])))
+            placed = [(n, *_station_camera(priors.stations[n], self.camera)) for n in nearest]
+            starts = ([] if pose is None else [(pose, focal)]) + [
+                (p, f) for _, p, f in distinct(placed, self.seeds)
+            ]
+            free = self.free_focal or focal_range is None
+            fit = silhouette.fit(
+                silhouette.stacked([x.frames for x in fitting], config), starts, free, config
+            )
+            checked = scoring or fitting
+            found = silhouette.scored(
+                [x.frames for x in checked], fit.pose, fit.focal, checked[0].geoms, config
+            )
+            arms, spread = silhouette.arms_seen(
+                [x.frames for x in fitting + scoring], fitting[0].arm, fit.pose, fit.focal, config
+            )
+            flagged = (
+                found.precision < config.pass_precision
+                or found.iou < config.pass_iou
+                or (arms < 2 and spread < config.pass_spread)
+            )
+            took = time.perf_counter() - start
+            print(
+                f"{name} ({len(runs[name])} episodes): precision {found.precision:.2f}, "
+                f"IoU {found.iou:.2f} on {found.frames} {'held-out' if scoring else 'fitted'} "
+                f"frames, {arms} arm(s) seen over {spread:.2f} of the diagonal, "
+                f"focal {fit.focal:.0f} px, {took:.0f} s"
+                + (" FLAGGED: read its overlay" if flagged else "")
+            )
+            values = {
+                **pose_fields(fit.pose),
+                "focal": round(fit.focal, 2),
+                "focal_range": 0.0,
+                # A flagged camera is only a start: its setup stays uncalibrated
+                **(
+                    {"position_range": 1.0, "orientation_range_deg": 180.0}
+                    if flagged
+                    else {"position_range": 0.02, "orientation_range_deg": 2.0}
+                ),
+                "fitted": {
+                    "episodes": [e for e in numbers if e not in held],
+                    "held": held,
+                    "from": "r4r silhouette",
+                    "precision": round(found.precision, 3),
+                    "iou": round(found.iou, 3),
+                    "arms": arms,
+                    "spread": round(spread, 3),
+                    "flagged": flagged,
+                },
+            }
+            if self.write:
+                _write_station(root, name, {"cameras": {self.camera: values}})
+            if not flagged:
+                done.append(name)
+                priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
+
+
 def _placed(block: JsonObject, camera: str) -> bool:
     """Whether a station block gives `camera` a pose and a focal (and was not flagged)."""
 
@@ -1772,6 +1951,58 @@ def _write_station(root: Path, name: str, block: JsonObject) -> None:
         print(f"wrote {write_camera(root, camera, values, name)} station {name}: {camera}")
     for body, values in block.get("bodies", {}).items():
         print(f"wrote {write_body(root, body, values, name)} station {name}: {body}")
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    """Per-episode checks of a reconstruction against its video, independent of the solve
+    (CPU, `r4r.checks`): per calibrated camera the sync `ρ` (does the image change when the
+    state says the robot or the camera moves?), and per scene camera an estimate of its pixel
+    error (the 2D shift that best puts the drawn robot on the image's edges and motion). An
+    episode whose mean `ρ` is low is flagged: its state does not match its video. Reads
+    `<out>/<family>/<dataset>/shard-*.parquet` (`r4r reconstruct`) and writes the result table
+    `checks.parquet` beside them, which `r4r merge` folds into `meta/r4r.json`."""
+
+    dataset: tyro.conf.Positional[str]
+    out: tyro.conf.Positional[Path] = Path("reconstruction")
+    # Episodes to check (default: every episode of the shards)
+    episodes: tuple[int, ...] = ()
+
+    def run(self) -> None:
+        from r4r.checks.episode import CheckConfig, check_episode, episode_sync
+        from r4r.checks.eval import write_rows
+        from r4r.checks.scene import scenes_from_shard
+        from r4r.data.lerobot import frame_rate
+        from r4r.reconstruction import limit_threads
+
+        limit_threads()
+        root = dataset_root(self.dataset)
+        target = self.out / root.parent.parent.name / root.name
+        shards = sorted(target.glob("shard-*.parquet"))
+        if not shards:
+            raise SystemExit(f"no shards in {target}: run r4r reconstruct first")
+        config, fps, rows, flagged = CheckConfig(), frame_rate(root), [], 0
+        wanted = set(self.episodes) or None
+        for shard in shards:
+            for scene in scenes_from_shard(shard, wanted, self.dataset):
+                found = check_episode(scene, root, fps, config)
+                rows += found
+                rho, bad = episode_sync(found, config)
+                flagged += bad
+                errors = ", ".join(
+                    f"{r['camera']} {r['estimate_px']:.0f} px"
+                    for r in found
+                    if r["method"] == "camera"
+                )
+                seconds = found[0]["seconds"] if found else 0.0
+                print(
+                    f"episode {scene.episode}: sync rho {rho:+.2f}"
+                    + (" FLAGGED (state and video disagree)" if bad else "")
+                    + (f"; camera error estimates {errors}" if errors else "")
+                    + f" ({seconds:.1f} s)"
+                )
+        write_rows(rows, target / "checks.parquet")
+        print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1818,7 +2049,9 @@ type Command = (
     | Annotated[Reconstruct, tyro.conf.subcommand("reconstruct")]
     | Annotated[Stations, tyro.conf.subcommand("stations")]
     | Annotated[Station, tyro.conf.subcommand("station")]
+    | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
+    | Annotated[Check, tyro.conf.subcommand("check")]
 )
 
 

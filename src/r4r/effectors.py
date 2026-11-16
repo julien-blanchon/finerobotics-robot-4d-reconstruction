@@ -133,6 +133,20 @@ PRESETS: dict[str, EffectorPrior] = {
         pads=(RobotPoint("link7$"), RobotPoint("link8$")),
         closed=0.0498,
     ),
+    # Trossen WXAI (Stationary AI, Solo): the gripper points along link_6's x, the carriages
+    # slide along its y; fingertips at x = 0.1561 (`ee_gripper_link`), the inner faces of the
+    # finger tips touching at q = 0 (opening = 2q, 0.088 m at the 0.044 m limit)
+    "trossen_wxai": EffectorPrior(
+        type="parallel",
+        body="(^|_)link_6$",
+        position=(0.156062, 0.0, 0.0),
+        orientation=_orientation((0, 0, -1), (0, 1, 0), (1, 0, 0)),
+        pads=(
+            RobotPoint("_gripper_left$", (0.0656, -0.023, 0.0)),
+            RobotPoint("_gripper_right$", (0.0656, 0.023, 0.0)),
+        ),
+        closed=0.0,
+    ),
     # Rainbow RB-Y1: the gripper points along the end body's −z, fingers slide along its x;
     # fingertips 0.1328 m out, inner faces at x = −0.003 in each finger, touching at q = 0
     "rby1": EffectorPrior(
@@ -288,6 +302,20 @@ PRESETS: dict[str, EffectorPrior] = {
         position=(0.0, -0.09, 0.0),
         orientation=_orientation((1, 0, 0), (0, 0, 1), (0, -1, 0)),
         fingertips=_tips("L", -1.0),
+    ),
+    # Unitree Dex1 (MolmoSpaces G1 MJCF, `<side>_dex_base`): the gripper along the base's +y,
+    # two jaws sliding along its x (`*_Link1_*` on +x); fingertips at y = 0.147 (the jaw meshes'
+    # ends), pads on the jaws' inner faces there, 1.6 mm apart closed, 0.095 m open
+    "dex1": EffectorPrior(
+        type="parallel",
+        body="(left|right)_dex_base$",
+        position=(0.0, 0.147, 0.0),
+        orientation=_orientation((0, 0, 1), (1, 0, 0), (0, 1, 0)),
+        pads=(
+            RobotPoint("_Link1_3$", (0.0001, 0.0497, -0.0142)),
+            RobotPoint("_Link2_2$", (0.002, 0.0747, 0.0152)),
+        ),
+        closed=0.0016,
     ),
 }
 

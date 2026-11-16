@@ -41,13 +41,16 @@ Clicks, targets and drawn points, one JSON per dataset:
 | openneodata arx5 (8 stations) | 660 | 7 (13) | 24.1 / 69.5 / 137 | 512×384 | 4.7 | +1 cm → 24.0 | fail (low confidence) | third view 16-25 px in no common direction (light solve per episode); one wrist 137 px |
 | g2-cohort-01 | 516 | 18 (12) | 29.6 / 85.2 / 148 | 512×320 / 410 / 422 | 5.8 | +4 cm → 26.9 | fail | top_head 41 px, hands 27, head fisheye 14; per episode (cart episodes 1696, 10102, 26517 and 5166 worst: problem 8) |
 | droid | 512 | 18 (2) | 13.4 / 86.6 / 109 | 320×180 | 4.2 | +3 cm → 12.9 | fail (% width) | 6 of 9 episodes 3-17 px; 29119 and 74644 (recorded calibration, not flagged) 80-110 px, 27915 (flagged, light solve) 57-86 px: exterior pose wrong per episode |
-| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 | 512×288 | 4.8 | −2 cm → 22.4 | fail | head views 23.5 px in mixed directions (parked episodes; no driving one sampled), wrists 32 |
+| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32 (not worked on) |
 | flexiv-rizon4 (1 station) | 412 | 10 (0) | 50.4 / 70.1 / 72.1 | 512×384 | 9.8 | +10 cm → 11.6 | fail | all drawn 45-70 px above the fingertips, flange clicks 2-11 px: the description's gripper ~10 cm shorter than the real one |
+| actionnet (GR1-T1, 2026-11-16) | 156 | 10 (0) | 31.8 / 68.4 / 72.3 → 18.7 / 38.9 / 63.9 (finger units, recorded intrinsics) | 512×320 | 3.6 | — | fail | head fisheye; per-episode head error (episode-wise rotation spread 3-4°); `priors/onboarding/fourier__gr1t1.md`, "Head camera 2026-11-16" |
+| dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) | 512×320 | 3.2 | — | fail (borderline) | per episode, as ActionNet; thumb tips drawn off the real thumb |
+| humanoid-everyday h1 (2026-11-16) | 15 | 8 (2) | 23.0 / 37.4 / 53.2 | 512×384 | 4.5 | — | fail | was "ready" from overlays; not fitted yet |
 | hiw-500 | 378 | 10 (5) | 11.0 / 31.8 / 41.5 | head 256×192, wrists 512×384 | 4.3 | — | fail (% width) | flange point: head drawn 7-22 px above in 5 of 7 (≈ 26 px at 640), wrist views of the other arm 29-38 px low |
 | realsource-world | 341 | 15 (4) | 14.8 / 120 / 218 | 512×288 | 2.9 | +1 cm → 13.0 | fail (% width, borderline) | head 14.8 px (max 25); hand cameras 4 of 6 within 28 px, 2 at 181-218 px (18189, 20401: the per-episode hand record wrong) |
 | robomind2 agilex-5b28 Piper | 333 | 12 (3) | 59.8 / 96.9 / 205 | 512×384 | 11.7 | +6 cm → 38.9 | fail | drawn above the real jaws in front and wrist views at every station; 17882 ~200 px (held front camera off) |
 | g2-cohort-02 | 198 | 10 (5) | 20.0 / 38.3 / 43.1 | 512×320 / 410 / 422 | 3.9 | +6 cm → 11.6 | fail | mostly TCP depth (omnipicker_g2) |
-| rw-rl r1lite (5 datasets, pooled) | 165 | 10 (10) | 15.1 / 57 / 59 | 512×288 | 2.9 | per dataset, signs differ | fail (borderline) | top views 4-22 px, three outliers (tissue 403, plug 239 wrist, scan 1845) |
+| rw-rl r1lite (5 datasets, pooled) | 165 | 10 (10) | 15.1 / 57 / 59 → 14.1 / 50.2 / 58.8 (head pitch) | 512×288 | 2.8 | per dataset, signs differ | holds at the bar (borderline) | top views 5-16 px after the head pitch fix, outliers tissue 403 (49) and 1712 (31), plug 239 wrist (59) |
 | openneodata aloha | 157 | 7 (10) | 54.9 / 228 / 234 | 512×384 | 10.7 | +10 cm → 62.9 | fail | third view (light solve per episode) 45-68 px off on most; 2 clicks ~230 px |
 | robomind agilex-real | 59 | 16 (4) | 55.9 / 75.5 / 80.3 → 12.8 (10 scene clicks) | 512×384 | 10.9 | +6 cm → 42.0 | pass (scene view, 2026-11-16) | the front camera was 15° too pitched down (rig agx2); refitted from 33 other fingertip clicks on 11 episodes (`priors/onboarding/agilex__cobot_magic.md`, "Arm-side test"); wrist clicks not re-scored |
 | robomind ur5e-real | 36 | 11 (0) | 19.4 / 27.6 / 61.7 | 512×384 | 3.8 | +4 cm → 15.4 | fail | drawn 10-30 px above; part gripper length, rest per-session camera |
@@ -129,6 +132,21 @@ jaws now sit on the real ones instead of at the image edges. On flexiv, the Robo
 tips are on the real gel fingertips. None of these descriptions is used by a simulated dataset:
 genie-1, g2a-simulation and xrobotwin keep their own. Their ground-truth checks are unchanged.
 
+**Galaxea R1 Lite, 2026-11-16** (`priors/onboarding/galaxea__r1_lite.md`, "Held-out diagnosis";
+42 one-time calibration clicks on 27 episodes of all 16 units, 6 fresh held-out clicks):
+- Four of the eight galaxea-open-world head clicks were on the D405 box, the wrist housing, a
+  held object or the camera, not on the jaw tip. Re-clicked (old values as `click_old`): 21.0 px.
+- The head stereo pair sits 2.46° more pitched down than the description says. Fitted on the
+  calibration clicks, the pitch agrees on disjoint halves (2.7° / 2.2°); yaw, focal, principal
+  point, joint offsets, arm base poses, gravity sag and TCP length do not hold out. Written as a
+  corrected description (`descriptions/galaxea__r1_lite/r1lite_head_pitch.urdf`) for all 19 R1
+  Lite priors files. galaxea-open-world 21.0 → 20.5 px (head 19.9 → 18.6; fresh head clicks
+  16.0 → 12.4); rw-rl pooled 15.1 → 14.1.
+- No per-unit pattern was shown (16 units, `source/raw_file_name`), and no lag. In paired
+  left/right clicks the stereo disparity matches on 10 of 15 frames; the remaining head error
+  is per frame (arm pose), mostly a few close-range frames. Wrist views of the other arm (32 px)
+  and the rw-rl-hil / lane03 sets were not clicked.
+
 **HSR (airoa-moma-5k), 2026-11-16.** Two causes, found with 42 fingertip clicks on 27 other
 episodes (`priors/onboarding/toyota__hsr.md`, "Held-out diagnosis"):
 - HSR's fingers swing on arcs, so the parallel-jaw points `TCP ± y·w/2` put open fingertips
@@ -138,7 +156,10 @@ episodes (`priors/onboarding/toyota__hsr.md`, "Held-out diagnosis"):
 - The rest is per HSR unit (`source/hsr_id`, 50 units). No dataset-level head, tilt, focal, lag,
   lift or arm-joint parameter improves the held-out clicks, while a head-mount rotation fitted on
   one episode of a unit fixes another episode of that unit (hsrb55 22 → 8 px, hsrb045 34 → 4 px).
-  Needed: a head-camera mount per unit (stations by `hsr_id`), solved automatically per unit.
+  Needed: a head-camera mount per unit (stations by `hsr_id`, now in an episodes table), solved
+  automatically per unit. `r4r rig` with the head mount refined (focal held) does not agree with
+  the clicks on the two check robots (hsrb045 33 → 28 px, hsrb55 20 → 25 px; 1.1-1.6 px rig
+  residuals), so it was not run on all 50.
   Two of the 8 held-out clicks are not on a fingertip (a held bottle's top, a dark blob).
 
 **G1 hand cameras (2026-11-16).**
@@ -236,6 +257,333 @@ error. ur5e's transferred picks sit on the base and shoulder, far from the gripp
 `r4r station` passes depend on the seed. No hours added: arx5, arx5-single and ur5e ship
 wrists (arx5, arx5-single), end effectors and state on every episode, the third view NaN
 outside ur5e's stack-cups-reversely-A.
+
+## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
+
+Two off-the-shelf vision-language models were tested as replacements for the human checks,
+on the same 375 clicked targets (27 real click sets) as the DINO checks below. Neither meets
+its bar, so neither is in `r4r check` or `r4r.viz.clicks`.
+
+**Data.** Each target's click frame is taken from the DINO-check scenes (current priors,
+`--uncalibrated nan`). Frames are about 512 px wide. The truth is the click error.
+- *Overlay judge:* each target is shown with its camera as reconstructed and moved 7 ways
+  (rotation 1/2/4°, translation 5/10 cm, focal ±10 %). The truth is the click error of the
+  moved drawing. There are 3,000 real rows (2,139 bad) and 952 simulated rows (exact cameras,
+  truth = TCP displacement).
+- *Auto-clicks:* the model points at the fingertips, either on the whole frame or on the zoom
+  crop of the click sheets (centred on the drawn jaws, 448 px). The auto-click is the returned
+  point nearest the drawn jaws, as a human picks the drawn arm. Its error is then scored as a
+  click (`error`).
+
+**1. Overlay judge: `perplexity-ai/pplx-decider-flash-v1.3` (4B, Qwen3.5-4B base).** The
+repo is public. Its own code (`source/src`) runs in the SAM 3 overlay env (transformers 5.23,
+torch 2.14) without `flash-linear-attention`. Each request carries three images: the raw zoom
+crop, the same crop with the robot drawn (translucent green geom hulls, outline, red jaw dots),
+and the whole frame with the drawing. Each request asks three questions:
+- `noul`: is the drawing on the real robot, with the dots on the fingertips?
+- a 4-level alignment `score`;
+- `noul`: are the dots away from the fingertips in the crop?
+
+| data | rows | bad | AUC noul / score / crop-noul | Spearman (noul) |
+|---|---|---|---|---|
+| real, all | 3000 | 2139 | 0.74 / 0.66 / 0.68 | 0.50 |
+| real, cameras as reconstructed | 375 | 231 | 0.78 / 0.69 / 0.72 | 0.55 |
+| real scene / wrist | 2464 / 536 | | 0.73 / 0.70 (noul) | 0.47 / 0.42 |
+| simulated (exact cameras) | 952 | 180 | 0.74 / 0.71 / 0.68 | 0.29 |
+
+The best datasets are agilex-5b28 (0.92), droid (0.84), flexiv (0.85) and xvla (0.84). The
+worst are arx5 (0.56), robomind2 piper (0.47), robomind ur5e-real (0.56) and g2-cohort-03
+(0.53). On the simulated rows, where the truth is exact, the AUC is also 0.74. So the judge
+itself cannot tell a 15 px offset; the clicks' non-camera error is not what holds it back.
+This is the best automatic image score so far (motion 0.70, DINO parts 0.64), but it is far
+below the 0.9 bar. The 27B `pplx-decider-v1.3` was not tried.
+
+**2. Auto-clicks: `allenai/Molmo2-8B` (points) and `Qwen/Qwen3.5-9B` (grounding,
+`point_2d`).** Both run in plain transformers, batch 16, greedy decoding.
+
+| model, input | no point | auto ↔ human click: median / p90 | ≤ 5 px / ≤ 10 px / > 20 px (wrong part or arm) | auto vs human error: ρ, AUC for bad | dataset median error within 5 / 10 px of the human one |
+|---|---|---|---|---|---|
+| Molmo2-8B, frame | 35 % | 18.8 / 112 px | 11 / 24 / 48 % | 0.57, 0.79 | 10 / 14 of 26 |
+| Molmo2-8B, crop | 65 % ("There are none.") | 18.3 / 76 px | 16 / 32 / 48 % | 0.61, 0.84 | 8 / 16 of 23 |
+| Qwen3.5-9B, frame | 1 % | 25.2 / 120 px | 6 / 22 / 59 % | 0.51, 0.74 | 10 / 17 of 30 |
+| Qwen3.5-9B, crop | 1 % | 18.2 / 83 px | 12 / 29 / 48 % | 0.63, 0.82 | 18 / 24 of 30 |
+
+Per target, about half the auto-clicks land on another part, the other gripper, a held
+object or a jaw base, more than 20 px from the human click. On whole frames, Molmo often
+points at only one arm or at the nearest grippers of a humanoid. The bar of ~5 px is not met
+by either model; their median is about the error being measured. Per dataset, the Qwen crop
+median error matches the human one within 5 px on 18 of 30 datasets (abc 17.8 vs 20.4,
+g2-cohort-01 25.7 vs 26.4, droid 11.0 vs 13.4). The misses are large: rm2 own3 wrists
+69.9 vs 8.8, g2-cohort-03 50.2 vs 7.4, lane02 43.1 vs 67.0. So it cannot replace
+validation clicks. With noise this size, the correction from auto-click keypoints (G1
+top_head, HSR) was not attempted.
+
+**Throughput** (one GH200, shared with other jobs at 100 % use, plain transformers):
+- Decider: 2.2 requests/s (3 images at ≤ 448², 3 questions each); without the
+  `flash-linear-attention` and `causal-conv1d` kernels it falls back to PyTorch.
+- Molmo2-8B and Qwen3.5-9B: 1.9 images/s.
+
+At these rates, 8 frames for each of ~1,000 setups cost ~1.2 GPU-h. Four frames per episode
+on 100k episodes (400k images) cost ~50-60 GPU-h, about 5× the ~12 GPU-h budget. vLLM or the
+fast kernels might gain 5-10×, but the scores do not justify asking for them.
+
+Scripts, inputs and results (not in the repo): `/e/scratch/reformo/blanchon1/r4r-cache/vlmchecks/`
+(`code/prep.py` builds `data/clicks.pt` and `data/judge.pt` from the DINO-check scenes,
+`code/vlm.py` runs the models, `code/ana.py` scores them; `res/judge.parquet`,
+`res/point_Molmo2-8B.parquet` and `res/point_Qwen3.5-9B.parquet` hold the raw answers).
+
+## Automatic per-episode checks from DINO features (2026-11-16): not adopted
+
+Two image checks were tested, independent of the solve, against the held-out clicks. Neither
+meets the bar on real data, so neither runs in `r4r reconstruct`. The shared feature helper
+(`src/r4r/checks/features.py`: DINOv2 ViT-S/14 with registers, through `timm`) stays for other
+checks.
+
+**Data.** There are 372 clicked (episode, camera) targets of 27 real click sets (the click sets
+above plus the onboarding sets of robocoin lane02/21/103/104, agilex-5b28 and robomind2
+dual-franka). Each target's episode was reconstructed again on the current priors
+(`--uncalibrated nan`), and its click error recomputed. There are also 72 targets of 6
+simulated datasets (molmobot franka and rby1, interndata-a1-sim franka, genie and aloha,
+nvidia-kitchen), where the truth is exact. Each target has its click frame plus 7 frames where
+an end effector is in view. Every target is also scored with its camera moved by 13 known
+amounts: rotations of 0.5–4°, translations of 2–20 cm, focal ±10 %, and combinations. The
+truth is the click error after the move (simulated: the projected TCP displacement).
+
+**1. Fingertips by descriptor matching.** The bank holds the DINO descriptors at the clicked
+fingertips of the other episodes of the same dataset, from the same kind of view. The search
+covers ±20 % of the image width around the drawn jaw points, on features upsampled ×2 at 448 px.
+The detected fingertip lies a median 32 px from the click, and within 10 px for only 16 %.
+Its error estimate has AUC 0.75 for "click error > 15 px" (ρ 0.48), with |estimate − click
+error| at a median 14 px. Grippers are 10-30 px wide, and 16-px patches cannot tell a
+fingertip from the rest of the gripper, the other gripper or held objects.
+
+**2. Robot parts by feature classes (robot-feature check and part keypoints).** A linear softmax
+classifier maps the patch features to the robot's bodies plus background. It is trained,
+leaving the episode out, on the body maps drawn from the reconstruction (convex hull per geom,
+painted far to near) of the dataset's other episodes. Each body's drawn silhouette is shifted
+to best fit that body's probability map (±15 % of the width, sub-cell peak). The weighted
+median of the body shifts near the target end effector (within 25 cm), over the 8 frames,
+estimates the pixel error. A Huber Gauss-Newton fit of the camera pose to those part offsets
+(body centroid ↔ its shifted pixel) proposes the correction.
+
+| data | rows | bad (>15 px) | AUC | Spearman | median \|estimate − truth\| | truth before → after correction (median) | correction worse by >5 px |
+|---|---|---|---|---|---|---|---|
+| simulated, 6 datasets | 1547 | 423 | 0.87 | 0.61 | 4.8 px | 6.7 → 4.6 px | 13 % |
+| nvidia-kitchen (sim) | 312 | 62 | 0.97 | 0.88 | 2.3 px | 6.8 → 2.3 px | 0 % |
+| real, 27 click sets | 4836 | 3529 | 0.64 | 0.38 | 18.3 px | 27.8 → 21.3 px | 17 % |
+| real, reconstructed cameras only | 372 | 230 | 0.57 | 0.22 | 15.7 px | 21.1 → 18.7 px | 17 % |
+| real, scene views / wrist views | 3406 / 741 | | 0.70 / 0.47 | 0.49 / 0.23 | 15.3 / 29.4 px | 28.0 → 21.3 / 51.6 → 43.9 | 18 / 24 % |
+
+The best real datasets are droid (AUC 0.91, 8 px), flexiv-rizon4 (0.83), agilex-real (0.82) and
+rdt (0.81). The worst are g2-cohort-01 (0.41), agilex-5b28 (0.36), rw-rl (0.45) and every
+wrist view. In the shared table (`python -m r4r.checks.eval`, method `dino-parts`, by kind), the
+AUC is 0.80 for single arms, 0.68 bimanual, 0.59 humanoid and 0.54 fisheye.
+
+**Why not on real data:** the classifier learns from the reconstruction's own drawn bodies. On
+the real datasets these carry the error being measured (10-60 px medians). Moving each
+training frame's maps by its own estimated offset (one round of self-training) did not help
+(lane103: AUC 0.74 → 0.73). Part of a click error is the TCP depth or gripper geometry, which
+the body silhouettes do not see. The descriptions' meshes also differ from the real arms
+(cables, covers, grippers). On the simulated datasets, where the drawn bodies are exact, the
+same code reaches 2-5 px.
+
+**Where the part correction does help: G1 top_head, a per-episode head rotation.** The
+remaining top_head error of g1-cohort-04 is a head orientation that changes per episode (G1
+arm kinematics, above). The test used 35 episodes: 27 with the training jaw-tip clicks (98
+tips) and 8 with held-out clicks, leaving out the six state/video-mismatch episodes and 13647.
+The DINO part check used 12 frames per episode and no click. Its pose fit was run in two
+forms: rotation only (translation held to 2 mm) and all 6 DoF.
+
+| clicks | episodes | before: median / p90 / ≤ 15 px | rotation only | 6 DoF |
+|---|---|---|---|---|
+| training tips (not used by the check) | 27 (98 tips) | 15.6 / 35.8 / 47 % | 12.7 / 26.3 / 62 % | 11.8 / 26.5 / 69 % |
+| held-out | 8 | 15.6 / 23.8 / 38 % | 6.1 / 20.0 / 75 % | 10.5 / 22.8 / 62 % |
+
+Per episode, the rotation fit lowers the median by more than 5 px on 16 of 35 episodes and
+raises it by more than 5 px on 1 (158531, 27.6 → 31.3). Its rotations are 2.6° (median) and
+5.4° at most, about the yaw spread the rig refinement found. The error *estimate* does not sort
+these episodes (AUC 0.53), so the correction can't be gated on it. It would run on every
+episode of such a dataset. On HSR (airoa-moma-5k, 8 held-out heads, 6 DoF), it fixed 3
+episodes (16 → 10, 22 → 4, 20 → 8 px), left 4 unchanged and made 1 worse (39 → 52); the
+median stayed at ~37 px. Script: `code/g1gather.py` and `code/g1corr.py` (results
+`res/g1corr.parquet`).
+
+**Cost** (if it were used): DINOv2-S features cost 0.3 ms per frame on a GH200 (batch 64, 448
+px; 0.6 ms at 644 px). 100k episodes × 2 cameras × 8 frames come to about 8 GPU-minutes. The
+CPU side costs ~0.3 s per camera and episode for 8 body maps and shifts, plus the frame decode.
+
+Scripts, the per-target scenes and the result tables (not in the repo):
+`/e/scratch/reformo/blanchon1/r4r-cache/dinochecks/` (`code/gather.py` builds the scenes,
+`code/pert2.py` runs the part check, `code/kp.py` the fingertip check, `res/v1/*.parquet` and
+`res/dino_parts_rows.parquet` hold the results in the shared eval schema).
+
+
+## Automatic per-episode checks (2026-11-16)
+
+The question was whether some cheap CPU check, independent of the solve, can replace clicking
+fingertips on held-out episodes. Code is in `src/r4r/checks/`, and `r4r check` runs it.
+
+**Ground truth.**
+- *Clicks:* the 26 click sets above, re-reconstructed with the current main (G1 hand mount and
+  HSR fingertips included) and redrawn. The truth per (episode, camera) is the median click
+  error; a camera is bad above 15 px. This gives 207 scene-camera and 67 wrist-camera rows,
+  123 / 54 bad.
+- *Synthetic:* 6 episodes each of molmobot rby1-pick-10, interndata-a1-sim arx-lift-2 and
+  agilex-split-aloha, nvidia-kitchen panda-omron-mobile (exact cameras), robomind agilex-real,
+  g2-cohort-02 and dual-franka-real (cameras that pass). Each camera is moved by 1, 2, 5, 10
+  and 20 cm, by 1, 2, 5, 10 and 20°, and its focal by ±10%. The truth is the median
+  displacement of the robot's surface points (`r4r.checks.perturb`).
+- *State/video mismatch:* the same episodes with their state taken 1 s and 3 s late, plus G1
+  episodes 96635 and 23969, which the G1 agent found out of sync (their hand-camera motion does
+  not follow the arm).
+
+Results are in `/e/scratch/reformo/blanchon1/r4r-cache/checks/results/` (parquet per dataset,
+in the shared table of `r4r.checks.eval`). Run `python -m r4r.checks.eval RESULTS… --clicks
+CLICKS… --by kind` to reproduce the tables.
+
+| idea | what | clicks: AUC >15 px / >30 px, Spearman ρ (scene cameras) | synthetic (scene cameras): AUC, ρ, \|estimate − truth\| | CPU per episode | correction (median click px before → after) | verdict |
+|---|---|---|---|---|---|---|
+| 1 motion agreement | 2D shift maximising the overlap of the drawn robot's silhouette change with the frame difference (still camera, 8 pairs 0.3 s apart) | 0.70 / 0.79, 0.45; with gain ≥ 0.1 (64% of rows) 0.78 / 0.86, 0.62 | 0.84, 0.69, 5.6 px | 0.5–1.2 s per scene camera (3 s on 7-camera G1) | 18.2 → 16.8; 51 of 204 worse by >5 px | estimate kept, not a flag |
+| 2 edge alignment | 2D shift minimising the truncated chamfer distance from the drawn outline to Canny edges (8 frames) | 0.67 / 0.76, 0.39 | 0.83, 0.67, 5.4 px | 0.3–0.7 s per scene camera | 18.1 → 18.5; 61 of 207 worse | estimate kept, not a flag |
+| 1+2 | motion shift when its gain ≥ 0.1, else edge (`r4r check`'s `error_px`) | 0.71 / 0.83, 0.49 | — | as above | not applied | reported |
+| 1b sync | rank correlation of image change and the motion the state predicts (silhouette change, or the camera's own motion), 16 pairs | — (measures timing, not pose: DROID 29119 with its camera 87 px off reads ρ 0.8) | 1 s / 3 s state lag, per episode: AUC 0.94 / 0.98; flag at mean ρ < 0.35: 3.4% of episodes, 62% / 88% of lagged ones; G1 96635 (ρ −0.17) and 23969 (0.31) flagged | 0.1–2 s | — | **integrated: the `sync_flagged` episode flag** |
+| 3 rest template | first frames of episodes with the same starting pose: measured image shift vs the drawn robots' shift, per episode relative to the others | scored only 21 of 359 camera rows (4 datasets: aloha, yam, flexiv, HSR): random held-out episodes rarely start within 3 cm of each other. On those, AUC 1.00 (n 18, 9 bad), ρ 0.81 | — | ~0.1 s | 14.5 → 13.3, 4 of 18 worse | promising where episodes start at one rest pose; too little coverage to integrate (a per-setup reference episode is needed, as HABIT's period scan has) |
+| 4 setup screening | the shift's distance from its (dataset, camera) median | 0.65 / 0.73 (motion); with the absolute shift 0.72 / 0.82 | — | free | — | no gain over the absolute shift |
+| distal | 1 and 2 restricted to the end-effector bodies (what the clicks measure) | motion 0.61, edge 0.54 | — | +0.5 s | worse (19.9 / 25.6) | dropped |
+
+**By dataset kind** (motion, scene cameras, AUC >15 px / ρ): arm 0.68 / 0.39, bimanual
+0.72 / 0.62, fisheye 0.85 / 0.70, humanoid 0.79 / 0.61, mobile 0.57 / −0.20. On DROID alone it
+is 1.00 (the bad per-episode extrinsics 29119 and 74644 are found). The sync check per kind
+(scene cameras, 1 s lag): fixed arms and bimanual rigs 0.96–1.00 (abc, droid, aloha, arx5,
+flexiv, ur5e, xvla, yam, agilex, dual-franka, the franka sims); humanoid and mobile heads
+0.57–0.94 (G2 0.71–0.73, HSR 0.68, hiw-500 0.84, r1-lite 0.83). Wrist cameras: 0.85 overall.
+
+**Why the camera estimates are not green.**
+- *The clicks measure more than the camera.* On ur5e, xvla, abc and molmoact2 the drawn
+  silhouette sits on the real robot (both checks find shifts under 5 px) while the clicked
+  fingertip is 20–35 px off. The rest of the error is in the end effector: jaw model, TCP depth
+  or the opening. No body-silhouette check can see it, and restricting the checks to the
+  distal bodies made them noisier, not better.
+- *A 2D shift is the wrong model for large errors.* It does not fit a focal error (±10% gives
+  14 px of truth but 2–25 px of shift) or a camera 10–20 cm off. The search radius is 35% of
+  the width, so errors beyond it read as random shifts.
+- *Wrist cameras.* The drawn gripper stays in place in the image. Where the real gripper
+  differs from the description (YAM, OmniPicker), the outline matches nothing, and the motion
+  check rarely finds still pairs. Wrist rows give AUC ~0.6, so `r4r check` gives no shift
+  estimate for wrists.
+- *Corrections do not hold.* Applying the proposed shift lowers the median click error a
+  little on scene cameras (18.2 → 16.8 px, motion), but makes a quarter of them worse by more
+  than 5 px. It is never applied.
+
+**State/video mismatch (sync) is green and integrated.** Static views separate cleanly, and
+moving heads are weaker. The lowest in-sync scores are not noise:
+- g2-cohort-01 10102 and 26517 are the cart episodes of problem 8 below, with the arms
+  drifting off over time. Their ρ of −0.21 and −0.08 says their state does not drive their
+  video: a record problem, not a camera.
+- realsource-world 20401 has its per-episode hand record wrong (above).
+- Not read yet: g2-cohort-02 1050 and airoa-moma-5k 844104 (both 0.08).
+- One sim false positive, arx-lift-2 79000 (0.17).
+
+`r4r check` writes `checks.parquet` beside the shards, and `r4r merge` copies it into
+`meta/r4r.json` (`checks`: `sync_rho`, `sync_flagged`, per camera `sync_rho`, `error_px`). The
+fit check of `r4r reconstruct` is unchanged: the image checks decode 32 frames per camera, and
+on the fast route (13–40 ms, no video) that would be most of the cost.
+
+## Per-setup static cameras from silhouettes (2026-11-16)
+
+`r4r silhouette` ([architecture](architecture.md#per-setup-static-cameras-from-the-robots-silhouette-r4r-silhouette))
+was piloted on three datasets whose static camera is re-placed per setup. Every setup with
+existing clicks was fitted: 4 episodes fit, 2 score, and none of them is a click episode. The
+clicks are held out and never enter the fit. Scripts and results are in
+`/e/scratch/reformo/blanchon1/r4r-cache/onboarding/silhouette/` (`batch.py`, `rescore.py`,
+`flag.py`, `*_sam*.json`).
+
+**Piper gripper: no change.** The Piper finger meshes end at 0.1358 m along link6 z, the
+`piper` preset's TCP. A camera fitted to the clicks, together with a tip extension along the
+approach axis, gives −2.8 cm (lane02 clean_blackboard, 32 clicks), −1.0 cm (lane103, 39) and
++0.4 cm (5b28 Piper, 25). The extension makes held-out clicks worse each time. The +5 to +6 cm
+in "Still open" above is the `score` best shift taken on wrong cameras: it drifts wherever the
+camera is wrong. The SAM masks agree (`tipmask.py`). On setups whose fitted camera passed the
+clicks, the share of points on the robot mask along the approach axis from the mesh
+fingertips:
+- 5b28 (8 stations, 38 arm-frames): 1.00 at 0 cm, 0.92 at +1, 0.71 at +2, 0.37 at +3, 0.16 at +5.
+- lane02 (6 setups): 0.79 at +1, 0.55 at +2, 0.32 at +5 (held erasers and cables make the tail).
+
+With the 5 px mask dilation, the real fingers end within ~1-2 cm of the model's. No base plate
+or cable carrier is missing in these views. The Cobot Magic's loose cables are in the masks
+and cost at most 1 each in the bounded loss.
+
+**Masks.** Background subtraction (median background, exposure-normalised CIELAB distance)
+made fits worse on two pilots:
+- aloha: moved bags and towels fill the change mask, 41 → 92 px.
+- 5b28 whiteboard stations: writing and lighting dominate, 55 → 69 px.
+
+It was clean only on a white board with a black arm (clean_blackboard, 38 → 22.5 px). SAM 3
+("robot arm", bf16) gives clean robot masks, cables included, on all three pilots.
+
+Clicks are scored against the nearer drawn fingertip of either arm. The clicks converted from
+the verify sets carry the arm of the drawn target. With a wrong camera, the clicker often
+clicked the other arm. Example: 5b28 auto-13355, labelled right: 326 px to the right tips, 11 px
+to the left ones, with the camera within 4 cm / 6° of its seed.
+
+| dataset (camera) | setups | clicks | before median | after median (p90) | setups passing IoU ≥ 0.5 | their clicks after | flagged setups' clicks |
+|---|---|---|---|---|---|---|---|
+| robocoin lane02 (cam_high_rgb, setups from `r4r stations --per-camera`) | 28 | 73 | 43.5 | 22.9 (80) | 18 | 21.3 px (n 52) | 32.4 px |
+| robomind2 agilex-5b28 Piper (camera_front, detector stations) | 20 | 36 | 45.9 | 19.3 (51) | 17 | 19.2 px (n 32) | 44.4 px |
+| openneodata aloha (third_view, setups from `r4r stations --per-camera`) | 7 | 7 | 30.2 (start; 54.9 light per episode) | 57.3 (125) | 1 | 7.8 px (n 1) | 63.1 px |
+
+"Before" is the written camera: lane02 the two station rigs, 5b28 the dataset's
+rides-on-robot pose, aloha its third-view start. That table is the evaluation run
+(`batch.py`). The cameras written into the priors come from `r4r silhouette --write`. It
+samples its own episodes and adds the arm gate (passes need IoU ≥ 0.5, precision ≥ 0.7, and
+two arms seen or one arm spread over ≥ 0.25 of the diagonal). Per setup, with the
+median click error over the setup's clicks:
+
+| dataset | setups | clicks median | setups ≤ 15 px | ≤ 25 px | > 40 px | passing setups: clicks median, ≤ 15 / > 40 | flagged setups' clicks |
+|---|---|---|---|---|---|---|---|
+| lane02 | 28 | 30.2 px (n 73) | 3 | 10 | 12 | 16: 29.9 px, 3 / 6 | 32.7 px |
+| 5b28 Piper | 17 (3 rig stations keep their rig camera) | 20.7 px (n 31) | 4 | 11 | 4 | 12: 20.7 px, 3 / 1 | 46.4 px |
+| aloha | 7 | 59.4 px (n 7) | 2 | 2 | 5 | 2: 8.4 and 71.6 px | 59.4 px |
+
+- **One sample is not enough on lane02.** The same setups fit from another sample of episodes
+  move by up to 40 px: auto-1950 goes from 5.2 px (evaluation run) to 35.4 px (CLI run), and
+  auto-5142 from 14.0 to 47.3. Detector setups smaller than a source repo still mix
+  placements: the camera moves within a run, and both runs fit their own episodes (IoU
+  0.5-0.6). Per-setup accuracy is bounded by how well the setup is defined.
+- **The arm gate** catches 5b28 auto-2534 (one arm, 226 px at IoU 0.60) and auto-8697. It
+  also flags auto-2493 and auto-17353 (14 and 19 px).
+- **A second score from image edges does not help.** The edge chamfer's best 2D shift of the
+  drawn outline (`r4r.checks.edges`) was tried as a second score:
+  - 5b28: 30-90 px on the good setups (cluttered scenes).
+  - lane02: 1.6-5 px on three bad setups (auto-5201 72 px, auto-4235 66 px, auto-7989 128 px).
+
+  This matches the checks' own finding that the edge estimate is reported, not flagged. Not
+  adopted.
+- **Focal.** It is held at the rigs' value (lane02 461/463 px, 5b28 419 px). Freed per setup,
+  it scatters 444-552 px (lane02) and 359-555 px (5b28) with no gain on clicks (labelled arm:
+  lane02 26.6 vs 22.9 px held, 5b28 23.2 vs 22.4). The ~20 px floor is not a focal pattern.
+
+- **The bar of ~15 px is not met.** On lane02 and 5b28, the median halves (to ~20 px). The
+  overlays put both arms on the real ones in most fit and held-out frames
+  (lane02 auto-7989, 5b28 auto-13355, aloha auto-4739 read).
+- What is left:
+  - Single clicks at the image edge, where an arm only enters the view (lane02 8000: 125 px).
+  - Setups that mix placements: the detector and the source repos both merge them (aloha
+    auto-4739, lane02 banana).
+  - The meshes are thinner than the real arms. Cables hanging from the arms are in the SAM
+    masks.
+- **Low IoU means a wrong camera.** Every setup under 0.3 IoU is off by 72-260 px.
+- **High IoU doesn't prove a right camera.** It misses 5 of 7 bad 5b28 setups and 5 of 11 on
+  lane02. Example: auto-2534, IoU 0.60, 226 px, 26 cm from the seed, where only one arm is in
+  view. A camera fitted to one visible arm can place the other arm off-image unchallenged.
+  The prior on the departure from the seed (0.3 m / 20°) reduces this. On 5b28, where most
+  stations share one pose, the fits land 1-7 cm from it.
+- **aloha** is not solved. It has 7 single clicks. Its setups are close-ups where the arms
+  fill half the image, the focal is unknown (500 px held), and several detector setups hold
+  more than one placement.
+- **Cost per setup.** GPU: ~1.3 s for the 18 SAM frames (GH200, bf16), plus ~10 s to load the
+  model once per job. CPU: 1-8 s to load episodes and 10-50 s to fit (6 threads, on a login
+  node at load ~180). No video is decoded beyond the 18 frames.
 
 
 ## Method
@@ -395,3 +743,6 @@ says `not calibrated` or the camera is ignored (`camera.calibrated: false`).
    something the record does not capture in these sessions, such as the arms deflecting while
    pushing the cart. A per-episode solve of the head cameras (light route, scope `episode`)
    moves top_head by 7 cm / 3° in 1696 but cannot follow a change within the episode.
+   The sync check (`r4r check`, [above](#automatic-per-episode-checks-2026-11-16)) puts
+   10102 and 26517 at mean ρ −0.21 and −0.08. Their image motion does not follow their state,
+   which points at the record (or its timing) rather than the camera.

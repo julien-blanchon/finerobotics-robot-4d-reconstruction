@@ -39,6 +39,7 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | ✅ `r4r inspect`, `r4r preview` (`.png` / `.mp4`) | the description at the recorded joints over every camera, from the priors only | the agent's first look: joint signs, units, lag, focal, mounts |
 | ✅ corrected descriptions `priors/descriptions/<embodiment>/` | missing parts, gripper length and rotation, mounts, link lengths | the most frequent real-data fix (G1/G2 wrist sections, Franka hand, OpenNeoData gripper, HSR fingertips) |
 | ✅ priors `joints` (map, offsets, clip), `kinematics` (fitted offsets), groups (`groups.<name>.match`) | joint mapping, encoder zeros, per-episode-group robots | joint offsets only when disjoint fits agree |
+| ✅ family-level priors (`priors/<family>/family.json`, types matched on `meta/info.json`) | one priors file per robot type for families of many single-episode roots | RoboBrain-X0; [checklist](#checklist) |
 | ✅ `r4r fit --shifts` | video/state lag | |
 | ✅ recorded EE pose vs FK | checks the joint map and units | agreement shows consistency with the vendor model, not with reality |
 | 🧪 motion-agreement check | state/video mismatch per episode (wrong or desynchronised states) | G1: ~10 % of episodes |
@@ -85,6 +86,7 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | 7 | **overlay** | `r4r overlay sol.pt check.png`, `… episode.mp4 --episode 0` | robot on the real one, every camera, several episodes |
 | 8 | write | `r4r rig … --write`, `r4r export <dataset> robot.xml` | priors and record committed; metadata bugs in `priors/ISSUES.md` |
 | 9 | every episode | `r4r reconstruct <dataset> --plan`, then `r4r reconstruct <dataset> out/ [--shard i/n]` | the plan says fast/light for (nearly) every episode; one parquet per shard, route and check per episode in its metadata |
+| 10 | check against the video | `r4r check <dataset> out/ [--episodes …]`, then `r4r merge` | few episodes flagged out of sync; read the overlay of each flagged one and of the highest camera error estimates ([below](#automatic-checks-r4r-check)) |
 
 ### Draft priors
 
@@ -134,20 +136,45 @@ cameras need clicks is not solved for those cameras.
 | signs, offsets | joints outside their limits → wrong sign, offset or unit | `sign`, a `from`/`to` range |
 | dropped features | joint states (or other columns) the delivery dropped but the upstream keeps: build a side table (sharded parquet, `episode_index`, `frame_index`, the feature; a row group per episode) outside the delivery | `side_table` (a directory), then `state_feature` lists the side feature after the delivered one and `joints` index the concatenation (nvidia-kitchen-demos: `priors/nvidia-kitchen-demos/build_side_table.py`) |
 | units | degrees converted automatically; `normalised_percent` needs a range per joint | `joints[].from/to` |
-| description | wrong gripper, wrong arm, wrong arm mount or layout, link lengths, single-arm file for bimanual data, unreadable meshes | `description`: corrected copy under `priors/descriptions/<embodiment>/`. A prior like any other: the agent fixes it itself and iterates until the overlay is right, never leaves it as a blocker |
+| description | wrong gripper, wrong arm, wrong arm mount or layout, link lengths, single-arm file for bimanual data, unreadable meshes; none delivered (no `meta/robot.json`: robocasa365, robotwin-unified) | `description`: corrected copy under `priors/descriptions/<embodiment>/` (a simulator's own URDF when there is one). A prior like any other: the agent fixes it itself and iterates until the overlay is right, never leaves it as a blocker. Without `robot.json` the state is `observation.state` and every joint comes from the priors' `joints` |
+| robot unknown, or `robot.json` wrong | no description and no robot name (sharpadex, lingyu), or a `robot.json` whose joint map, camera links, arm order or units disagree with the video | identify the robot (dataset card, paper, project page, upstream repo, the frames), take its MJCF/URDF from the vendor, ROS packages or a simulator repo, or rebuild it from published dimensions and the video; check FK against any recorded EE or tool pose. `robot.json` is a prior to verify like the rest: correct it in the priors (`joints`, camera `link`) |
 | timing | video/state lag (`r4r fit --shifts`); sub-frame part refined later | `state_shift`, `kinematics.time_offset_frames` |
 | encoder offsets | small remaining errors, refined in every `r4r rig` bundle | `kinematics`: `joint_offset_deg`, `joint_offset_mm` |
 | camera link | metadata often wrong; `r4r links` gives still share and rotation residual per body | `cameras.<name>.mount`, `link` |
-| focal | recorded first (below), estimated last | `focal`, `focal_range` (0 by default) |
+| focal | recorded first (below), estimated last | `focal`, `focal_range` (0 by default); `principal` (cx, cy) for an off-centre principal point |
 | per-episode intrinsics or poses | several stations, per-unit calibrations, a dataset's own extrinsics | `<dataset>.episodes.parquet` (below) |
 | lens | pinhole or fisheye, recorded coefficients | `lens`, `distortion`, `distortion_range` |
+| stereo or very large videos | a side-by-side stereo video (both eyes in one frame), or 4K frames that would not fit in memory for a whole episode (LingYu: head 3840×1920, wrists 2560×800) | `crop` [x, y, w, h] (one eye), `size` [w, h] (e.g. 512 wide): frames are cropped and resized as they are decoded; focal and pixels are at `size` |
+| camera role | no or wrong `camera.role` in the feature info; held-out clicks pick wrist and scene targets by role | `role`: `wrist`, `scene` |
 | scope | bolted (dataset), re-placed (episode), driving (frame) | `scope` on cameras and bodies |
 | robots | one dataset mixing robots (RoboMIND2 agilex: Piper and ARX arms): per-episode statistics tell them apart (`meta/episodes` `stats/observation.state/q99`) | `groups`: a `match` on a statistic and the group's own description, joints, cameras (`r4r.data.priors`); `r4r stations … --group` per group |
+| many roots, one robot type each | a family delivered as one root per episode (RoboBrain-X0: 35,515 roots of four upstream robot groups): one priors file per type, not per root | `priors/<family>/family.json`: `{"types": [{"match": {"info": "robot_type", "in": [...]}, "priors": "<type>.json"}]}`; a root without its own file takes the first type whose `meta/info.json` value is listed (`r4r.data.priors.priors_path`); `rig --write` writes into the type's file; the episodes table stays per root (every root's episode is 0). One root is one episode, so calibrate on several roots and hold the agreed values in the type file |
 | setups | sessions where a static camera stays put: `r4r stations <dataset> <camera> --write`; cameras re-placed independently of each other: `--per-camera`, one key per camera | `station` (or `station.<camera>`) column of the episodes table; values per station in `stations` |
 | odometry gain | `r4r rig --write` on driving episodes fits `base_odometry.correction` | then reconstruct holds the base on its record |
 | second arm | its base placement is usually a guess | `bodies.<base>`: ranges, scope |
 | mobile base | does it move within episodes? where is its motion recorded? | `bodies.<root>` at frame scope, `base_odometry` |
 | anchor | keep one fixed arm or known camera | nothing free on it |
+
+### Toolbox: do two setups share a camera placement? (`r4r stations --compare`)
+
+`r4r stations <dataset> <camera> --compare A B C …` prints, for each pair of the episodes, how
+far the static background moved between their first frames: SIFT matches on pixels that do not
+change during the episode, a RANSAC homography, the median displacement of its inliers in px at
+512 width, and the inlier count (`r4r.data.placements`, CPU, ~0.2 s per episode). Under ~1 px:
+the camera did not move. A few px: a small re-placement. `inf`: no shared background. Use it to
+decide whether two stations or runs can share one camera pose, for example robomind2
+dual-franka camera_right: rig_c dates 0827 and 0829 at 0.4 px (one placement), 0410 and 0515
+(the 4 cm move) at 18.8 px. Thumbnail distances could not separate these (0.73–1.0 for every pair).
+
+Diagnostic only: it reads two episodes and writes nothing. It is not a setup detector. On known
+setups (2026-11-16), grouping by it was not clearly better than `r4r stations`' thumbnail runs.
+It was perfect on dual-franka camera_left A/B/C and somewhat better on abc-640 stations (ARI
+0.82 against 0.76 for thumbnail clustering), but worse on HABIT. Known failures:
+- **Cameras on the robot frame whose room changes** (HABIT front_view): the background changes
+  while the camera stays put on the robot, so the result is `inf` or a false move. Compare the
+  resting robot instead (field notes, "Mount periods from the robot at rest").
+- **Plain walls and tables** (robocoin lane02 cam_high): too few background keypoints. It
+  abstains (`inf`) on most pairs; `inf` with few inliers means "unknown", not "moved".
 
 ### Focal: look for a recorded calibration first
 
@@ -282,6 +309,39 @@ string column (SynGrasp-1B, 4.9M episodes), the camera prior names it instead �
 
 <img src="assets/stills/syngrasp-preview.jpg" alt="SynGrasp-1B previews from recorded cameras" width="100%">
 
+#### Cameras re-placed per setup: `r4r silhouette`
+
+A static camera moved between setups, where neighbour seeds, the light route and transferred
+points fail, is fitted to the robot's silhouette, per setup (not per episode). Robot meshes
+are used in this solve only. Before you start:
+
+- The description must pass held-out clicks on a few setups. A wrong gripper or link moves
+  the camera. Check the gripper by fitting the camera to clicks with and without a tip
+  extension along the approach axis. Don't read the `score` best shift alone: it drifts
+  wherever the camera is wrong.
+- Setups come from `r4r stations DATASET CAMERA --per-camera --write`. A source repository
+  is not a setup: lane02's `basket_storage_banana` holds two placements.
+- The focal must be known (held). A free focal runs off along focal ↔ distance (lane02: 463 →
+  868 px, camera 66 cm back).
+
+```bash
+r4r silhouette DATASET CAMERA --stations S1 S2 --select sel.json   # frames to mask (CPU)
+# GPU, in the SAM 3 environment (transformers >= 5, facebook/sam3):
+gpu-run "PYTHONPATH=src $SAM3_PYTHON -m r4r.rago.segment DATASET CAMERA sel.json masks/"
+r4r silhouette DATASET CAMERA --stations S1 S2 --masks masks/ --write
+r4r preview DATASET check.mp4 --episode E                           # a held-out episode
+```
+
+- Without `--masks`, background subtraction is used. It fails when moved objects fill the
+  change mask (openneodata aloha's bag and towels), when lighting or writing changes more
+  than the robot (robomind2 whiteboard stations), or when the arm leaves the view.
+- Seeds: the setup's own prior and up to `--seeds` calibrated setups. With one arm in view, a
+  mirrored camera fits the other arm. The prior on the departure from the seed (0.3 m / 20°)
+  is what stops it, so give a seed on the right side.
+- Every written setup carries `fitted.iou` and `fitted.precision` (held-out frames). Under
+  `pass_iou` (0.5) the setup is flagged and written as a start only. Read the overlays of the
+  flagged setups and of a sample of the passing ones.
+
 ### Lens
 
 | lens | coefficients (recorded first) | missing |
@@ -305,7 +365,7 @@ on the video resolution. Other models (rational, Double Sphere, FOV) must be con
 
   | kind | recorded as |
   |---|---|
-  | `pose` | planar x, y, θ columns (simulators, odometry) |
+  | `pose` | planar x, y, θ columns (simulators, odometry); or a full pose: x, y, z with a quaternion (w, x, y, z) or roll, pitch, yaw |
   | `velocity` | body-frame vx, vy, ω |
   | `caster` | wheel angles left, right[, steering], with radius, half track, steering offset |
 
@@ -356,6 +416,26 @@ episodes.
 
 ⬜ `r4r report`: per-camera residuals, inlier share, agreement across episodes, held-out
 episodes, with the overlay.
+
+### Automatic checks: `r4r check`
+
+After `r4r reconstruct`, `r4r check <dataset> out/` compares every episode with its own video,
+independently of the solve (CPU, ~0.2–2 s per episode; `src/r4r/checks/`). It writes
+`checks.parquet` beside the shards, and `r4r merge` copies it into `meta/r4r.json`.
+
+- **Sync** (flag). For 16 frame pairs, it compares how much the image changes with how much the
+  state says the robot (static camera) or the camera itself (wrist, head) moves. `ρ` is the
+  rank correlation of the two. An episode whose mean `ρ` over its cameras is below 0.35 is flagged: its state does
+  not drive its video. This happens with a state from another episode, streams out of step, or
+  a wrong lag. Static cameras on fixed arms separate cleanly; head cameras on humanoids and
+  mobile bases less so.
+- **Camera error estimate** (reported, not a flag). It is the 2D shift that best puts the drawn
+  robot's outline on the image's edges, or its moving silhouette on the image change. It finds
+  a camera 30+ px off with AUC ~0.85 against clicked fingertips. It misses errors that sit only
+  in the end effector (gripper length, jaw model). Use it to rank episodes for a look, not as
+  a verdict, and never as a correction: the shift does not reduce held-out click error.
+
+Numbers and what failed: [verification](verification.md#automatic-per-episode-checks-2026-11-16).
 
 ## Lessons so far
 

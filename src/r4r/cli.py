@@ -1774,7 +1774,7 @@ class Silhouette:
     camera: tyro.conf.Positional[str]
     # Only these setups (default: every one with at least 10 episodes and no calibrated camera)
     stations: tuple[str, ...] = ()
-    samples: int = 4
+    samples: int = 10
     held: int = 2
     # Calibrated setups used as extra starts (distinct placements, nearest in episode order)
     seeds: int = 3
@@ -1794,6 +1794,7 @@ class Silhouette:
 
     def run(self) -> None:
         import json
+        import math
         import time
 
         import pyarrow.parquet as pq
@@ -1867,9 +1868,27 @@ class Silhouette:
                 (p, f) for _, p, f in distinct(placed, self.seeds)
             ]
             free = self.free_focal or focal_range is None
-            fit = silhouette.fit(
-                silhouette.stacked([x.frames for x in fitting], config), starts, free, config
+            # Two disjoint halves fit alone must agree (the setup is one placement and its
+            # frames pin the camera); the camera is then refined on all of them
+            halves = [
+                silhouette.fit(
+                    silhouette.stacked([x.frames for x in h], config), starts, free, config
+                )
+                for h in (fitting[0::2], fitting[1::2])
+                if h
+            ]
+            apart_m, apart_deg = (
+                silhouette.agreement(halves[0].pose, halves[1].pose)
+                if len(halves) == 2
+                else (math.inf, math.inf)
             )
+            fit = silhouette.refine(
+                silhouette.stacked([x.frames for x in fitting], config),
+                min(halves, key=lambda h: h.loss),
+                config,
+            )
+            # Each episode alone, refined from the setup's camera: how far apart they land
+            scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
             checked = scoring or fitting
             found = silhouette.scored(
                 [x.frames for x in checked], fit.pose, fit.focal, checked[0].geoms, config
@@ -1881,12 +1900,17 @@ class Silhouette:
                 found.precision < config.pass_precision
                 or found.iou < config.pass_iou
                 or (arms < 2 and spread < config.pass_spread)
+                or apart_m > config.agree_position
+                or apart_deg > config.agree_orientation_deg
+                or scatter > config.pass_scatter
             )
             took = time.perf_counter() - start
             print(
                 f"{name} ({len(runs[name])} episodes): precision {found.precision:.2f}, "
                 f"IoU {found.iou:.2f} on {found.frames} {'held-out' if scoring else 'fitted'} "
-                f"frames, {arms} arm(s) seen over {spread:.2f} of the diagonal, "
+                f"frames, {arms} arm(s) seen over {spread:.2f} of the diagonal, halves "
+                f"{100 * apart_m:.1f} cm / {apart_deg:.1f} deg apart, episodes "
+                f"{100 * scatter:.1f} cm from the setup's camera, "
                 f"focal {fit.focal:.0f} px, {took:.0f} s"
                 + (" FLAGGED: read its overlay" if flagged else "")
             )
@@ -1908,6 +1932,9 @@ class Silhouette:
                     "iou": round(found.iou, 3),
                     "arms": arms,
                     "spread": round(spread, 3),
+                    "halves_cm": round(100 * apart_m, 2),
+                    "halves_deg": round(apart_deg, 2),
+                    "scatter_cm": round(100 * scatter, 2),
                     "flagged": flagged,
                 },
             }

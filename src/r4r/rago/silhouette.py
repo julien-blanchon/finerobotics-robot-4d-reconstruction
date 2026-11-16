@@ -111,6 +111,12 @@ class SilhouetteConfig:
     # image diagonal
     arm_visible: float = 0.5
     pass_spread: float = 0.25
+    # Two disjoint halves of the sampled episodes, fitted alone, must agree within these (m,
+    # degrees): one placement, and frames that pin it
+    agree_position: float = 0.02
+    agree_orientation_deg: float = 1.5
+    # The episodes' own cameras must lie within this median distance (m) of the setup's
+    pass_scatter: float = 0.04
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +394,45 @@ def fit(
     winner = int(losses.argmin())
     pose = se3.from_rotation_translation(rotation[winner], centre[winner]).double()
     return SilhouetteFit(pose, float(focal[winner]), float(losses[winner]), int(best[winner]))
+
+
+def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> SilhouetteFit:
+    """The fine scales only, from one camera (`start`): the pooled camera of a setup from
+    a half's fit, or one episode's camera."""
+
+    pose = start.pose.to(data.now)
+    rotation, centre = pose[None, :3, :3], pose[None, :3, 3]
+    focal = torch.tensor([start.focal]).to(data.now)
+    fine = config.sigmas[config.coarse :]
+    rotation, centre, focal, losses = _descend(
+        data, rotation, centre, focal, (rotation, centre), fine, False, config
+    )
+    pose = se3.from_rotation_translation(rotation[0], centre[0]).double()
+    return SilhouetteFit(pose, float(focal[0]), float(losses[0]), start.start)
+
+
+def scatter(
+    episodes: Sequence[EpisodeFrames], fit: SilhouetteFit, config: SilhouetteConfig
+) -> float:
+    """The median distance (m) from a setup's camera to each episode's own camera (refined
+    alone from it). A setup whose episodes show one placement and pin it lands them close; a
+    setup that mixes placements, or whose frames leave the camera loose, spreads them."""
+
+    moved = [
+        agreement(refine(stacked([episode], config), fit, config).pose, fit.pose)[0]
+        for episode in episodes
+    ]
+    return float(np.median(moved)) if moved else math.inf
+
+
+def agreement(a: Tensor[[*Mat4x4]], b: Tensor[[*Mat4x4]]) -> tuple[float, float]:
+    """How far two fits of one camera are apart: centre distance (m) and rotation (degrees).
+    Two disjoint samples of a setup's episodes that agree pin its camera; a setup that mixes
+    placements, or whose frames leave the camera loose, does not."""
+
+    moved = float(torch.linalg.norm(a[:3, 3] - b[:3, 3]))
+    turned = math.degrees(float(se3.so3_log(a[:3, :3].mT @ b[:3, :3]).norm()))
+    return moved, turned
 
 
 def _descend(

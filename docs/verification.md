@@ -17,7 +17,7 @@ cobot lanes' 640 px bar scaled). Simulated datasets are covered by the ground tr
 3. `make`: per episode, one scene-view moment (the gripper farthest from where it started,
    inside the image) and one wrist-view moment showing the other arm (bimanual). The raw frame is
    saved with a pixel grid and a zoom, with nothing drawn.
-4. One real fingertip is clicked per target (hidden or ambiguous ones skipped), and `score`
+4. One real fingertip is clicked per target, under the **visibility rule** below, and `score`
    measures the error:
    - to the nearer drawn jaw point `TCP ± y·w/2` (the opening recorded);
    - to the open jaw line when the opening is constant;
@@ -27,6 +27,23 @@ cobot lanes' 640 px bar scaled). Simulated datasets are covered by the ground tr
    median best shift. A large drop at one consistent shift means the TCP depth (the
    description's gripper length) is wrong, not the camera.
 6. Click noise is about 5-10 px: grippers are often small, blurred or in fisheye views.
+
+**Visibility rule (2026-11-17; every click set).** A target is valid only when the clicked point is
+the tip of a finger or jaw of the target arm and that tip itself is visible in the frame.
+- *Skipped:* the tip is behind an object, a lid, cloth, the other arm or the gripper's own body;
+  it is out of the frame; or the gripper is too blurred, dark or small to tell its tip from its
+  housing, camera or a held object.
+- *Not a reason to skip:* a large error, or a tip that is visible but far from the drawn point.
+- *How it is decided:* on the raw crop, with nothing drawn. When the tip is not clearly visible,
+  check the same frame of a second camera: the arm's own wrist camera for a scene target, or a
+  scene camera for a wrist target. That view shows what the fingers hold and where they are, for
+  example on a lid's far edge, inside a curtain, or around a handle. The decision does not look at
+  the drawn points.
+- *Recorded:* a skipped target keeps its old click (`click_old`, `click_old2`) and a `note` with
+  the reason. A re-click is only made when the old click was on another part, such as the camera
+  box, the housing, or a held object.
+- Applied to galaxea-open-world and realsource-world on 2026-11-17 (see "Held-out push"). Older
+  sets used "hidden or ambiguous ones skipped" without the second-camera check.
 
 Clicks, targets and drawn points, one JSON per dataset:
 `/e/scratch/reformo/blanchon1/r4r-cache/verify/clicks/<family>__<dataset>.json`.

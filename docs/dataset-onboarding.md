@@ -59,7 +59,8 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | ✅ clicks → `r4r rig --picks` / hand PnP | robot points in a frame | once per dataset or a few setups | never per episode or per setup at scale |
 | ✅ `r4r picks` (RoMa v2 keypoint transfer) | clicked points carried from a calibrated frame to new episodes, no new clicks | per setup | ~5.6 cm median, ~20 % failures on SynGrasp; best for small scene changes |
 | 🧪 silhouette refinement (SAM 3 masks + projected mesh, `sam3-overlay` env) | a per-setup static camera | setup | lane02 43 → 23 px, 5b28 46 → 19 px; fails on clutter; meshes in the solve only here |
-| 🧪 DINO part keypoints | per-episode pixel error and a small rotation correction | episode | target: G1 head yaw, HSR per-robot head |
+| ✅ `r4r mount` (DINO part offsets pooled per setup, `rago/parts.py`) | a small mount rotation (≲ 5°) per setup / robot unit, for a moving or static camera that sees the robot's own parts | setup | no clicks, no meshes in a solve; HSR heads 21.7 → 15.8 px held-out (46/50 units); roll not fitted; [how](#a-mount-per-setup-from-the-robots-parts-r4r-mount) |
+| 🧪 DINO part keypoints per episode | per-episode pixel error and a small rotation correction | episode | G1 head yaw; per episode too noisy on HSR (pool per setup instead) |
 | 🧪 geometric setup clustering (DINO + homography on background) | placements regardless of background | dataset | to replace thumbnail distance |
 | 🧪 rest-pose template | camera shift per period from the robot at rest | period | HABIT: 139 periods |
 
@@ -343,6 +344,46 @@ r4r preview DATASET check.mp4 --episode E                           # a held-out
 - Every written setup carries `fitted.iou` and `fitted.precision` (held-out frames). Under
   `pass_iou` (0.5) the setup is flagged and written as a start only. Read the overlays of the
   flagged setups and of a sample of the passing ones.
+
+#### A mount per setup from the robot's parts: `r4r mount`
+
+For a camera whose mount differs by a small rotation per setup: a robot unit
+(`source/hsr_id`), a re-seated wrist camera, a session. The camera must see the robot's own
+parts (a head sees its hands, a wrist camera its fingers, a static camera the arms). No click
+and no solve. DINOv2 features find the parts, and the offset between the drawn and the found
+parts is pooled over a setup's frames (`r4r.rago.parts`, module doc).
+
+```bash
+# setups: the episodes table's station.<camera> (else station), or --by COLUMN for a dry run
+A="DATASET CAMERA --bodies hand_ wrist_roll --group-prefix 4 --holdout E1 E2 ... --cache mount.pt"
+r4r mount $A --gather-only                       # 1. shots, CPU (~1 s an episode)
+gpu-run "r4r mount $A --device cuda"             # 2. DINO features (~1 min for 7,000 crops), fit
+r4r mount $A --report mount.json --write         # 3. refit from the cache (CPU), write
+```
+
+- Each stage reads what `--cache` holds and adds its part, so the GPU is only held for the
+  features. `--holdout` keeps the validation clicks' episodes out of the samples.
+
+- Before you start: the description and the dataset mount must hold on average. Check them
+  first with held-out clicks over several setups: the method measures each setup against the
+  group's average.
+- **Write the setup key first.** Writing a station needs the key in the episodes table
+  (`station.<camera>`). HSR's key is its `hsr_id`.
+- **`--bodies`**: the parts whose shift is measured (name substrings): the distal ones
+  (hand, fingers, wrist), which the validation clicks look at. A frame is used when all of
+  them project inside the image. On HSR the arm links barely move between units while the
+  hand moves the full click offset. Measuring the arm finds no rotation.
+- **`--exclude`**: bodies left out of the label maps (e.g. the camera's own housing).
+- **`--group-prefix N`**: the model's own per-body bias is removed per group of setups whose
+  names share N characters (a robot generation: `hsrb`, `hsrc`, `hsrd`). 0 is one group, −1
+  is none.
+- **`--crop`** (192 px around the drawn parts, resized to 448): keep it. Whole frames give
+  8-px cells and found only the direction on HSR.
+- **Gate**: the even and odd episodes run as two independent chains. Only setups whose
+  rotations agree within `--gate-deg` (1°) are written. HSR: median 0.38°, 46 of 50 units pass.
+- **Limits:** roll about the optical axis is not fitted. A per-unit arm or wrist offset looks
+  the same as a camera rotation, and the mount absorbs it. Validate on held-out clicks of
+  several setups, and read an overlay.
 
 ### Lens
 

@@ -193,6 +193,16 @@ stay free.
 - **`r4r silhouette`** (`rago/silhouette.py`): a static camera re-placed per setup that scene
   matches, neighbour seeds and transferred points cannot place, fitted to the robot's
   silhouette. The one place robot meshes enter a solve (user decision, 2026-11-16). Details below.
+- **`r4r mount`** (`rago/parts.py`): one small mount rotation per setup (robot unit,
+  re-seated camera) for a camera that sees the robot's own parts. Shots come from the
+  priors' FK alone and are cropped around the drawn parts. DINOv2 patches (`checks/features.py`)
+  are reduced by PCA, and a linear body classifier is trained on the other setups' drawn
+  body maps. Per setup, the bodies' alignment maps are summed over all its frames, the
+  group's per-body peak (the model's bias) is subtracted, and the resulting image shift
+  gives the rotation. Two rounds then redraw the labels with each setup's new mount.
+  Even and odd episodes run as independent chains, and only setups where they agree are
+  written as `stations.<setup>.cameras.<camera>`. No mesh enters a solve: meshes only draw
+  the label maps.
 - **Output layout:** `out/<family>/<dataset>/shard-<k>.parquet`, one file per `--shard-size`
   episodes (default 1000) of the selection, one row per frame in the
   [output spec](output-spec.md)'s columns. The schema metadata `r4r.episodes` (JSON) gives per
@@ -256,8 +266,9 @@ Results are in [verification](verification.md#per-setup-static-cameras-from-silh
 | batched search + bundle | mounts, focal, any free parameter | tracks of sampled windows; batched copies |
 | RoMa v2 (`r4r.matching`) | static↔moving and static↔static links; robot keypoints from calibrated sessions (`r4r picks`) | a few dozen frame pairs per episode, kept where it is certain |
 | ARROW | focal draft (`r4r focal`, gen2 adapter); dense depth and tracks (planned) | sampled frames; all frames (dense pass) |
-| robot meshes | overlays; which surface point a reference pixel shows (`r4r picks`); inside a solve only for per-setup static cameras (`r4r silhouette`) | `r4r preview`, `r4r overlay`, `r4r picks`, `r4r silhouette` |
+| robot meshes | overlays; which surface point a reference pixel shows (`r4r picks`); inside a solve only for per-setup static cameras (`r4r silhouette`); label maps for the part classifier (`r4r mount`) | `r4r preview`, `r4r overlay`, `r4r picks`, `r4r silhouette`, `r4r mount` |
 | SAM 3 (`r4r.rago.segment`, own environment) | robot masks for `r4r silhouette` | 18 frames per setup (GPU) |
+| DINOv2 ViT-S/14 (`checks/features.py`) | part maps for per-setup mounts (`r4r mount`); bad-calibration checks | 192 px crops around the drawn parts, 24 episodes × 6 frames per setup (GPU, ~1 min for 7,000 crops) |
 
 Bad frames (zoomed-in wrist, no texture, dark, motion blur) are not detected by rules on the
 image: they show up as few surviving KLT tracks, low RoMa certainty, high residuals or

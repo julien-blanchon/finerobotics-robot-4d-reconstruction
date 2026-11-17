@@ -760,6 +760,15 @@ group difference 0.62° → 0.39°) and the held-out clicks go 21.0 → 17.0 px 
 10.7, wrists 28.2 → 21.1); written. abc-640 keeps the gripper model on its old mounts until the
 same re-rig. None of the three is at ~15 px in every camera.
 
+**abc-640 re-rig and click audit (2026-11-17, morning).** The click sets were audited for
+visible tips (raw crops around each click, nothing drawn): 6 of 31 abc-848 and 8 of 28 abc-640
+clicks are on hidden or indiscernible tips (inside or behind held objects, motion blur, no
+gripper at the click); list in `priors/onboarding/i2rt__yam.md`. abc-640 was re-rigged under the
+CAD model (gripper type per station, CAD D405 mounts, CAD right base; 44 of 45 stations): rig
+residual 1.35 → 1.19 px and right-base group disagreement 2.55 → 1.45 cm against the night rigs.
+Held-out, visible tips: abc-640 19.7 → 13.2 px (n 20; top 12.1, wrists 17.8); all 28 clicks 18.2 →
+17.9. abc-848 (all 16 stations now re-rigged): visible tips 17.0 px (n 25; top 10.7, wrists 19.8).
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

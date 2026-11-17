@@ -12,9 +12,10 @@ priors' `ee_record` block, per arm, in the fields of `ik` (`r4r.ik`) without the
 ```
 
 `feature` may be a list (columns concatenated, e.g. position and quaternion recorded apart).
-`joints` (optional) names the joints whose zero is fitted; default every joint between the
-frame's body and `body`. With `F` the record's frame (`frame`) and `T` the tool (`tool`), the
-record at frame t is modelled as
+`frame_scope: "episode"` gives each episode its own record frame (a base re-placed per
+episode, a world frame per episode). `joints` (optional) names the joints whose zero is
+fitted; default every joint between the frame's body and `body`. With `F` the record's frame
+(`frame`) and `T` the tool (`tool`), the record at frame t is modelled as
 
     record_t = F⁻¹ · W_frame(q_t)⁻¹ · W_body(q_t + δ) · T
 
@@ -87,8 +88,16 @@ def ee_records(raw: JsonObject) -> dict[str, IkArm]:
     filled = {}
     for name, block in raw.items():
         joints = list(block.get("joints", []))
-        filled[name] = {**block, "joints": joints, "rest": [0.0] * len(joints)}
+        kept = {k: v for k, v in block.items() if k != "frame_scope"}
+        filled[name] = {**kept, "joints": joints, "rest": [0.0] * len(joints)}
     return ik_arms(filled)
+
+
+def frame_scopes(raw: JsonObject) -> dict[str, str]:
+    """Per arm of an `ee_record` block, how often its record's frame may change: `dataset`
+    (default) or `episode` (a base re-placed per episode, a world frame per episode)."""
+
+    return {name: block.get("frame_scope", "dataset") for name, block in raw.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +116,8 @@ class Arm:
     rotation: bool
     joints: tuple[str, ...]
     joint_slide: tuple[bool, ...]
+    # One record frame per episode (else one for all)
+    frame_per_episode: bool = False
 
 
 def sample_arm(
@@ -117,6 +128,7 @@ def sample_arm(
     stride: int,
     lag: int = 0,
     kinematics: bool = True,
+    frame_per_episode: bool = False,
 ) -> Arm:
     """Every `stride`-th frame of `episodes`: the joint state (the priors' mapping and, with
     `kinematics`, their joint offsets) and the record `lag` frames later (native rate),
@@ -165,7 +177,7 @@ def sample_arm(
         kept.append(episode)
     if not kept:
         raise ValueError(f"{name}: no valid recorded pose in episodes {episodes}")
-    return make_arm(name, record, loaded, kept, robot_of, qpos, target)
+    return make_arm(name, record, loaded, kept, robot_of, qpos, target, frame_per_episode)
 
 
 def make_arm(
@@ -176,6 +188,7 @@ def make_arm(
     robot_of: list[int],
     qpos: list[Tensor[[int, int]]],
     target: list[Tensor[[int, *Mat4x4]]],
+    frame_per_episode: bool = False,
 ) -> Arm:
     """An arm's samples: per episode its joint state (couplings applied), its robot (index into
     `robots`, full descriptions) and its recorded poses."""
@@ -184,7 +197,10 @@ def make_arm(
     joints = record.joints or _chain_joints(cut[0], record)
     slide = tuple(cut[0].joint_kind[cut[0].joint_names.index(j)] != HINGE for j in joints)
     rotation = bool(record.orientation) and record.rotation != "fixed"
-    return Arm(name, record, cut, episodes, robot_of, qpos, target, rotation, joints, slide)
+    return Arm(
+        name, record, cut, episodes, robot_of, qpos, target, rotation, joints, slide,
+        frame_per_episode,
+    )  # fmt: skip
 
 
 @functools.cache
@@ -209,10 +225,11 @@ def _chain_joints(robot: Robot[int, int, int], record: IkArm) -> tuple[str, ...]
 
 @dataclass(frozen=True, slots=True)
 class Fit:
-    """A solved stage: the frame correction `ΔF` (left), tool correction `ΔT` (right), joint
-    offsets, residuals per frame (mm, deg) and the posterior std of the joint offsets."""
+    """A solved stage: the frame corrections `ΔF` (left; one, or one per episode), tool
+    correction `ΔT` (right), joint offsets, residuals per sample (mm, deg) and the posterior
+    std of the joint offsets."""
 
-    delta_frame: Tensor[[*Mat4x4]]
+    delta_frame: Tensor[[int, *Mat4x4]]
     delta_tool: Tensor[[*Mat4x4]]
     offsets: Tensor[[int]]
     position_mm: Tensor[[int]]
@@ -232,6 +249,9 @@ class Model:
         self.target = torch.cat(arm.target)
         self.episode = torch.cat([torch.full((len(t),), i) for i, t in enumerate(arm.target)])
         self.keep = torch.ones(len(self.target), dtype=torch.bool) if keep is None else keep
+        # Which record frame each sample uses
+        self.frames = len(arm.target) if arm.frame_per_episode else 1
+        self.frame_index = self.episode if arm.frame_per_episode else torch.zeros_like(self.episode)
         cut = arm.robots[0]
         self.qpos_index = [cut.joint_qpos[cut.joint_names.index(j)] for j in arm.joints]
 
@@ -253,7 +273,7 @@ class Model:
 
     def residual(
         self,
-        delta_frame: Tensor[[*Mat4x4]],
+        delta_frame: Tensor[[int, *Mat4x4]],
         chain: Tensor[[int, *Mat4x4]],
         delta_tool: Tensor[[*Mat4x4]],
         keep: Tensor[[int]] | None = None,
@@ -262,7 +282,8 @@ class Model:
         samples `keep`, with `chain` already cut to them)."""
 
         target = self.target if keep is None else self.target[keep]
-        predicted = delta_frame @ chain @ delta_tool
+        index = self.frame_index if keep is None else self.frame_index[keep]
+        predicted = delta_frame[index] @ chain @ delta_tool
         position = predicted[:, :3, 3] - target[:, :3, 3]
         rotation = se3.so3_log(target[:, :3, :3].transpose(1, 2) @ predicted[:, :3, :3])
         return position, rotation
@@ -299,13 +320,14 @@ def configured(model: Model) -> Fit:
     """Stage 2: the block's frame and tool as they are."""
 
     eye = torch.eye(4, dtype=torch.float64)
+    frames = eye.expand(model.frames, 4, 4)
     chain = model.chain(torch.zeros(0, dtype=torch.float64))
-    position, rotation = model.residual(eye, chain, eye)
-    return _fit(eye, eye, torch.zeros(0, dtype=torch.float64), position, rotation)
+    position, rotation = model.residual(frames, chain, eye)
+    return _fit(frames, eye, torch.zeros(0, dtype=torch.float64), position, rotation)
 
 
 def _fit(
-    delta_frame: Tensor[[*Mat4x4]],
+    delta_frame: Tensor[[int, *Mat4x4]],
     delta_tool: Tensor[[*Mat4x4]],
     offsets: Tensor[[int]],
     position: Tensor[[int, 3]],
@@ -324,34 +346,42 @@ def _fit(
 
 def start(
     model: Model, chain: Tensor[[int, *Mat4x4]]
-) -> tuple[Tensor[[*Mat4x4]], Tensor[[*Mat4x4]]]:
-    """`ΔF`, `ΔT` from closed forms: with rotations, the best of the 24 axis-aligned tool
-    turns (each with its frame rotation, the projected mean), then both translations by
-    linear least squares; position only, Kabsch alternated with the tool translation."""
+) -> tuple[Tensor[[int, *Mat4x4]], Tensor[[*Mat4x4]]]:
+    """`ΔF` (per record frame) and `ΔT` from closed forms: with rotations, the best of the 24
+    axis-aligned tool turns (each with its frames' rotations, projected means), then the
+    translations by linear least squares; position only, Kabsch per frame alternated with the
+    tool translation."""
 
     keep = model.keep
-    a, target = chain[keep], model.target[keep]
+    a, target, index = chain[keep], model.target[keep], model.frame_index[keep]
     eye = torch.eye(3, dtype=torch.float64)
+    frames = torch.eye(3, dtype=torch.float64).repeat(model.frames, 1, 1)
     if model.arm.rotation:
         best = None
         for turn in axis_rotations():
-            m = (target[:, :3, :3] @ (a[:, :3, :3] @ turn).transpose(1, 2)).sum(0)
-            frame = _project(m)
-            cost = _angle(target[:, :3, :3].transpose(1, 2) @ frame @ a[:, :3, :3] @ turn).mean()
+            m = target[:, :3, :3] @ (a[:, :3, :3] @ turn).transpose(1, 2)
+            rotations = torch.stack(
+                [_project(m[index == f].sum(0)) if (index == f).any() else eye
+                 for f in range(model.frames)]
+            )  # fmt: skip
+            residual = target[:, :3, :3].transpose(1, 2) @ rotations[index] @ a[:, :3, :3] @ turn
+            cost = _angle(residual).mean()
             if best is None or cost < best[0]:
-                best = (cost, frame, turn)
+                best = (cost, rotations, turn)
         assert best is not None
-        _, frame_rotation, tool_rotation = best
-        tool_t, frame_t = _translations(a, target, frame_rotation, tool_rotation)
+        _, frames, tool_rotation = best
+        tool_t, frame_t = _translations(a, target, frames, tool_rotation, index)
     else:
         tool_rotation, tool_t = eye, torch.zeros(3, dtype=torch.float64)
-        frame_rotation, frame_t = eye, torch.zeros(3, dtype=torch.float64)
+        frame_t = torch.zeros(model.frames, 3, dtype=torch.float64)
         for _ in range(20):
             points = a[:, :3, :3] @ tool_t + a[:, :3, 3]
-            frame_rotation, frame_t = _kabsch(points, target[:, :3, 3])
-            tool_t, frame_t = _translations(a, target, frame_rotation, tool_rotation)
+            for f in range(model.frames):
+                if (index == f).any():
+                    frames[f], frame_t[f] = _kabsch(points[index == f], target[index == f, :3, 3])
+            tool_t, frame_t = _translations(a, target, frames, tool_rotation, index)
     return (
-        se3.from_rotation_translation(frame_rotation, frame_t),
+        se3.from_rotation_translation(frames, frame_t),
         se3.from_rotation_translation(tool_rotation, tool_t),
     )
 
@@ -359,16 +389,28 @@ def start(
 def _translations(
     a: Tensor[[int, *Mat4x4]],
     target: Tensor[[int, *Mat4x4]],
-    frame: Tensor[[*Mat3x3]],
+    frames: Tensor[[int, *Mat3x3]],
     tool: Tensor[[*Mat3x3]],
-) -> tuple[Tensor[[3]], Tensor[[3]]]:
-    """Tool and frame translations given both rotations:
-    `p_rec − R_F p_A = R_F R_A t_T + t_F`, linear."""
+    index: Tensor[[int]],
+) -> tuple[Tensor[[3]], Tensor[[int, 3]]]:
+    """The tool's translation and each frame's given the rotations (`index`: each sample's
+    frame): `p_rec − R_F p_A = R_F R_A t_T + t_F`, linear."""
 
-    design = torch.cat((frame @ a[:, :3, :3], torch.eye(3, dtype=a.dtype).expand(len(a), 3, 3)), 2)
-    rhs = target[:, :3, 3] - a[:, :3, 3] @ frame.T
-    solution = torch.linalg.lstsq(design.reshape(-1, 6), rhs.reshape(-1, 1)).solution[:, 0]
-    return solution[:3], solution[3:]
+    count = len(frames)
+    rotation = frames[index]
+    design = torch.zeros(len(a), 3, 3 + 3 * count, dtype=a.dtype)
+    design[:, :, :3] = rotation @ a[:, :3, :3]
+    for f in range(count):
+        design[index == f, :, 3 + 3 * f : 6 + 3 * f] = torch.eye(3, dtype=a.dtype)
+    rhs = target[:, :3, 3] - (rotation @ a[:, :3, 3:])[..., 0]
+    used = torch.zeros(3 + 3 * count, dtype=torch.bool)
+    used[:3] = True
+    for f in range(count):
+        used[3 + 3 * f : 6 + 3 * f] = bool((index == f).any())
+    flat = design.reshape(-1, 3 + 3 * count)[:, used]
+    solution = torch.zeros(3 + 3 * count, dtype=a.dtype)
+    solution[used] = torch.linalg.lstsq(flat, rhs.reshape(-1, 1)).solution[:, 0]
+    return solution[:3], solution[3:].reshape(count, 3)
 
 
 def _project(m: Tensor[[*Mat3x3]]) -> Tensor[[*Mat3x3]]:
@@ -411,15 +453,15 @@ def axis_rotations() -> tuple[Tensor[[*Mat3x3]], ...]:
 
 def solve(
     model: Model,
-    start_frame: Tensor[[*Mat4x4]],
+    start_frame: Tensor[[int, *Mat4x4]],
     start_tool: Tensor[[*Mat4x4]],
     fit_offsets: bool,
     scale: tuple[float, float] = (1e-3, math.radians(0.1)),
     iterations: int = 40,
 ) -> Fit:
-    """Levenberg–Marquardt on `ΔF`, `ΔT` (and the joint offsets with their priors) from a
-    start; residuals divided by `scale` (position m, rotation rad); finite-difference
-    Jacobian (the chain is re-evaluated only for the joint offsets)."""
+    """Levenberg–Marquardt on `ΔF` (per record frame), `ΔT` (and the joint offsets with their
+    priors) from a start; residuals divided by `scale` (position m, rotation rad);
+    finite-difference Jacobian (the chain is re-evaluated only for the joint offsets)."""
 
     arm = model.arm
     rotation_free = arm.rotation
@@ -430,32 +472,40 @@ def solve(
         ],
         dtype=torch.float64,
     )
-    # Parameters: ΔF (v, ω), ΔT (v, ω) and offsets; ΔT's rotation fixed without rotations
-    free = torch.ones(12 + n_offsets, dtype=torch.bool)
+    # Parameters: each ΔF (v, ω), ΔT (v, ω), the offsets. Held: ΔT's rotation without
+    # recorded rotations, the frame of an episode with no sample kept
+    tool_at = 6 * model.frames
+    offsets_at = tool_at + 6
+    free = torch.ones(offsets_at + n_offsets, dtype=torch.bool)
     if not rotation_free:
-        free[9:12] = False
-    theta = torch.zeros(12 + n_offsets, dtype=torch.float64)
+        free[tool_at + 3 : offsets_at] = False
     keep = model.keep
+    for f in range(model.frames):
+        free[6 * f : 6 * f + 6] = bool((model.frame_index[keep] == f).any())
+    theta = torch.zeros(offsets_at + n_offsets, dtype=torch.float64)
     base_chain = model.chain(torch.zeros(0, dtype=torch.float64))
+
+    def poses(theta: Tensor[[int]]) -> tuple[Tensor[[int, *Mat4x4]], Tensor[[*Mat4x4]]]:
+        frames = se3.se3_exp(theta[:tool_at].reshape(-1, 6)) @ start_frame
+        return frames, start_tool @ se3.se3_exp(theta[tool_at:offsets_at])
 
     def residuals(
         theta: Tensor[[int]], chain: Tensor[[int, *Mat4x4]] | None = None
     ) -> Tensor[[int]]:
-        frame = se3.se3_exp(theta[:6]) @ start_frame
-        tool = start_tool @ se3.se3_exp(theta[6:12])
+        frames, tool = poses(theta)
         if chain is None:
-            chain = model.chain(theta[12:]) if n_offsets else base_chain
-        position, rotation = model.residual(frame, chain[keep], tool, keep)
+            chain = model.chain(theta[offsets_at:]) if n_offsets else base_chain
+        position, rotation = model.residual(frames, chain[keep], tool, keep)
         parts = [position.reshape(-1) / scale[0]]
         if rotation_free:
             parts.append(rotation.reshape(-1) / scale[1])
         if n_offsets:
-            parts.append(theta[12:] / prior)
+            parts.append(theta[offsets_at:] / prior)
         return torch.cat(parts)
 
     def jacobian(theta: Tensor[[int]]) -> Tensor[[int, int]]:
         columns = []
-        chain = model.chain(theta[12:]) if n_offsets else base_chain
+        chain = model.chain(theta[offsets_at:]) if n_offsets else base_chain
         for p in range(len(theta)):
             if not free[p]:
                 columns.append(None)
@@ -464,7 +514,7 @@ def solve(
             up, down = theta.clone(), theta.clone()
             up[p] += step
             down[p] -= step
-            reuse = chain if p < 12 else None
+            reuse = chain if p < offsets_at else None
             columns.append((residuals(up, reuse) - residuals(down, reuse)) / (2 * step))
         size = len(next(c for c in columns if c is not None))
         return torch.stack(
@@ -477,16 +527,17 @@ def solve(
     if n_offsets:
         jac = jacobian(theta)
         data = len(r) - n_offsets
-        sigma2 = float((r[:data] ** 2).mean())
-        h = jac[:data].T @ jac[:data] / max(sigma2, 1e-12)
-        h = h + torch.diag(torch.cat((torch.zeros(12), 1 / prior**2)).double())
+        # Scaled residuals have unit RMS unless `scale` hit its floor (an exact record): the
+        # floor is then the noise level
+        sigma2 = max(float((r[:data] ** 2).mean()), 1.0)
+        h = jac[:data].T @ jac[:data] / sigma2
+        h = h + torch.diag(torch.cat((torch.zeros(offsets_at), 1 / prior**2)).double())
         h = h + torch.diag((~free).double())
-        std = torch.linalg.inv(h).diagonal()[12:].clamp_min(0).sqrt()
-    frame = se3.se3_exp(theta[:6]) @ start_frame
-    tool = start_tool @ se3.se3_exp(theta[6:12])
-    chain = model.chain(theta[12:]) if n_offsets else base_chain
-    position, rotation = model.residual(frame, chain, tool)
-    return _fit(frame, tool, theta[12:], position, rotation, std)
+        std = torch.linalg.pinv(h, hermitian=True).diagonal()[offsets_at:].clamp_min(0).sqrt()
+    frames, tool = poses(theta)
+    chain = model.chain(theta[offsets_at:]) if n_offsets else base_chain
+    position, rotation = model.residual(frames, chain, tool)
+    return _fit(frames, tool, theta[offsets_at:], position, rotation, std)
 
 
 def _levenberg_marquardt(
@@ -552,8 +603,9 @@ class ArmReport:
     frame_tool: dict[str, float]
     frame: dict[str, list[float]]
     tool: dict[str, list[float]]
-    frame_moved: tuple[float, float]  # mm, deg from the block's
+    frame_moved: tuple[float, float]  # mm, deg from the block's (the first episode's)
     tool_moved: tuple[float, float]
+    frame_spread: tuple[float, float]  # per-episode frames: largest distance from the first
     offsets: dict[str, JointOffset]
     with_offsets: dict[str, float]
     groups_tool_spread: tuple[float, float]  # mm, deg
@@ -625,7 +677,10 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         )
         lags[lag] = round(float(lag_fit.position_mm.median()), 3)
     record = arm.record
-    frame_pose = _pose(record.frame) @ se3.inverse(fitted.delta_frame)
+    frame_pose = _pose(record.frame) @ se3.inverse(fitted.delta_frame[0])
+    frame_spread = max(
+        (_moved(f, fitted.delta_frame[0]) for f in fitted.delta_frame), key=lambda m: m[0]
+    )
     tool_pose = _pose(record.tool) @ fitted.delta_tool
     stats = _stats(fitted, keep, arm.rotation)
     with_offsets = _stats(joint, keep, arm.rotation)
@@ -640,13 +695,14 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         frame_tool=stats,
         frame=_pose_fields(frame_pose),
         tool=_pose_fields(tool_pose),
-        frame_moved=_moved(fitted.delta_frame, torch.eye(4, dtype=torch.float64)),
+        frame_moved=_moved(fitted.delta_frame[0], torch.eye(4, dtype=torch.float64)),
         tool_moved=_moved(fitted.delta_tool, torch.eye(4, dtype=torch.float64)),
+        frame_spread=frame_spread,
         offsets=offsets,
         with_offsets=with_offsets,
         groups_tool_spread=tool_spread,
         lags=lags,
-        verdict=_verdict(stats, with_offsets, offsets, arm.rotation),
+        verdict=_verdict(stats, with_offsets, offsets, arm.rotation) + _lag_note(stats, lags),
     )
 
 
@@ -668,6 +724,17 @@ def _verdict(
     if exact:
         return "exact (offsets within noise)"
     return "model mismatch" if not better else "joint offsets (inconsistent)"
+
+
+def _lag_note(stats: dict[str, float], lags: dict[int, float]) -> str:
+    """A note when the record matches the joints far better shifted by some frames."""
+
+    if not lags:
+        return ""
+    lag, value = min(lags.items(), key=lambda item: item[1])
+    if value < 0.5 * stats["position_median_mm"]:
+        return f"; the record matches at lag {lag:+d} ({value:.2f} mm)"
+    return ""
 
 
 def _stats(fit: Fit, keep: Tensor[[int]], rotation: bool) -> dict[str, float]:
@@ -751,6 +818,9 @@ def format_report(report: ArmReport, record: IkArm) -> str:
     lines.append(f"  frame + tool fitted: {stats(report.frame_tool)}")
     (fm, fd), (tm, td), (gm, gd) = report.frame_moved, report.tool_moved, report.groups_tool_spread
     lines.append(f"    frame moved {fm:.1f} mm {fd:.2f} deg -> {report.frame}")
+    if report.frame_spread[0] > 0:
+        sm, sd = report.frame_spread
+        lines.append(f"    per-episode frames differ up to {sm:.1f} mm {sd:.2f} deg")
     lines.append(
         f"    tool moved {tm:.1f} mm {td:.2f} deg -> {report.tool}"
         f" (groups differ {gm:.1f} mm {gd:.2f} deg)"
@@ -797,12 +867,14 @@ def check_dataset(
     length = len(load_episode(root, episodes[0], stride=1, decode=()).state)
     stride = max(1, length // frames)
     out = {}
+    scopes = frame_scopes(raw)
     for name, record in ee_records(raw).items():
         if arms and name not in arms:
             continue
-        arm = sample_arm(root, name, record, episodes, stride, 0, kinematics)
+        each = scopes[name] == "episode"
+        arm = sample_arm(root, name, record, episodes, stride, 0, kinematics, each)
         lagged = {
-            lag: sample_arm(root, name, record, arm.episodes, stride, lag, kinematics)
+            lag: sample_arm(root, name, record, arm.episodes, stride, lag, kinematics, each)
             for lag in range(-lags, lags + 1)
             if lag
         }

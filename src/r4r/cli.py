@@ -1972,6 +1972,9 @@ class Silhouette:
     seeds: int = 3
     # Fit the focal too (default: only when the priors give none)
     free_focal: bool = False
+    # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
+    # gripper whose real shape differs from the drawn one
+    exclude: str = ""
     # Stop after this many setups (0: all)
     limit: int = 0
     # Fit again the setups a previous run flagged
@@ -2022,7 +2025,7 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig()
+        config = silhouette.SilhouetteConfig(exclude=self.exclude)
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()

@@ -19,7 +19,8 @@ meshes enter a solve; everything else stays mesh-free.
    so masks' clutter and occluded parts cost at most 1 each):
    - each moved point to the mask: `d` its pixel's distance to the mask (distance transform);
    - each mask pixel (a sample) to the nearest projected point, now or at rest.
-   Finger points count `finger_weight` (opening and held objects are uncertain).
+   Finger points count `finger_weight` (opening and held objects are uncertain). Points of
+   `exclude` bodies (an uncertain gripper) explain mask pixels but need not lie on the mask.
 5. Fit: Adam on the camera's rotation, centre (and log focal when free) from every start
    (seeds × perturbations) at once, σ annealed through `sigmas`; the lowest loss wins.
 6. Score, on frames of other episodes than the fit's: the share of moved points inside the
@@ -111,13 +112,17 @@ class SilhouetteConfig:
     # image diagonal
     arm_visible: float = 0.5
     pass_spread: float = 0.25
+    # Bodies (regex on names) left out of the model-to-mask term: their points still explain
+    # mask pixels (a gripper whose real shape differs from the drawn one)
+    exclude: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Views:
     """A setup's frames prepared for the fit: per frame `F` the posed surface points now and at
     rest [F, N, 3], each point's weight (moved, finger), the mask's distance transform [F, H, W]
-    (pixels to the nearest mask pixel), sampled mask pixels [F, M, 2] and the masks."""
+    (pixels to the nearest mask pixel), sampled mask pixels [F, M, 2] and the masks;
+    `explains`: each point's weight as an explainer of mask pixels (`weight` before `exclude`)."""
 
     now: Tensor[[int, int, *XYZ]]
     rest: Tensor[[int, int, *XYZ]]
@@ -125,6 +130,7 @@ class Views:
     distance: Tensor[[int, int, int]]
     samples: Tensor[[int, int, *UV]]
     masks: np.ndarray
+    explains: Tensor[[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,10 +148,11 @@ FINGERS = r"link7$|link8$|finger"
 
 
 def surface_points(
-    model: mujoco.MjModel, count: int, fingers: str = FINGERS
-) -> tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]]]:
+    model: mujoco.MjModel, count: int, fingers: str = FINGERS, exclude: str = ""
+) -> tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]]:
     """`count` points per body on its drawn surfaces (`viz.overlay.surfaces`), area-weighted:
-    each point's body, its position in the body frame and whether the body is a finger."""
+    each point's body, its position in the body frame, whether the body is a finger and
+    whether its name matches `exclude` (empty: none)."""
 
     import re
 
@@ -155,7 +162,7 @@ def surface_points(
     for body, vertices, faces in surfaces(model):
         by_body.setdefault(body, []).append((vertices, faces))
     rng = np.random.default_rng(0)
-    bodies, points, finger = [], [], []
+    bodies, points, finger, excluded = [], [], [], []
     for body, parts in sorted(by_body.items()):
         triangles = np.concatenate([v[f] for v, f in parts])  # [faces, 3 corners, 3]
         area = np.linalg.norm(
@@ -172,11 +179,14 @@ def surface_points(
             corner[:, 0] + a * (corner[:, 1] - corner[:, 0]) + b * (corner[:, 2] - corner[:, 0])
         )
         bodies.append(np.full(count, body))
-        finger.append(np.full(count, bool(re.search(fingers, model.body(body).name))))
+        name = model.body(body).name
+        finger.append(np.full(count, bool(re.search(fingers, name))))
+        excluded.append(np.full(count, bool(exclude) and bool(re.search(exclude, name))))
     return (
         torch.from_numpy(np.concatenate(bodies)),
         torch.from_numpy(np.concatenate(points)),
         torch.from_numpy(np.concatenate(finger)),
+        torch.from_numpy(np.concatenate(excluded)),
     )
 
 
@@ -225,15 +235,17 @@ def views(
     masks: Sequence[np.ndarray],
     config: SilhouetteConfig,
     segmented: bool = False,
+    excluded: Tensor[[int]] | None = None,
 ) -> Views:
     """`Views` from posed points now and at rest and each frame's mask. `segmented`: the masks
     show the robot itself (a segmentation model), not what changed: every point must be on
-    them, moved or not."""
+    them, moved or not. `excluded` points only explain mask pixels."""
 
     moved = torch.linalg.norm(now - rest, dim=-1) / config.moved
     if segmented:
         moved = torch.ones_like(moved)
-    weight = moved.clamp(max=1.0) * torch.where(finger, config.finger_weight, 1.0)
+    explains = moved.clamp(max=1.0) * torch.where(finger, config.finger_weight, 1.0)
+    weight = explains if excluded is None else explains * ~excluded
     distance, samples = [], []
     rng = np.random.default_rng(0)
     for mask in masks:
@@ -254,6 +266,7 @@ def views(
         torch.from_numpy(np.stack(distance)).float(),
         torch.from_numpy(np.stack(samples)).float(),
         np.stack(masks),
+        explains.float(),
     )
 
 
@@ -313,7 +326,7 @@ def loss(
     # anything): where they are now and where the background shows them
     rest_uv, rest_front = project(rotation, centre, focal, (height, width), data.rest[:, ::step])
     explain = torch.cat([uv[:, :, ::step], rest_uv], 2)
-    moving = (data.weight[:, ::step] > EXPLAINS)[None]
+    moving = (data.explains[:, ::step] > EXPLAINS)[None]
     valid = torch.cat([front[:, :, ::step] & moving, rest_front & moving], 2)
     samples = data.samples[None].expand(count, -1, -1, -1)
     with torch.no_grad():
@@ -539,6 +552,8 @@ class EpisodeFrames:
     frames: list[int]
     # Masks of the robot itself (segmentation) rather than of change (module doc, step 2)
     segmented: bool = False
+    # Points of `exclude` bodies (they explain mask pixels only); None: none
+    excluded: Tensor[[int]] | None = None
 
 
 def episode_frames(
@@ -554,7 +569,7 @@ def episode_frames(
     image: a lighting change, not the robot) among those where the robot moved from rest, at
     least 3 frames apart. `model`: `surface_points`."""
 
-    body, local, finger = model
+    body, local, finger, excluded = model
     back = background(images)
     rest = rest_frame(qpos)
     now = posed(world, body, local)
@@ -578,6 +593,7 @@ def episode_frames(
         world[kept],
         world[rest],
         [frames[i] for i in kept],
+        excluded=excluded,
     )
 
 
@@ -602,7 +618,7 @@ def segmented_frames(
     """`EpisodeFrames` from robot masks (a segmentation model) at `frames`, the bodies posed
     there by `world`."""
 
-    body, local, finger = model
+    body, local, finger, excluded = model
     # A frame where the model found no robot (out of view, or missed) says nothing
     seen = [i for i, m in enumerate(masks) if (m > 0).mean() > MIN_ROBOT]
     now = posed(world[seen], body, local)
@@ -615,6 +631,7 @@ def segmented_frames(
         world[0],
         [frames[i] for i in seen],
         True,
+        excluded,
     )
 
 
@@ -628,6 +645,7 @@ def stacked(episodes: Sequence[EpisodeFrames], config: SilhouetteConfig) -> View
         [m for e in episodes for m in e.masks],
         config,
         all(e.segmented for e in episodes),
+        episodes[0].excluded,
     )
 
 
@@ -692,7 +710,7 @@ def load(
         CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in episode.cameras
     )
     bodies = body_mounts(episode.priors)
-    robot, model, geoms, arm = _model(episode.robot, mounts, bodies, config.points)
+    robot, model, geoms, arm = _model(episode.robot, mounts, bodies, config.points, config.exclude)
     qpos = qpos_from_state(robot, episode.state.to(torch.float64), episode.joints)
     fitted = episode.priors.kinematics
     if fitted is not None:
@@ -750,10 +768,14 @@ def segment_frames(root: Path, number: int, config: SilhouetteConfig) -> list[in
 
 @functools.cache
 def _model(
-    path: Path, mounts: tuple[CameraMount, ...], bodies: tuple[BodyMount, ...], points: int
+    path: Path,
+    mounts: tuple[CameraMount, ...],
+    bodies: tuple[BodyMount, ...],
+    points: int,
+    exclude: str = "",
 ) -> tuple[
     Robot[int, int, int],
-    tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]]],
+    tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]],
     list,
     Tensor[[int]],
 ]:
@@ -766,7 +788,7 @@ def _model(
 
     robot = load_robot(path, cameras=mounts, bodies=bodies).to("cpu", torch.float64)
     model = compile_model(path, None, mounts, bodies, visual=True)
-    sampled = surface_points(model, points)
+    sampled = surface_points(model, points, exclude=exclude)
     arm = torch.tensor(arm_of_bodies(model))[sampled[0]]
     return robot, sampled, surfaces(model), arm
 

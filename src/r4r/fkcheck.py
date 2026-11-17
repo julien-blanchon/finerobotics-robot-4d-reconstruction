@@ -11,6 +11,7 @@ priors' `ee_record` block, per arm, in the fields of `ik` (`r4r.ik`) without the
                        "tool": {"position": [0, 0, 0.1]}, "joints": ["left_joint2"]}}
 ```
 
+`feature` may be a list (columns concatenated, e.g. position and quaternion recorded apart).
 `joints` (optional) names the joints whose zero is fitted; default every joint between the
 frame's body and `body`. With `F` the record's frame (`frame`) and `T` the tool (`tool`), the
 record at frame t is modelled as
@@ -138,8 +139,12 @@ def sample_arm(
         if kinematics and ep.priors.kinematics is not None:
             q = corrected_qpos(full, q, ep.priors.kinematics.offsets, 0.0)
         q = apply_couplings(full, q)
-        rows = _root(root).tables.rows(episode, [record.feature])[record.feature]
-        values = torch.as_tensor(rows).double().reshape(len(q), -1)
+        # Several features (a list): their columns concatenated
+        features = [record.feature] if isinstance(record.feature, str) else list(record.feature)
+        rows = _root(root).tables.rows(episode, features)
+        values = torch.cat(
+            [torch.as_tensor(rows[f]).double().reshape(len(q), -1) for f in features], 1
+        )
         count = len(q)
         index = torch.arange(0, count, stride)
         shifted = index + ep.priors.state_shift  # the state's own rows
@@ -518,6 +523,22 @@ def _levenberg_marquardt(
 
 
 @dataclass(frozen=True, slots=True)
+class JointOffset:
+    """A fitted joint-zero offset (deg, or mm for a slide): its posterior std, its values on
+    the groups of episodes, and the three tests: identifiable (std under half the prior's),
+    consistent (groups within 4 std or 0.2), significant (over 3 × the larger of std and half
+    the groups' spread, and 0.05)."""
+
+    unit: str
+    value: float
+    std: float
+    groups: list[float]
+    identifiable: bool
+    consistent: bool
+    significant: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ArmReport:
     """Everything `check_arm` measured on one arm (numbers as plain floats, JSON-ready)."""
 
@@ -533,7 +554,7 @@ class ArmReport:
     tool: dict[str, list[float]]
     frame_moved: tuple[float, float]  # mm, deg from the block's
     tool_moved: tuple[float, float]
-    offsets: dict[str, dict[str, float | bool | list[float]]]
+    offsets: dict[str, JointOffset]
     with_offsets: dict[str, float]
     groups_tool_spread: tuple[float, float]  # mm, deg
     lags: dict[int, float]
@@ -580,16 +601,16 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         values = [float(f.offsets[i]) * unit for f in per_group]
         spread = max(values) - min(values) if values else math.nan
         identifiable = std < 0.5 * prior
-        offsets[name] = {
-            "unit": "mm" if arm.joint_slide[i] else "deg",
-            "value": round(value, 3),
-            "std": round(std, 3),
-            "groups": [round(v, 3) for v in values],
-            "identifiable": identifiable,
-            "consistent": identifiable and bool(values) and spread < max(4 * std, 0.2),
-            "significant": identifiable
+        offsets[name] = JointOffset(
+            unit="mm" if arm.joint_slide[i] else "deg",
+            value=round(value, 3),
+            std=round(std, 3),
+            groups=[round(v, 3) for v in values],
+            identifiable=identifiable,
+            consistent=identifiable and bool(values) and spread < max(4 * std, 0.2),
+            significant=identifiable
             and abs(value) > 3 * max(std, spread / 2 if values else 0, 0.05),
-        }
+        )
     tool_spread = (0.0, 0.0)
     if len(per_group) > 1:
         tools = [f.delta_tool for f in per_group]
@@ -632,13 +653,13 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
 def _verdict(
     stats: dict[str, float],
     with_offsets: dict[str, float],
-    offsets: dict[str, dict[str, float | bool | list[float]]],
+    offsets: dict[str, JointOffset],
     rotation: bool,
 ) -> str:
     exact = stats["position_median_mm"] < EXACT_MM and (
         not rotation or stats["rotation_median_deg"] < EXACT_DEG
     )
-    found = [n for n, o in offsets.items() if o["significant"] and o["consistent"]]
+    found = [n for n, o in offsets.items() if o.significant and o.consistent]
     better = with_offsets["position_median_mm"] < (1 - IMPROVEMENT) * stats["position_median_mm"]
     if exact and not found:
         return "exact"
@@ -736,12 +757,12 @@ def format_report(report: ArmReport, record: IkArm) -> str:
     )
     lines.append(f"  + joint offsets: {stats(report.with_offsets)}")
     for name, o in report.offsets.items():
-        if not o["identifiable"]:
+        if not o.identifiable:
             lines.append(f"    {name}: not identifiable (trades with the frame or the tool)")
             continue
-        flags = [k for k in ("consistent", "significant") if o[k]]
+        flags = [k for k in ("consistent", "significant") if getattr(o, k)]
         lines.append(
-            f"    {name}: {o['value']:+.3f} ± {o['std']:.3f} {o['unit']}, groups {o['groups']}"
+            f"    {name}: {o.value:+.3f} ± {o.std:.3f} {o.unit}, groups {o.groups}"
             f" {' '.join(flags)}"
         )
     if report.lags:

@@ -516,16 +516,28 @@ Findings:
 | abc-848x480 | + 12 new wrist clicks (31) | 23.9 / 14.1 / 39.9 | 20.2 / 11.0 / 28.2 | same |
 | abc-640x480 | original 21 clicks (re-run base: 20.4 / 16.6 / 27.1) | 17.4 / 16.4 / 26.9 (as published) | 17.4 / 16.6 / 20.2 | 14 fx~313 / OAK stations rigged and written (1 14 15 16 17 24 26-29 36-39), incl. searched wrist mounts of OAK stations 15 16 28; the D405 stations' rigs were still running (see below) |
 | abc-640x480 | 7 new wrist clicks | 30.7 (wrist) | 35.7 | same; per click st 27 99 → 37, st 36 19 → 52, the rest unchanged |
-| molmoact2-yam | original 10 clicks | 35.6 / 25.2 / 114 | unchanged (35.6) | hand-eye mounts with a free focal (384 / 422 px vs the inferred 262.8) fit the own tips (3 px) but put the other arm 215 px off: not written |
+| molmoact2-yam | original 10 clicks | 35.6 / 25.2 / 114 | unchanged (35.6) | hand-eye mounts with a free focal (384 / 422 px vs the inferred 262.8) fit the own tips (3 px) but put the other arm 215 px off: not written. Second pass: no camera model or intrinsics upstream (README, info.json, paper); the D405's 16:9 full-field modes give ~270 px at 512, but the wrist view is ABC's D405 view magnified ~1.6× (a crop). Rigs with the wrist focal held at 420 / 348 (top free → 474 / 462 px): 40.5 / 40.5 px, not written |
 
 Verdict: abc-848 passes the overall median on its original clicks (13.4 px) and its top camera
 holds (11.0 px, 723 h of top views), but its wrists (28 px over 19 clicks) and the pooled set
 (20.2 px over 31) do not. abc-640 and molmoact2 still fail. No YAM dataset is ready by the bar
 of a median ~15 px in every camera. Videos of held-out episodes (jaw points from the twin's
 columns): `yam/w3/vid/abc848_6537.mp4`, `abc640_48467.mp4`, `molmo_775.mp4`.
-The abc-640 D405-family station rigs (0 2 5 6 8-13 19-23, 33, 7*, 25 30 3 18 34 35 40 41) were
-not finished: `yam/w3/bin/feed.sh` submits them at most 3 at a time (largest first); merge with
-`bin/merge.py` into `pri/I640` and re-score with `bin/rs.sh`.
+
+**Follow-up (2026-11-17, night).** All 42 abc-640 station rigs finished. Written with gates from
+the rigs' own two episode groups (a joint offset only where the groups agree within 1.5°, a
+new right base only within 3 cm / 3°, the earlier 20-episode right bases kept): original clicks
+17.4 → 17.7 px (top 16.6 → 17.5, wrists 20.2), 7 extra wrist clicks 35.7 → 33.3, all 28
+together 20.3 → 19.5. Station 9 (OAK, 52 h, wrist mounts previously unset) top 51 → 13 px;
+other stations move both ways (2 better, 19 and 30 wrists worse) within click noise. Merging
+the rigs ungated gave 19.4 px, dropping their joint offsets 16.3 px: no merge reaches 15.
+Pooled DINO offsets of the other gripper (the HSR / `r4r mount` signal) were measured in the
+abc-848 wrist views of 195 episodes: per episode 28.2 → 28.5 px on the 19 clicked wrist
+targets, per station 28.2 → 31.4; the shifts do not follow the click errors, and the drawn
+outlines in the click frames sit on the real gripper within ~10-20 px. The wrist errors are at
+fingertip level with the other gripper 0.25-0.4 m away (1 cm ≈ 10 px). Not written. molmoact2:
+right base y swept 0-0.30 m: the written 0.197 m holds (top 25 px), the two wrist clicks stay
+~100 px off in every variant. Details: `priors/onboarding/i2rt__yam.md` (2026-11-17, night).
 
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are

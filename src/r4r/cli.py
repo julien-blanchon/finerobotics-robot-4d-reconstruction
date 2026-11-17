@@ -2844,6 +2844,60 @@ class Ik:
             )
 
 
+@dataclass
+class FkCheck:
+    """Recorded end-effector poses against forward kinematics (`r4r.fkcheck`): per arm of the
+    priors' `ee_record`, the model test, the residuals as configured, with the record's frame
+    and tool fitted, and with joint-zero offsets (std, identifiability, agreement between
+    groups of episodes). `--block` checks a JSON `ee_record` instead of the priors'."""
+
+    dataset: tyro.conf.Positional[str]
+    # Episodes spread over the dataset (or `--episode-list`)
+    episodes: int = 8
+    episode_list: tuple[int, ...] = ()
+    # Samples per episode
+    frames: int = 150
+    # Disjoint groups of episodes refitted for the joint offsets' agreement
+    groups: int = 2
+    # Also fit with the record shifted by -lags .. +lags frames
+    lags: int = 0
+    arms: tuple[str, ...] = ()
+    block: str | None = None
+    # Apply the priors' fitted joint offsets (`kinematics.offsets`); off: the description alone
+    kinematics: bool = True
+    json: str | None = None
+    seed: int = 0
+    threads: int = 4
+
+    def run(self) -> None:
+        import json
+
+        import torch
+
+        from r4r.data.lerobot import episode_count
+        from r4r.fkcheck import check_dataset, format_report, sample_episodes
+
+        torch.set_num_threads(self.threads)
+        root = dataset_root(self.dataset)
+        chosen = list(self.episode_list) or sample_episodes(
+            episode_count(root), self.episodes, self.seed
+        )
+        blocks = None if self.block is None else json.loads(Path(self.block).read_text())
+        results = check_dataset(
+            root, chosen, self.frames, self.groups, self.lags, self.arms, blocks, self.kinematics
+        )
+        print(f"{self.dataset}: episodes {chosen}")
+        for record, report in results.values():
+            print(format_report(report, record))
+        if self.json:
+            payload = {
+                "dataset": self.dataset,
+                "episodes": chosen,
+                "arms": {n: dataclasses.asdict(r) for n, (_, r) in results.items()},
+            }
+            Path(self.json).write_text(json.dumps(payload, indent=1))
+
+
 @functools.cache
 def _matcher(device: str) -> RoMaV2:
     """RoMa v2, loaded once per process and device."""
@@ -2871,6 +2925,7 @@ type Command = (
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]
+    | Annotated[FkCheck, tyro.conf.subcommand("fkcheck")]
     | Annotated[Check, tyro.conf.subcommand("check")]
     | Annotated[Show, tyro.conf.subcommand("show")]
     | Annotated[Correct, tyro.conf.subcommand("correct")]

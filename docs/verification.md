@@ -2441,3 +2441,10 @@ says `not calibrated` or the camera is ignored (`camera.calibrated: false`).
    The sync check (`r4r check`, [above](#automatic-per-episode-checks-2026-11-16)) puts
    10102 and 26517 at mean ρ −0.21 and −0.08. Their image motion does not follow their state,
    which points at the record (or its timing) rather than the camera.
+
+**HSR click re-check and silhouette head mount (2026-11-18).** The 49 existing head clicks
+re-checked (nearest-fingertip metric, so no midpoint error): 14.3 px on 41 kept. A new fresh
+set (52 random episodes, blind reader + check, 15 tips): 8.2 px; both fresh sets 10.6 px (n 28,
+90 % 8.3-12.7): airoa-moma-5k passes with its current priors. A per-unit silhouette refinement of
+the head mount (SAM 3 masks, in the head frame) only finds a shared mesh-vs-mask bias (raw 15.2 px
+fresh, bias removed 10.6): not written. Details in `priors/onboarding/toyota__hsr.md`.

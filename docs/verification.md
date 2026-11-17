@@ -990,6 +990,144 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
 
+## Render-to-image keypoints pilot (2026-11-17): not adopted (lane02, arx5 per episode and per setup)
+DepthWorld DROID-3D calibration (arXiv 2610.08780, App. B.1) on robocoin lane02's cam_high_rgb,
+9 held-out click episodes in 8 silhouette-fitted setups (none in its setup's fit), 3 kept frames
+each. Script `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/rkp/rkp.py` (one gpu-run job per
+run, logs `l02*.log`); nothing written to the lane02 priors.
+- **Per frame:** render the description at FK from the current camera (CPU rasteriser: faces
+  painted far to near, flat shade by the face normal; each rendered pixel's surface point by
+  ray-face intersection), crop render and frame to the same square around the drawn robot (448
+  px), RoMa v2 render → frame in batches, keep certainty > 0.5 and cycle < 2 px. Each kept pixel
+  gives a 2D-3D keypoint. Refit the episode's camera on the silhouette loss + mean Cauchy
+  log(1 + (r/4 px)²) of the keypoints (the `silhouette._descend` parametrisation), 3 rounds of
+  render → match → refit. Compared with (a) `silhouette.refine` alone.
+- **Appearance** (all frames at the setup camera; robot on black, then over the episode's
+  robot-free median background):
+
+| render | kept per frame (median) | kept in all | certainty median | share > 0.5 |
+|---|---|---|---|---|
+| grey (normal shading) | 0 | 279 | 0.013 | 0.4 % |
+| vendor colours (MJCF rgba) | 0 | 332 | 0.013 | 0.5 % |
+| colours sampled from the frames (median per body under the change mask) | 3 | 1,427 | 0.054 | 2.7 % |
+
+  Sampled colours give 4-5× more kept matches (the Cobot Magic arms are black; the vendor
+  model is light grey). Pasting the render over the frame itself gave thousands of matches,
+  but they are the identity (the camera never moved): not usable.
+- **Result** (distance of the episode camera to its setup camera, cm; tip click error, px):
+
+| episode | (a) silhouette | (b) + keypoints | clicks setup / (a) / (b) |
+|---|---|---|---|
+| 1777 | 1.4 | 4.1 | 45 / 43 / 50 |
+| 6727 | 4.5 | 4.7 | 89 / 54 / 51 |
+| 11844 | 3.2 | 15.5 | 18 / 21 / 19 |
+| 1494 | 8.2 | 7.9 | 3 / 50 / 3 |
+| 5444 | 8.2 | 1.0 | 75 / 47 / 74 |
+| 4852 | 15.9 | 8.7 | 43 / 61 / 44 |
+| 13237 | 27.1 | 5.0 | 92 / 60 / 105 |
+| 7336 | 14.9 | 19.5 | 81 / 91 / 89 |
+| 13220 | 11.2 | 21.1 | 49 / 47 / 20 |
+
+  **Fails both bars:** the episode cameras scatter 1-21 cm from the setup camera (median 7.9
+  cm, (a) 8.2 cm), and the click median is not better (setup 49, (a) 50, (b) 50 px). The
+  keypoints are too few (median 0-5 per frame in most episodes) and come from the few frames
+  where a whole gripper is in view: on lane02 the high camera sees mostly the grippers at the
+  image top, the setup cameras put them 40-90 px off (the click errors), and RoMa does not
+  pair a 448-px render of two partial grippers with the frame at that offset. Not tried on
+  arx5.
+- **Throughput (one GH200 slot):** RoMa v2 at 448², 30 pairs/s in batches of 16 (29 at 8; 32
+  thrashes, 4 pairs/s), after a torch.compile warm-up (~1 min). The CPU rasteriser takes 0.3-0.9
+  s per frame (a Python loop over ~40k faces): a batched GPU rasteriser is needed to keep up.
+  At 30 pairs/s, 12 GPU-h are ~1.3 M render-frame pairs: per setup (tens of frames each) the
+  matching is negligible; per episode (3 frames × 3 rounds) about 140k episodes.
+- **Next, if pursued:** appearance per dataset in a description copy (sampled colours, the
+  black covers and cables), a start within ~20 px (clicks or a better setup camera), whole-arm
+  views (a far camera such as arx5), and a GPU rasteriser.
+
+**Second round: openneodata arx5 third view (far, whole arms in view): closer, still fails.**
+12 clicked episodes in 12 of the 16 written setups (10 facing clicks of the round-3/4 fresh sets
+and 2 held-out ones), the same script (`--dataset openneodata/datasets/arx5 --camera third_view
+--clicks … --shard …`, log `rkp/arx.log`); a click's error under a refit camera moves its drawn
+points by the pinhole difference from the setup camera.
+- **Appearance:** sampled colours per link 476 kept matches per frame (median; certainty median
+  0.25, 24 % above 0.5) against 6 grey and 4 vendor (1,746 / 1,452 in all against 20,819).
+  The ARX arms are dark blue-black; the vendor model is light grey.
+- **Scatter** (episode camera to setup camera, median over 12): silhouette alone 4.9 cm, with
+  keypoints **2.3 cm** (6 of 12 under 2.5 cm, 5 under 2 cm; 9.2 and 8.1 cm worst). Above the 2 cm
+  bar.
+- **Clicks** (median, n 12): setup camera **9.0 px**, silhouette alone 19.4, with keypoints
+  10.9 px. The keypoints halve the silhouette refit's error but do not beat the held setup
+  camera: per-episode refits are not better than the setup's.
+- **Verdict: fails** (scatter 2.3 > 2 cm, clicks 9.0 → 10.9 px), so stopped as agreed. Nothing
+  written: no description copy (the sampled colours, body → RGB, are in `rkp/arx.json` for a
+  later per-dataset description), no priors change.
+- Throughput this run: 14-15 pairs/s at batch 8-16 (a shared slot; 30 on lane02's run), the CPU
+  rasteriser 0.31 s per frame. A GPU rasteriser would only be worth building if the method
+  passed (nvdiffrast on aarch64, or a torch point-splat of the surface samples, since only the
+  surface point per pixel is needed).
+
+**Third round: pooled per-setup fits on arx5 setups that fail the gate (2026-11-17): the gate
+passes, but the camera does not move.** Six setups that both mirrored-refit samples of the
+arx5 lane (`arx5/sil/r2_*.jsonl`, `r2s_*.jsonl`) fail on scatter alone (4074, 1085, 14897,
+23245, 11700, 28182; scatter 4.0-7.4 cm, the samples agreeing within 2-4 px). Script
+`verify/push/rkp/rkps.py` (results `rkp/ps_{a,b,c}.json`), per setup and per sample, on the
+report's own 4 fitted and 2 held-out episodes and its segmentation masks (`sil/masks`,
+`sil/masks2`):
+- **Right base.** A flagged report keeps no right-base correction, so the report camera and
+  the base are refined together (fine scales) on the pooled silhouettes, then the base is held.
+  This start reproduces the report's held-out IoU and precision (within 0.01) and sits
+  0.7-5.7 cm from the report's camera. With the base held, the per-episode refits scatter less
+  than the report's: in `r4r silhouette` each episode's refit also refits the base. 4074 (both
+  samples, 2.0 / 1.9 cm) and 1085 (first sample, 1.8 cm) pass the silhouette-scatter gate from
+  this start alone.
+- **Pooled fit:** 3 rounds of render (sampled colours over each episode's robot-free
+  background) → RoMa v2 → one camera refitted on the 4 episodes' silhouettes + keypoints.
+  27-860 kept matches per frame, depending on the setup.
+- **Gate** (held-out IoU and precision, arms, scatter as each fitted episode refined alone from
+  the setup camera):
+
+| setup | sample | IoU / precision | scatter, silhouette refit (cm) | scatter, silhouette + keypoints (cm) | samples agree (px) |
+| --- | --- | --- | --- | --- | --- |
+| 4074 | 1 / 2 | 0.59 / 0.80, 0.58 / 0.81 | 3.6, 2.7 | **1.3, 1.3** | 1.7 |
+| 1085 | 1 / 2 | 0.76 / 0.97, 0.75 / 0.99 | 2.2, 3.2 | **1.5, 0.7** | 2.3 |
+| 14897 | 1 / 2 | 0.50 / 0.76, 0.67 / 0.92 | 3.6, 3.0 | **2.3, 1.8** | 5.2 |
+| 23245 | 1 / 2 | 0.56 / 0.77, 0.58 / 0.72 | 3.6, 3.4 | **1.2, 1.2** | 3.6 |
+| 11700 | 1 / 2 | 0.65 / 0.74, 0.68 / 0.88 | 5.6, 4.2 | **1.6, 2.0** | 4.0 |
+| 28182 | 1 / 2 | 0.65 / 0.76, 0.64 / 0.71 | 5.4, 4.8 | **2.3, 2.1** | 1.3 |
+
+  With the per-episode refit also using its keypoints, all six pass both samples and the 8 px
+  agreement. Measured as the gate does (silhouette-only refit), the pooled camera still fails
+  in 10 of 12 samples (2.7-5.6 cm).
+- **The camera hardly moves.** The pooled camera is 1.5-4.5 px over the robot from the
+  silhouette start (0.3-4.6 cm, mostly along the view axis).
+- **Fresh facing clicks.** 30 unused episodes of these setups (`rkp/ps_clicks.json`,
+  `ps_clicks2.json`, blind). 18 of the 30 scene targets were clickable; on the rest a hand, a bag
+  or the gripper body hides the tips.
+
+  | camera | median (px, n 18) | p90 (px) |
+  | --- | --- | --- |
+  | report camera, no right base | 10.6 | 23.3 |
+  | silhouette start, sample 1 / 2 | 3.7 / 4.1 | 17.7 / 19.5 |
+  | pooled keypoint camera, sample 1 / 2 | 4.8 / 3.9 | 18.0 / 19.1 |
+
+  The right base accounts for most of the gap from the report camera: on 23245 and 28182 the
+  right-arm clicks drop from 12-22 to 1-9 px with it. The large errors are the same under every
+  camera: 33 px on 14950 (an ambiguous facing gripper, a pose the blind clicker skipped
+  elsewhere) and 26-28 px on 1422.
+- **Verdict.** The keypoints do not lift these setups by improving the camera. The silhouette
+  camera plus its right base is already as good on fresh clicks (3.7-4.1 px). What the keypoints
+  change is the scatter measurement: a per-episode refit with keypoints moves 0.7-2.3 cm instead
+  of 2-6 cm. A keypoint-scatter gate would pass the same camera, at a GPU cost per setup:
+  ~220-240 render-match pairs, 95-170 s per setup on a remote slot, 650-1,000 s on the loaded
+  local node.
+- **Cheaper routes:**
+  - holding the setup's right base in the per-episode refits (it already passes 4074 and
+    1085's first sample);
+  - the arx5 lane's pixel gate: the starts scatter 2.1-6.4 px.
+- Nothing written to `arx5.json`. All six setups pass under the keypoint-scatter gate and both
+  samples agree within 5.2 px. `rkp/ps_{a,b,c}.json` hold the cameras and right bases, for the
+  arx5 lane to decide.
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

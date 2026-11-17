@@ -315,6 +315,174 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
 (~9 h, 11.6 px) and openneodata ur5e's station (~1 h, 10.3 px) join lane103 (62 h) and
 g2-cohort-03 (6 h, 7.4 px): about 276 h. robomind ur5e-real is at the line (15.6 px).
 
+## Per-episode top_head correction and state/video mismatch on AgiBot G1 / G2 (2026-11-16)
+
+**`r4r correct`** (`src/r4r/checks/parts.py`) wires the DINO part check below into the pipeline as
+a stage after `r4r reconstruct`. It applies a per-episode rotation of one moving camera:
+- *Classifier.* A part classifier is trained once per dataset and camera on `--train` episodes
+  of the shards (42 s for 35 G1 episodes) and cached as `parts-<camera>.pt` beside them.
+- *Correction.* Each episode gets a rotation fit to its part offsets on 12 frames, with the
+  translation held to 2 mm.
+- *Gate.* The rotation is applied only if it is at most 6° and comes from at least 12 part
+  offsets on at least 4 frames. It then moves the camera's pose column in the shard.
+- *Record.* Every episode gets `corrections.<camera>` (degrees, parts, frames, applied or why
+  not), which `r4r merge` copies into `meta/r4r.json`. Episodes already corrected are skipped.
+- *Test.* `tests/test_check_parts.py` uses a synthetic scene with a 2° camera rotation and the
+  true body labels as features. It checks that the rotation is undone, that the gate refuses
+  large or thin corrections, and that the shard columns are rewritten.
+
+**G1 cohort-04 top_head: holds on held-out clicks.** The classifier was trained on the 35
+episodes of the earlier test, without clicks. It was applied to 30 new random episodes
+(seed 20261116, none of them used before), where 33 jaw tips were clicked for validation on 23
+episodes. The 8 earlier held-out episodes ran in production mode, with the classifier trained
+on 35 episodes that include them (it never sees a click). Six of the new episodes are
+flagged by sync (below) and reported apart.
+
+| clicks (top_head jaw tips) | episodes | before: median / p90 / ≤ 15 px | after `r4r correct` | better / worse by > 5 px |
+|---|---|---|---|---|
+| new held-out, in sync | 17 (23 tips) | 13.5 / 31.9 / 65 % | 10.7 / 24.9 / 70 % | 7 / 1 (33786: 7 → 14) |
+| earlier held-out | 8 | 15.6 / 23.8 / 38 % | 6.8 / 19.3 / 88 % | 6 / 0 |
+| **all held-out, in sync** | **25 (31 tips)** | **14.0 / 29.5 / 58 %** | **9.9 / 25.4 / 74 %** | 13 / 1 |
+| training tips (episodes of the classifier) | 27 (98 tips) | 15.6 / 35.8 / 47 % | 13.3 / 27.5 / 64 % | 10 / 1 |
+| new held-out, sync-flagged | 6 (10 tips) | 54 median | unchanged | — |
+
+- *Corrections.* In-sync rotations are 0.5–5.5° (median 2.5°). Three of 30 new episodes were
+  over 6° and kept: 60483, 95669 and 141389.
+  - With the gate opened to 12°, 95669 and 141389 improve (32 → 23, 52 → 31 px), and 60483 gets
+    worse (11 → 38).
+  - 60483 carries the large two-finger gripper described below. The gate stays at 6°.
+- *What is left.* 95669 (32 px) and 141389 (52 px) are head errors larger than the gate. The
+  hand cameras are untouched by this stage: the wrist views of the other arm are still at
+  ~30 px ("G1 hand cameras").
+- *Another gripper on some G1 units.* 5 of the 30 new episodes show a large two-finger gripper
+  with a round black palm on one or both arms, not the OmniPicker: 30040, 53607, 54462, 54591
+  and 60483. Four of them are sync-flagged. The description draws OmniPickers there, so the
+  arm or gripper state may follow another convention. Not resolved.
+- *Overlay read* (`r4r-cache/verify/g1-cohort-04_78640_correct.mp4`, held-out 78640, red recorded
+  vs green corrected outline). At frames 120, 440, 760 and 860 the green outlines sit on both
+  real grippers. The red ones are 5–10 px higher or to the side. The clicks there go from 15.1 to
+  5.8 px.
+- *Cost.* On a GH200 shared at 98 % with other jobs, 0.6–0.9 s wall per episode. That time is
+  the decode of 12 frames and the body maps on the CPU. The DINO features themselves take
+  about 4 ms of GPU per episode, so the 171k G1 episodes need ~0.2 GPU-h of model time and
+  ~40 h of process time (0.8 s × 171k). Run as ~8 processes sharing one GPU, that is about
+  5 GPU-h of occupancy, inside the ~12 GPU-h budget. On CPU only (DINO on 4 threads) it takes
+  3.4 s per episode.
+- Scripts and data (not in the repo): `/e/scratch/reformo/blanchon1/r4r-cache/verify/g1corr/`.
+  - `mktop.py` and `zoom.py` make the sheets and zooms; `setclicks.py` holds the clicks, in
+    `val_clicks.json`.
+  - `score.py` scores before against after. `corr_job.sh` and `corr_g2.sh` are the GPU runs.
+  - `*_before.parquet` are the shards before the correction.
+
+**G2 cohort-01: the same correction does not help, and is not applied.** The classifier was
+trained on 24 random episodes. It was validated on 34 episodes: 24 new random ones plus the 10
+of the earlier click set, with 8 new top_head tips clicked on 8 in-sync episodes.
+- In-sync top_head goes 15.4 → 16.3 px (n 14, 13 episodes): 1 episode better and 1 worse by
+  more than 5 px. The proposed rotations are mostly under 1.5°.
+- After the sync flag, the remaining G2 error is not a head rotation. The largest in-sync
+  errors are 1696 (cart, 60 px, ρ 0.43, not flagged), 5166 (37) and 1188 (34).
+- All held-out clicks of in-sync episodes (old set without 10102 and 26517, plus the new tips):
+  **17.7 px median (n 23, 21 episodes)**, top_head 15.4 (n 14). It still fails narrowly. The old
+  set alone, in sync: 25.4 px (n 15), mostly hands and fisheyes of the cart episode 1696.
+- Overlay read: `r4r-cache/verify/g2-cohort-01_25366_correct.mp4` (held-out 25366, a supermarket
+  scene with a cart). At frames 80, 240, 400 and 560 the recorded and corrected outlines nearly
+  coincide (rotation 0.7°). Both follow the real arms, and the left gripper outline sits on
+  the gripper holding the cart handle. The right jaw tip clicks at 22 px before and 20 px after.
+
+**State/video mismatch: no lag or time-scale fix, shipped flagged.** `g1corr/syncfix.py`
+correlates the hand-camera image motion with that arm's joint speed. For each flagged
+episode it scans three fixes:
+- the episode's own state with offsets of ±10 s and time scales of 0.5–2;
+- the states of the 6 episodes before and after it (±2 s, scale 0.9–1.1);
+- for 169413, a fine scale scan of 0.4–1.6 per arm (`syncscale.py`).
+
+| episodes | plain ρ | best over the scan | in-sync controls |
+|---|---|---|---|
+| G1 96635, 23969, 28325, 46303, 88082, 169413 | −0.32 … −0.04 | 0.10–0.34 at scan edges; 169413 0.75 at scale 0.64 for the right arm but 0.67 at 0.92 for the left (no common fix) | 57991, 54948: 0.69 at scale 1, offset 0 |
+| G2 10102, 26517, 1696 | −0.03 … +0.02 | 0.35–0.47, no better than neighbouring episodes (0.33–0.56) | 5166 0.90, 0 0.66 (9000 −0.08: the hand-camera test is weak on G2) |
+
+No single lag, scale or neighbour's state brings any flagged episode near the in-sync 0.6–0.9.
+They stay flagged: `r4r check` writes `sync_flagged`, and `r4r merge` copies it into
+`meta/r4r.json` (`checks.sync_flagged`).
+
+| dataset | random sample | flagged episodes | share of frames (hours) |
+|---|---|---|---|
+| g1-cohort-04 | 30 (new) | 6 (20 %): 54462, 54591, 30040, 53607, 42850, 120930 | 31 % |
+| g1-cohort-04 | 44 (arm-kinematics set) | 4 (9 %) | — |
+| g2-cohort-01 | 24 (new) | 7 (29 %): 17315, 10471, 14, 24998, 7381, 28866, 12968 | 28 % |
+
+- G1: the flagged episodes are mostly bad. Their 10 tips have a median of 54 px (6–210),
+  against 13.5 px in sync. Still, 4 tips (in 54462, 54591, 42850 and 53607) are within 16 px.
+- G2: the flag over-calls. 7381 is flagged (ρ −0.02), but its two top_head tips click at 5 and
+  9 px; the G2 head check has AUC ~0.7 (below). The cart episodes 10102 and 26517 are truly off
+  (hand 101 px, top 117 px).
+- The samples are small: the flagged share is roughly 10–30 % of G1 hours and up to ~30 % of G2
+  hours, and the G2 share includes false flags.
+
+**Re-check on visible fingertips only (2026-11-17).** Every validation click was looked at again on
+a crop around it. A click counts only where a jaw tip is visible. Results: G1 holds, and G2 passes
+without the correction. Scripts are in `r4r-cache/verify/g1corr/` and `g1corr/sync2/`:
+`markcheck.py` draws a candidate click on a crop, and `setclicks.py` holds the new G2 clicks.
+- *Click fixes.*
+  - G1 (`val_clicks_v2.json`): three clicks were beside the jaws on empty background and were
+    re-clicked: 139228 right, 60483 left and 136192 right. 130441 right was dropped because its
+    tips are under the cloth.
+  - G2 (`g2old_clicks_v2.json`, `g2val_clicks_v2.json`): 21878 hand_right was on a separate
+    object on the floor, and in 5166 top_head the tips are hidden under the held paper. Both were
+    dropped.
+  - Old values are kept as `click_old`.
+- *New G2 clicks.* A fresh random sample of 60 cohort-01 episodes (seed 20261117, none used
+  before) gave 20 top_head jaw tips on 20 in-sync episodes. Hidden, ambiguous and blurred tips
+  were skipped; some frames carry a blur patch over the gripper. Two caveats:
+  - Each click started from a crop centred on the drawn tips, then moved onto the real tip, so
+    some anchoring is possible.
+  - Only frames with a clearly visible tip were kept.
+
+Results on in-sync held-out clicks (median px, n):
+
+| dataset | clicks | as reconstructed | with `r4r correct` |
+|---|---|---|---|
+| g1-cohort-04 | all cameras, 49 on 25 episodes | 15.2 | **13.2** (≤ 15 px: 61 %) |
+| g1-cohort-04 | top_head, 30 | 13.8 | **9.6** (80 %) |
+| g1-cohort-04 | hands, 12 / fisheyes, 7 | 30.5 / 14.0 | unchanged |
+| g2-cohort-01 | all cameras, 41 on 33 episodes | **10.4** (68 %) | 11.2 |
+| g2-cohort-01 | top_head, 33 (new 20 alone: 6.2 → 7.3) | **8.7** | 9.9 |
+| g2-cohort-01 | hands, 3 / fisheyes, 5 | 27.5 / 15.1–40 | unchanged |
+
+- *G1.* `r4r correct` stays the per-episode stage for top_head. The hand views of the other arm
+  (hand_right 33.9 px) are the remaining weak camera, and only the overall median passes.
+- *G2.* The correction is not applied: it costs ~1 px on top_head. Pooled over the 32 corrected
+  episodes, the mean rotation is (−0.05, −0.36, +0.12)° ± 0.2° about the camera x, y, z axes, so a
+  dataset-level G2 head rotation would remove nothing either.
+  - G1's corrections share a pitch of about +1.3° (x axis, both sets) on top of the per-episode
+    spread.
+  - G2's hand and fisheye clicks are few (8). The earlier misses there (cart episode 1696:
+    60-69 px) remain.
+- *Sync flag on G2 over-calls.* The fresh 60 episodes plus the earlier 34 (94 episodes) flag 29
+  (31 %), 29 % of their frames. On 8 flagged episodes, the drawn tips at the click target frame
+  were looked at:
+  - on the real gripper (≤ ~15 px): 1892, 2595, 4095, 4988 and 7905;
+  - far off: 8612 (drawn on the empty floor) and 9565 (no gripper where drawn);
+  - unreadable: 7407.
+
+  Roughly 2 of 7 flagged G2 episodes are truly off, so about 10 % of G2 hours (wide uncertainty)
+  rather than 29 %. The flag ships as is.
+- *Sync share on G1.* A fresh random sample of 100 episodes (seed 20261117) flags 21 (21 %), 24 %
+  of their frames. Pooled with the 30 above, 27 of 130 episodes are flagged (26 % of frames). On
+  G1 the flag is mostly right: the 10 tips of flagged episodes above are at 54 px median, and 4 of
+  10 are within 16 px. That puts about 15 % of G1 hours truly off. The flag ships as is; no lag or
+  scale fix exists (above). Logs: `g1corr/sync2/g1a.log`, `g1b.log` (`r4r check`) and `tail.log`
+  (`synconly.py`, the same sync test without the camera estimates).
+- *Overlay videos, read again.*
+  - `verify/g1-cohort-04_78640_correct.mp4`: in video frames 60 and 215, the green corrected
+    outlines sit on both real grippers, a few px closer than the red ones.
+  - `verify/g2-cohort-01_25366_correct.mp4`: in frames 40 and 280, the outlines nearly coincide
+    and follow both real arms and grippers.
+- *Hours at ~15 px (overall median).* g2-cohort-01 (516 h, ~460 h without the truly-off share)
+  passes as reconstructed. g1-cohort-04 (2,620 h, ~2,200 h in sync) passes once `r4r correct
+  --camera top_head` has run over the whole dataset, which has not been done yet (~5 GPU-h
+  occupancy, above). Its wrist views of the other arm stay at ~30 px.
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;
@@ -531,7 +699,9 @@ not justify that run.
 ## Automatic per-episode checks from DINO features (2026-11-16): not adopted
 
 Two image checks were tested, independent of the solve, against the held-out clicks. Neither
-meets the bar on real data, so neither runs in `r4r reconstruct`. The shared feature helper
+meets the bar on real data, so neither runs in `r4r reconstruct`. The part correction for G1
+top_head was later confirmed on 25 held-out episodes and is now the `r4r correct` stage (above,
+"Per-episode top_head correction"). The shared feature helper
 (`src/r4r/checks/features.py`: DINOv2 ViT-S/14 with registers, through `timm`) stays for other
 checks.
 

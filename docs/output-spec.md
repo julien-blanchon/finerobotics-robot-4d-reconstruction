@@ -197,11 +197,17 @@ Quality and provenance, not features. The file can be dropped later.
   predicts), `sync_flagged` (`sync_rho` < 0.35: the state does not drive the video), and `cameras`: per camera its `sync_rho` and, for scene cameras, `error_px` (the
   estimated camera error in pixels; an indication, not a verdict).
 
+- **Per episode, `corrections`** (`null` unless `r4r correct` ran before the merge): per
+  corrected camera, `degrees` (the rotation found from the robot parts in its images), `parts`
+  and `frames` (the evidence), `applied` (whether it passed the gate and moved the camera's pose
+  column) and, when it did not, `reason`.
+
 ## Packaging (`r4r merge`)
 
 ```bash
 r4r reconstruct <dataset> out/ [--shard i/n] [--uncalibrated nan]   # sharded parquet, resumable
 r4r check <dataset> out/                  # optional: checks.parquet beside the shards
+r4r correct <dataset> out/ --camera top_head   # optional, GPU: per-episode camera rotation (G1)
 r4r merge <dataset> out/ dest/            # twin: dest/<dataset>--r4r
 r4r merge <dataset> out/ dest/ --full     # merged copy: dest/<dataset>
 ```

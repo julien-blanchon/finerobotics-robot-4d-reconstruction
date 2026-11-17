@@ -126,8 +126,10 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics":
-{...}}}`, set on top of the dataset's (entry by entry; `kinematics` field by field: a station's
-fitted `offsets` and `time_offset`, which `r4r rig --write` puts there for a station's episodes)
+{...}, "ee": {...}, "joints": [...]}}`, set on top of the dataset's (entry by entry; `kinematics`
+field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig --write` puts there
+for a station's episodes; `ee` arm by arm, replacing that arm's whole entry; `joints` by
+`urdf_joint`, replacing the dataset's maps of those joints: a setup with another gripper model)
 for the episodes whose `station` (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
@@ -489,9 +491,9 @@ class DatasetPriors:
     def for_station(
         self, station: str | None, camera_stations: Mapping[str, str] | None = None
     ) -> DatasetPriors:
-        """These priors with a station's overrides (cameras, bodies, kinematics) applied, if
-        any; then, for each camera of `camera_stations`, that camera's entry of its own
-        station."""
+        """These priors with a station's overrides (cameras, bodies, kinematics, ee, joints)
+        applied, if any; then, for each camera of `camera_stations`, that camera's entry of its
+        own station."""
 
         override = self.stations.get(str(station)) if station is not None else None
         names = camera_stations or {}
@@ -513,11 +515,21 @@ class DatasetPriors:
         if "kinematics" in override:  # the station's own fitted joint / time offsets
             merged = {**self.raw.get("kinematics", {}), **override["kinematics"]}
             kinematics = _kinematics(merged, where)
+        ee = self.ee
+        if "ee" in override:  # another end effector on this setup, arm by arm
+            ee = {**ee, **_effectors(override["ee"], where)}
+        joints = self.joints
+        if "joints" in override:  # its maps replace the dataset's for the same joints
+            own_maps = _joint_maps(override["joints"], f"{where}: joints")
+            names = {m.name for m in own_maps}
+            joints = tuple(m for m in joints if m.name not in names) + own_maps
         return replace(
             self,
             cameras=_cameras(cameras, where),
             bodies=_bodies(bodies, where),
             kinematics=kinematics,
+            ee=ee,
+            joints=joints,
         )
 
 
@@ -606,17 +618,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
     """Priors from a priors file's (or a merged group's) raw fields; `path` names them in
     errors."""
 
-    joints = tuple(
-        JointMap(
-            j["urdf_joint"],
-            j["index"],
-            float(j.get("sign", 1.0)),
-            tuple(j["from"]) if j.get("from") else None,
-            tuple(j["to"]) if j.get("to") else None,
-            tuple(j["clip"]) if j.get("clip") else None,
-        )
-        for j in (_checked(j, JOINT_KEYS, f"{path}: joints") for j in raw.get("joints", []))
-    )
+    joints = _joint_maps(raw.get("joints", []), f"{path}: joints")
     cameras = _cameras(raw.get("cameras", {}), str(path))
     bodies = _bodies(raw.get("bodies", {}), str(path))
     for station, override in raw.get("stations", {}).items():
@@ -661,6 +663,20 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
     )
 
 
+def _joint_maps(raw: list[JsonObject], where: str) -> tuple[JointMap, ...]:
+    return tuple(
+        JointMap(
+            j["urdf_joint"],
+            j["index"],
+            float(j.get("sign", 1.0)),
+            tuple(j["from"]) if j.get("from") else None,
+            tuple(j["to"]) if j.get("to") else None,
+            tuple(j["clip"]) if j.get("clip") else None,
+        )
+        for j in (_checked(j, JOINT_KEYS, where) for j in raw)
+    )
+
+
 @overload
 def _feature(value: str | list[str]) -> str | tuple[str, ...]: ...
 @overload
@@ -677,7 +693,7 @@ def _keys(cls: type) -> frozenset[str]:
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip"})
-STATION_KEYS = frozenset({"cameras", "bodies", "kinematics"})
+STATION_KEYS = frozenset({"cameras", "bodies", "kinematics", "ee", "joints"})
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(
     {

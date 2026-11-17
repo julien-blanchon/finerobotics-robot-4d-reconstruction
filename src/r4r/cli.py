@@ -1923,6 +1923,111 @@ class Silhouette:
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
 
 
+@dataclass(frozen=True, slots=True)
+class Mount:
+    """One camera mount per setup from the robot's own parts in the image
+    (`r4r.rago.parts`: DINOv2 part offsets pooled over each setup's episodes). Use it for a
+    camera that is re-seated or differs per robot unit, session or station by a small
+    rotation (≲ 5°) the scene cannot pin, while the robot's parts are in view: a head seeing
+    its hands, a wrist camera seeing its fingers, a static camera seeing the arms. Setups:
+    the episodes table's `--by` column (default `station.<camera>`, else `station`). The
+    rotation is fitted on top of the current priors (station blocks included), and the roll
+    about the optical axis is not fitted. Setups whose even and odd episodes agree within
+    `--gate-deg` are written (`--write`) as `stations.<setup>.cameras.<camera>`.
+
+    Three stages share `--cache`, each adding its part: the shots (CPU, ~2 s an episode;
+    `--gather-only` stops there), the DINOv2 features (`--device cuda`: ~1 min for 7,000
+    crops; ~0.1 s a crop on CPU) and the fit (CPU, ~2 min a round for 50 setups)."""
+
+    dataset: tyro.conf.Positional[str]
+    camera: tyro.conf.Positional[str]
+    # Episodes-table column naming each episode's setup (default station.<camera>, else station)
+    by: str | None = None
+    # Only these setups (default: every setup with at least `min_episodes` episodes)
+    setups: tuple[str, ...] = ()
+    min_episodes: int = 4
+    # Episodes never sampled (e.g. those of held-out validation clicks)
+    holdout: tuple[int, ...] = ()
+    # Measured bodies (substrings of body names): the distal parts (hand, fingers). Links near
+    # the camera hardly move between setups and pull the rotation to zero
+    bodies: tuple[str, ...] = ("hand", "wrist", "finger", "gripper")
+    # Bodies left out of the label maps (substrings)
+    exclude: tuple[str, ...] = ()
+    # Episodes per setup (even and odd ones make the two chains) and frames per episode
+    episodes: int = 24
+    frames: int = 6
+    # Crop around the drawn parts (frame pixels; 0: the whole frame), resized to 448
+    crop: int = 192
+    rounds: int = 3
+    # The even and the odd chains must agree within this to write a setup
+    gate_deg: float = 1.0
+    # Model-bias groups: setups sharing this many first characters (0: one group, -1: none)
+    group_prefix: int = 0
+    device: str = "cpu"
+    # Shots and features kept here between stages (and reruns)
+    cache: Path | None = None
+    gather_only: bool = False
+    # Per-setup results as JSON
+    report: Path | None = None
+    write: bool = False
+
+    def run(self) -> None:
+        import json
+        import time
+
+        import torch
+
+        from r4r.data.priors import write_camera
+        from r4r.rago import parts
+
+        root = dataset_root(self.dataset)
+        runs, column = parts.setup_episodes(root, self.camera, self.by, set(self.holdout))
+        if self.write and column not in (f"station.{self.camera}", "station"):
+            raise SystemExit(f"--write needs the camera's station column, not {column}")
+        todo = set(self.setups) or {n for n, e in runs.items() if len(e) >= self.min_episodes}
+        config = parts.PartsConfig(
+            bodies=self.bodies, exclude=self.exclude, episodes=self.episodes, frames=self.frames,
+            crop=self.crop, rounds=self.rounds, gate_deg=self.gate_deg,
+            group_prefix=self.group_prefix,
+        )  # fmt: skip
+        started = time.perf_counter()
+        cached = self.cache is not None and self.cache.exists()
+        stored = torch.load(self.cache, weights_only=False) if cached else None
+        if stored is None:
+            chosen = {n: runs[n] for n in sorted(todo)}
+            setups, info = parts.gather_setups(root, chosen, self.camera, config)
+            stored = {"setups": setups, "info": info}
+            self._save(stored, f"shots: {time.perf_counter() - started:.0f} s")
+        if self.gather_only:
+            return
+        if any(sh.features is None for s in stored["setups"] for sh in s.shots):
+            parts.add_features(stored["setups"], config, self.device)
+            self._save(stored, f"features: {time.perf_counter() - started:.0f} s")
+        setups = [s for s in stored["setups"] if s.name in todo]
+        info = stored["info"]
+        fits = parts.fit_mounts(setups, info["surfaces"], info["names"], config)
+        for fit in fits:
+            print(
+                f"{fit.name}: rotation {list(fit.degrees)} deg, halves {fit.halves_deg:.2f} deg, "
+                f"{len(fit.episodes)} episodes / {fit.frames} frames"
+                + ("" if fit.passed else f"  NOT WRITTEN (halves > {self.gate_deg} deg)")
+            )
+            if self.write and fit.passed:
+                path = write_camera(root, self.camera, parts.mount_fields(fit), fit.name)
+                print(f"wrote {path} station {fit.name}")
+        passed = sum(f.passed for f in fits)
+        print(f"{passed} of {len(fits)} setups agree within {self.gate_deg} deg")
+        if self.report is not None:
+            self.report.write_text(json.dumps({f.name: parts.report(f) for f in fits}, indent=1))
+
+    def _save(self, stored: dict, message: str) -> None:
+        if self.cache is not None:
+            import torch
+
+            torch.save(stored, self.cache)
+        print(message)
+
+
 def _placed(block: JsonObject, camera: str) -> bool:
     """Whether a station block gives `camera` a pose and a focal (and was not flagged)."""
 
@@ -2140,6 +2245,7 @@ type Command = (
     | Annotated[Stations, tyro.conf.subcommand("stations")]
     | Annotated[Station, tyro.conf.subcommand("station")]
     | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
+    | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]
     | Annotated[Check, tyro.conf.subcommand("check")]

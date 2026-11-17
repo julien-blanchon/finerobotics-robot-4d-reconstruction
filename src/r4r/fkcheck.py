@@ -25,17 +25,21 @@ with `q_t` the priors' joint state (and their `kinematics` offsets). Stages, per
    episode, recorded against forward kinematics (`|∠(R_tᵀ R_s)|` is unchanged by a fixed
    rotation on either side). A wrong chain shows here whatever the frames.
 2. **As configured:** residuals with the block's `F` and `T`.
-3. **Frame and tool fitted** (12 numbers; rotations started from the 24 axis-aligned turns
-   of the tool, translations by linear least squares, then Levenberg–Marquardt).
+3. **Frame and tool fitted** (12 numbers, or 6 per episode plus 6; rotations started from
+   the 24 axis-aligned turns of the tool, translations by linear least squares, then
+   Levenberg–Marquardt under a Cauchy loss of width `ROBUST`).
 4. **Joint offsets** `δ` added, each with a Gaussian prior (`JOINT_PRIOR_DEG`): the posterior
-   std from the Gauss–Newton Hessian (residuals scaled by their own RMS), and *identifiable*
+   std from the Gauss–Newton Hessian (residuals scaled by their robust spread), and *identifiable*
    when it is under half the prior's (a base yaw trades with `F`, a last wrist roll with `T`).
 5. **Groups:** stage 4 again on disjoint groups of episodes: the spread of `δ` and of the tool
-   between groups says whether an offset is consistent across episodes.
+   between groups says whether an offset is consistent across episodes. Per episode, the
+   median residual of stages 2-4: an episode on another joint zero (Piper firmware) or another
+   record stands out.
 
 Residuals are position (mm) and rotation (deg); rotation is weighed `ROTATION_WEIGHT` metres
 per radian in the fits. A frame whose stage-3 residual exceeds `OUTLIER` times the median is
-dropped once (record glitches) and counted.
+dropped once (record glitches) and counted. `--lags` refits with the record shifted against
+the joints.
 """
 
 from __future__ import annotations
@@ -171,6 +175,8 @@ def sample_arm(
         valid &= rec[:, used].isfinite().all(1)
         if record.orientation and record.rotation.startswith("quat"):
             valid &= rec[:, list(record.orientation)].norm(dim=1) > 0.5
+        # A record of zeros: not recorded (ActionNet's pose before tracking starts)
+        valid &= rec[:, used].abs().sum(1) > 0
         if not valid.any():
             continue
         pose = frame_from_record(rec[valid].nan_to_num(), record)

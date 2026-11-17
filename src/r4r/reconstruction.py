@@ -151,7 +151,12 @@ def keyframe_episode[C: IntVar, T: IntVar](
     frames = keyframes(root, number, [t * stride for t in steps], names)
     videos = [frames[n] for n in names]
     static = torch.tensor([robot.camera_body[robot.camera(n)] == 0 for n in names])
-    links = light.burst_links(videos, sizes, intrinsics, lens, static.tolist(), config)
+    # Only the fit check (nothing free yet): it tests the checked cameras' records, so only the
+    # pairs with a checked camera are matched (two held cameras say nothing about a record; on
+    # G1 they flagged episode 26742 at 76 px while its top_head pairs gave 12 px and clicks
+    # 5.5 px); a solve links every pair
+    involve = None if free else [c for c, n in enumerate(names) if n in checked]
+    links = light.burst_links(videos, sizes, intrinsics, lens, static.tolist(), config, involve)
     held = held_poses(robot, episode, names)
     summary: dict[str, object] = {"links": len(links.view_a)}
     view_camera = torch.arange(len(names)).repeat_interleave(len(steps))
@@ -168,6 +173,8 @@ def keyframe_episode[C: IntVar, T: IntVar](
             free = (*free, *checked)
     if not free:
         return held, moved_kinematics(robot, episode), summary
+    if involve is not None:  # flagged: the solve links every pair
+        links = light.burst_links(videos, sizes, intrinsics, lens, static.tolist(), config)
     alone = any(n in free and not s for n, s in zip(names, static.tolist(), strict=True))
     tracks = light.burst_tracks(videos, sizes, intrinsics, lens, links, config)
     tracks = light.informative(tracks, static, alone, config)

@@ -2495,8 +2495,17 @@ class Check:
     # a windowed time offset from the wrist cameras; an episode in sync over enough windows is
     # cleared, one that no offset fits stays flagged
     sync_windows: bool = False
+    # Frozen arm state instead (`r4r.checks.frozen`): from the delivered episodes, no shards
+    # needed; writes `frozen.parquet` (per episode: arm spreads, video change, `frozen`)
+    frozen: bool = False
+    # With --frozen and no --episodes: this many random episodes (seeded), 0 for all
+    sample: int = 20
+    seed: int = 0
 
     def run(self) -> None:
+        if self.frozen:
+            self._frozen()
+            return
         from r4r.checks import windows
         from r4r.checks.episode import CheckConfig, check_episode, episode_sync
         from r4r.checks.eval import write_rows
@@ -2542,6 +2551,60 @@ class Check:
                 )
         write_rows(rows, target / "checks.parquet")
         print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
+
+    def _frozen(self) -> None:
+        import json
+
+        import numpy as np
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from r4r.checks.frozen import check_episode
+        from r4r.data.lerobot import episode_count
+        from r4r.reconstruction import limit_threads
+
+        limit_threads()
+        root = dataset_root(self.dataset)
+        count = episode_count(root)
+        chosen = list(self.episodes)
+        if not chosen:
+            rng = np.random.default_rng(self.seed)
+            size = count if self.sample <= 0 else min(self.sample, count)
+            chosen = sorted(rng.choice(count, size=size, replace=False).tolist())
+        rows = []
+        for number in chosen:
+            try:
+                row = check_episode(root, number)
+            except Exception as error:  # one bad episode must not stop the others
+                row = {"episode": number, "error": f"{type(error).__name__}: {error}"[:300]}
+            print(
+                f"episode {number}: "
+                + (
+                    row["error"]
+                    if "error" in row
+                    else ("FROZEN " if row["frozen"] else "idle " if row["idle"] else "")
+                    + f"spreads {json.dumps({k: round(v, 4) for k, v in row['spreads'].items()})}"
+                    + f", video change {row['video_change']:.1f}"
+                )
+            )
+            rows.append(row)
+        target = self.out / root.parent.parent.name / root.name
+        target.mkdir(parents=True, exist_ok=True)
+        table = pa.Table.from_pylist(
+            [
+                {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()}
+                for r in rows
+            ]
+        )
+        pq.write_table(table, target / "frozen.parquet")
+        done = [r for r in rows if "error" not in r]
+        frozen = [r for r in done if r["frozen"]]
+        frames = sum(r["frames"] for r in done) or 1
+        print(
+            f"{len(frozen)} of {len(done)} episodes frozen "
+            f"({sum(r['frames'] for r in frozen) / frames:.0%} of frames), "
+            f"{len(rows) - len(done)} failed -> {target / 'frozen.parquet'}"
+        )
 
 
 def shard_index(path: Path) -> int:

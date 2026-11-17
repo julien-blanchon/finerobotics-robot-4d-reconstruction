@@ -253,10 +253,13 @@ projected surface covers the robot in the image.
    σ 40 → 20 px on all of them, then 10 → 5 px on the best 3. The pose moves about a pivot
    at the robot's depth, which keeps rotation and translation nearly independent. CPU: 10-50 s
    per setup.
-6. **Score** on the held-out frames: the IoU of the drawn robot with the mask (`iou`) and the
-   share of model points inside it (`precision`). Below `pass_iou` or `pass_precision`, the
-   setup is flagged and written as a start only (orientation range 180°). The planner then
-   counts it as uncalibrated, and `--uncalibrated nan` leaves it NaN.
+6. **Score.** On the held-out frames: the IoU of the drawn robot with the mask (`iou`) and the
+   share of model points inside it (`precision`). On the fit's episodes, each refined alone
+   from the setup's camera, the median distance of their cameras to it (`scatter`, the best
+   flag against clicks). Below `pass_iou` or `pass_precision`, above `pass_scatter` (3 cm),
+   or with one arm in one place, the setup is flagged and written as a start only
+   (orientation range 180°). The planner then counts it as uncalibrated, and
+   `--uncalibrated nan` leaves it NaN.
 
 Results are in [verification](verification.md#per-setup-static-cameras-from-silhouettes-2026-11-16).
 

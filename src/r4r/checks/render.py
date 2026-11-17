@@ -18,9 +18,10 @@ if TYPE_CHECKING:
 NEAR = 0.02  # metres: vertices nearer (or behind) the camera are not drawn
 SUBPIXEL = 2  # bits of sub-pixel precision for the polygon fill
 # Triangles smaller than this (pixels², at the working scale) are not filled one by one (most
-# of the cost): their corners are set instead and the closing below joins them. Pinhole views
-# only: a fisheye folds triangles near its rim to slivers whose corners do not cover them
-TINY = 0.5
+# of the cost): their corners are set instead and the closing below joins them. Off (0) by
+# default: it changes outlines (AgiBot G1/G2 estimates moved); DROID's run sets it. Pinhole
+# views only: a fisheye folds triangles near its rim to slivers whose corners do not cover them
+TINY = 0.0
 
 
 def project(view: View, t: int, local: np.ndarray, scale: float) -> np.ndarray:

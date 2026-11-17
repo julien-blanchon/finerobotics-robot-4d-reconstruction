@@ -1010,6 +1010,84 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
 
+## Recorded end-effector poses against forward kinematics (`r4r fkcheck`, 2026-11-17)
+
+`r4r fkcheck DATASET` (`src/r4r/fkcheck.py`, priors `ee_record`, `--block` for a draft) runs on
+8 episodes spread over the dataset, ~150 samples each, CPU only, 1-5 min per dataset. Per arm
+it reports:
+- a model test: the rotation between two frames, recorded against FK, independent of the
+  record's frame and tool;
+- residuals with the block as written;
+- the record's frame and the tool fitted, under a Cauchy loss; `frame_scope: episode` gives
+  one frame per episode;
+- joint-zero offsets: posterior std, identifiability, agreement between 3 groups of
+  episodes;
+- per-episode residuals and the record lag (±1 frame).
+
+The synthetic tests (`tests/test_fkcheck.py`) recover ±2°/1.5° offsets to 0.02°, the frame
+and the tool to 0.1 mm, one frame per episode, and position-only records. Blocks and logs are
+in `/e/scratch/reformo/blanchon1/r4r-cache/verify/fkcheck/` (scratch refused new files late on
+the 17th; later logs are in `/e/project1/reformo/blanchon1/tmp/fk/`).
+
+A recorded pose that is the controller's own FK confirms the joint map and the vendor model,
+not the robot. Medians are after the frame and tool fit, in mm and deg.
+
+**Exact (< 1 mm), `ee_record` written to the priors where marked (w)**
+
+| dataset | arms | record | median | notes |
+|---|---|---|---|---|
+| xvla-soft-fold (w) | Piper link6 in base_link | quat xyzw | 0.06 / 0.014 | with the priors' firmware zero (±2.04°): without it 2.6 mm and j2 +2.04 ± 0.01, j3 −2.05 ± 0.01, groups within 0.03° |
+| robocoin lane02 (w), lane21 (w), lane104 (w), lane112 (w) | Piper link6 | rpy | 0.02-0.11 | per-episode or dataset firmware zero as written |
+| robocoin lane05 (w), lane08 (w), lane14 (w) | Piper link6 in the root, tool turned 90° about z | `eef_sim_pose` rpy | 0.2-0.5 | `eef_sim_pose` is the vendor's FK |
+| interndata-m1 agilex-dual-arm | Piper link6, tool 90° | quat wxyz | 0.05-0.3 | the right arm's record matches at lag +1 (0.02 mm) |
+| robocoin lane01 Kuavo (w) | `zarm_*7_end_effector` in the root | position only | 0.06 / 0.09 | 3-5 of 8 episodes are 5-91 mm off on one arm (state and record disagree there) |
+| robocoin lane00 RealMan (w), lane111 | `*_Link_7` in `*_base_link`, tool −22.8 mm z | rpy | left 0.03; right 1.8 → 0.02 with `r_joint5` +0.72 | lane111's record frame is turned 45° about y |
+| robocoin lane06 AgiBot G1 | `arm_*_link7`, one frame per episode | quat xyzw | 0.01-0.28 | the record is in a frame that moves between episodes (391 mm, 16°) |
+| agibot-world g1-cohort-04 | `arm_*_link7`, frame 0.30 m above base_link | quat xyzw | 0.00 | the controller's FK; the frame matches the cameras' base |
+| rw-rl g2 | `arm_*_link7` in `arm_base_link`, tool 95 mm, 180° | quat xyzw | 0.00 | the controller's FK |
+| rw-rl r1lite, galaxea-open-world r1-lite | `*_arm_link6` in `torso_link3` | quat xyzw | 0.00-0.24 | rw-rl: tool 81.5 mm |
+| droid (w), robointer-droid (w) | panda_link8 | rpy | 0.00 | the controller's FK |
+| habit | fr3_link8, tool turned 180° | rpy | 0.00 | |
+| robomind2 dual-franka-real (w) | panda_link8 | quat xyzw | 0.07-0.16 | |
+| robomind2 dual-ur5 (w) | tool0 in UR's base (base_link turned 180° about z) | position only | 0.23 | the recorded quaternions are not usable (model test p90 3°) |
+| openneodata arx5 | X5A link6, tool +142.6 mm x | rot6d (columns) | 0.3-0.4 | |
+| lingyu sort_desk_items | `*_ee` in `*_shoulder_base` | quat xyzw | 0.03-0.11 | |
+| molmobot franka-15.15 (w), syngrasp-1b (w), interndata-m1 franka-robotiq, maniskill-sim | panda | quat | 0.00-0.12 | maniskill: one frame per episode (base placed up to 55 mm apart) |
+| groot unitree-g1 | wrist_yaw_link | quat wxyz | 0.32 as written (p90 3 mm) | |
+
+**Systematic offsets found**
+
+| dataset | finding | fit | decision |
+|---|---|---|---|
+| robomind agilex-real (ARX X5A) | j3 +0.89 / +0.89°, j4 −0.83 / −0.83° on both arms; record frame 185 mm from base_link | 0.65 → 0.24 mm; std 0.02-0.03°, 3 groups within 0.15° | Not written: held-out clicks (16) 21.4 → 22.6 px (scene 14.4 → 16.5). The static camera was rigged under the old zero, so a camera refit would decide |
+| robocoin lane00 and lane111 RealMan | right arm `r_joint5` +0.72°, both lanes, groups within 0.04° | 1.8 → 0.02 mm (lane00), 0.58 → 0.01 mm (lane111) | Not written: no held-out clicks on these lanes (wrists and head uncalibrated) |
+| interndata-a1-sim agilex-split-aloha | Piper firmware zero (j2 +2.05 / +1.99°, j3 −2.05 / −1.99°) in the simulator too | 2.5-3.3 → 0.2-0.3 mm | Not written: the per-episode hand mounts in its episodes table come from FK under the current zero and would have to be rebuilt |
+| robocoin lane07 | 6 of 8 sampled episodes record the old Piper zero, while the priors hold the firmware zero for the whole dataset | as written 10 mm on those, 0.1 mm on episodes 2311 and 2670 | Needs lane02's per-episode classification (`offset.*` in the episodes table) |
+| open-x utokyo-xarm-pick-and-place | the record leads the joints by one frame | lag 0: 1.6 mm (p90 55); lag +1: 0.04 mm | Recorded only |
+
+**Not checked to < 1 mm**
+
+| dataset | why |
+|---|---|
+| robocoin airbot-mmk2 | `eef_sim_pose` rpy fits best (model test 0.04°), but 0.75-0.96 mm median, p90 3 mm, and no consistent offset |
+| robomind2 agilex-81e5 | record rotations unusable (model test p90 88°); position only 0.7 / 1.3 mm, p90 5-10 mm, with many glitches |
+| robocoin lane103 aloha | rotations match (model test 0.02°); positions are in a frame that changes within episodes |
+| openneodata aloha | known: the record negates joint 1 (field notes); 21 mm |
+| airoa-moma-5k HSR | record in the map frame of a moving base: 6.5 mm median with one frame per episode, p90 60 mm; model test p90 1.4° |
+| actionnet GR1-T1 | hands 1.4-1.8 mm (p90 7-9), head 0.09 mm (record 0.49 m below `head_pitch_link`) |
+| g1-childrens-table | `ee_state` is not FK of `wrist_yaw_link` in any frame tried (model test 4-6°); partial delivery (10 episodes) |
+| fetchman, lingyu fold_towel_into_box | partial deliveries: the sampled episodes' data files are missing |
+| robomind franka-sim, robomind2 agilex-5b28 / mobile / ark | the record is constant, all zero or has no rotation (earlier notes) |
+
+**Lessons**
+- A least-squares fit over pooled episodes is dragged by episodes on another convention.
+  Kuavo looked like 5-11 mm until the Cauchy loss; it is 0.06 mm on most episodes and far off
+  on a few. The per-episode residuals now show those episodes.
+- A joint zero that the record measures exactly can still lose on clicks. The calibrated
+  cameras absorbed the old zero (ARX: +1.2 px).
+- Equal and opposite offsets on two parallel joints (Piper j2/j3, ARX j3/j4) leave the
+  end-effector rotation unchanged. The model test cannot see them; positions can.
+
 ## Fisheye support audit (2026-11-17)
 
 **Models.** Two radially symmetric lenses (`r4r.geometry.camera`): pinhole with OpenCV radial

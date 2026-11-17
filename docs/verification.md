@@ -1836,6 +1836,47 @@ mesh point is fitted to its own link group's mask.
 - The per-link loss lowers the click error a little but loosens agreement, so it would accept
   fewer setups. Not adopted.
 
+## Facing-frame re-check of passing datasets (2026-11-17, evening)
+
+robocoin lane02 and robomind2 5b28 fell from about 13 px on their earlier clicks to 34-39 px on
+fresh `clicks make --facing` clicks: frames where the fingertips point most towards the camera,
+usually while an arm reaches. This section checks whether the other passing datasets hold on the
+same kind of frame.
+
+**Procedure** (`/e/project1/reformo/blanchon1/tmp/facing/BRIEF.txt`):
+- Fresh episodes, never used by a fit, rig or click set, scored against main's priors (7f934a5).
+- Clicked blind on the head or scene view, visible tips only.
+- Each target's other arm in the same frame was added (`clicks redraw`). In many facing frames
+  the target's tips are buried in cloth or an object, while the other arm's open fingers face the
+  camera.
+- Errors are at 512 px width. The verdict uses the facing arm.
+- FineART's stations were skipped: they were already checked with `--facing` (19 clicks, 5.9 px).
+
+| dataset | h | earlier | facing arm: n / median / p90 / > 30 px | other arm: n / median | verdict |
+|---|---|---|---|---|---|
+| PrimeBot (AgiBot X2W) head | 531 | 7.5 (28) | 10 / **23.4** / 34.7 / 20 % | 17 / 8.2 | **fails** while reaching (left arm worse) |
+| agibot-world g2-cohort-01 | 516 | 8.7 top_head (33) | 14 / **8.2** / 14.9 / 0 % | 10 / 8.0 | passes |
+| galaxea-open-world r1-lite | 484 | 13.7 (34), p90 34 | 14 / **15.2** / 22.4 / 7 % | 4 / 18.0 | borderline (0.2 px over; lower p90) |
+| SharpaDex | 300 | 5.2 (12) | 36 / **6.7** / 18.2 / 0 % | 36 / 6.3 | passes |
+| RoboBrain-X0 R1 Lite | 175 | ~14 (23) | 5 / 12.7 / 23.8 / 0 % | — | open (n 5) |
+| robocoin Kuavo lane100 | 103 | 13.0-13.7 | 12 / **18.4** / 35.7 / 25 % (fingertip scorer) | 3 / 18.0 | **fails** (moderate) |
+| trex (Dexmate Vega) head | 51 | 8.2 (10) | 8 / **7.0** / 7.4 / 0 % | 12 / 3.0 | passes |
+| xvla-soft-fold cam_high | 26 | 13.7 (14) | 7 / **26.4** / 62.0 / 43 % | 6 / 17.2 | **fails** (left arm lifting cloth ~49 px) |
+
+**Patterns.**
+- *The failures are arm errors, not cameras.* On PrimeBot and xvla, one arm is off while it
+  reaches or lifts: the left arm in both. The same camera is within 2-11 px on the other arm or at
+  rest. Kuavo lane100 also draws its left hands to the right.
+- *No depth error.* The best shift along the approach axis is about 0 everywhere except Kuavo,
+  whose facing scorer uses the palm.
+- *What passes.* SharpaDex (vendor calibration), G2 and trex hold on facing frames, with the
+  facing arm no worse than the other arm.
+- *Reading the old clicks.* Earlier sets mostly clicked frames with the gripper in plain view,
+  often near rest, so they under-sample reaching poses.
+
+The per-dataset details are in each record. Crops, clicks and scores are in
+`/e/project1/reformo/blanchon1/tmp/facing.tar`.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

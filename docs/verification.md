@@ -740,7 +740,7 @@ a rig, fit or click set, clicked blind on gridded crops with nothing drawn.
 | realsource-world | 341 | 14.8 px, n 15 (p90 120) | **14.0 px, n 27** (p90 51; scene 14.4) | The two 181-218 px "wrong hand records" were misclicks. 1,819 per-episode records are > 5 cm / 20° from their camera's median and were replaced by their station's good records. The right arm base is placed per station from the upstream head hand-eye to both arm bases (1-5° off the description). 10 fresh episodes were added (21.7 → 14.7 px on them). |
 | xvla-soft-fold | 26 | 22.1 px, n 13 | **11.7 px, n 17** (p90 29.5; cam_high 13.7, n 14) | 5 old clicks had the tips buried in the cloth they pinch (skipped: 14.3 px on the 8 left); 9 fresh clicks; pooled 17.5 px. No upstream calibration exists (HF card: a raised cam_high mount only). The recorded `eef_quaternion` is 10.2 mm off FK of link6 on both arms; j2 +2.04°, j3 −2.04° bring it to 0.1 mm (Piper firmware S-V1.6-3 joint-zero convention). Written as `kinematics.offsets`: 17.5 → 11.7 px. |
 | robocoin Kuavo lane01 / lane100 | 273 | 19.7 / 15.7 px (visible tips, n 22 / 13) | **18.7 / 13.7 px** on 19 held-out episodes with their own offsets | New per-episode columns in the episodes table: `offset.<joint>` (joint offsets added to `kinematics.offsets`) and `root.<body>` (a free body's pose per episode, for G1). Per episode, joints 1-2 of both arms (head fixed) fitted to that episode's pooled DINO forearm/hand maps, applied when its even and odd frames agree within 2° (19 of 27). lane100 passes, lane01 does not (its worst clicks 53-83 px are not moved). ~3 CPU-min + 0.5 GPU-s per episode; not run on the other 25,500 standing episodes. Earlier (lane / half fits): no gain. |
-| robocoin lane104 | 55 | 40.4 px, n 68 (16.2 on the first 10) | 22.9 px, n 67 | The head camera differs per setup (the 16 vs 44 px gap is real: centre-of-image and spread-out frames). 75 setups from `r4r stations` (small runs folded into their repo), 53 fitted by `r4r silhouette` with the shared fit bias (−6.2, −1.0, +3.5)° removed, no clicks in the fits; 22 setups still on the dataset camera. Not at the bar. Details: `priors/onboarding/agilex__cobot_magic.md`, "lane104 per-setup head cameras". |
+| robocoin lane104 | 55 | 40.4 px, n 68 (16.2 on the first 10) | 22.9 px, n 67; 22.7 after the remaining setups and the Piper joint zeros | The head camera differs per setup (the 16 vs 44 px gap is real: centre-of-image and spread-out frames). 75 setups from `r4r stations` (small runs folded into their repo), 53 fitted by `r4r silhouette` with the shared fit bias (−6.2, −1.0, +3.5)° removed, no clicks in the fits; 22 setups still on the dataset camera. Not at the bar. Details: `priors/onboarding/agilex__cobot_magic.md`, "lane104 per-setup head cameras". |
 | HABIT | 164 | partial | not scored | Of 10 fresh episodes, the front_view targets mostly show the person and no gripper (handover tasks). Not clicked. |
 
 How the records were checked (`rsfix.py`): records within a station spread 1-4 cm / 1-12°. Two
@@ -819,6 +819,15 @@ camera), PrimeBot 531 h (head only; wrists NaN): ~1,000 h. Near the bar, not rea
   draw only the robot.
 - Old clicks taken against a wrong drawing can carry the wrong arm label; score them against
   either arm (FineART 27880: 82.6 px labelled, 1.2 px to the other arm).
+
+**Piper firmware joint zeros (2026-11-17, later).** The recorded end-effector poses of every
+RoboCOIN Piper lane (05, 07, 08, 14, 21, 103, 104, 112) and interndata-m1 agilex-dual-arm match
+FK of link6 to 0.1-0.3 mm only with j2 +2.04°, j3 −2.04° (Piper firmware S-V1.6-3), as on
+xvla-soft-fold; written as `kinematics.offsets`. The ARX datasets (agilex-real, agilex-81e5)
+need none. Held-out clicks on the RoboCOIN lanes do not move beyond noise (lane103 12.5 → 15.0, n
+7, with its cameras refitted; its 46 calibration clicks 28.9 → 29.0; lane21 42.8 → 44.0; lane104
+22.8 → 22.7): their errors are per-setup cameras. Table: `priors/onboarding/agilex__cobot_magic.md`,
+"Piper firmware joint zeros".
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

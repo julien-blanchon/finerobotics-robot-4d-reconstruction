@@ -154,7 +154,9 @@ def _surfaces(
     model: mujoco.MjModel = compile_model(path, None, mounts, bodies, visual=True)
     out = []
     rng = np.random.default_rng(0)
-    for body, vertices, faces in surfaces(model, None):
+    # Without a cell: the overlay's own per-geom subsample, as before clustering existed (the
+    # default checks must not move); with one: the full mesh, clustered
+    for body, vertices, faces in surfaces(model) if cell is None else surfaces(model, None):
         name = model.body(body).name
         if name not in names:
             continue

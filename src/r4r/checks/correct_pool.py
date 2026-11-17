@@ -1,18 +1,20 @@
 """`r4r correct --workers N`: CPU worker processes with one GPU feature server.
 
-Per episode `r4r correct` decodes ~12 frames, runs DINO and the part classifier on them, then
-paints the robot's body maps, aligns them and refines the rotation (`r4r.checks.parts`). Only
-the DINO pass needs the GPU, and it is ~1 % of the time: on G1 top_head the body maps alone are
-~70 % of the CPU work. Here `N` worker processes load the episodes, decode the frames, send them
-to the parent and do everything else; the parent batches the frames of the waiting episodes into
-one DINO pass (`parts.batch_probabilities`) and sends back the class probability maps. A worker
-decodes its next episode while its current one is on the GPU.
+Per episode `r4r correct` decodes ~12 frames per view, runs DINO and a part classifier on them,
+then paints the robot's body maps, aligns them and solves the correction (`r4r.checks.parts` for
+a camera rotation, `r4r.checks.arms` for a shift of the other arm in a wrist view). Only the
+DINO pass needs the GPU, and it is ~1 % of the time: on G1 top_head the body maps alone are ~70 %
+of the CPU work. Here `N` worker processes load the episodes, decode the frames, send them to the
+parent and do everything else; the parent batches the waiting frames of the same camera into one
+DINO pass (`parts.batch_probabilities`, with that camera's classifier) and sends back the class
+probability maps. A worker decodes its next episode while its current one is on the GPU.
 """
 
 from __future__ import annotations
 
 import queue
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,17 +24,35 @@ import torch
 if TYPE_CHECKING:
     import multiprocessing as mp
 
-    from r4r.checks.parts import Correction, PartModel, PartsConfig
+    from r4r.checks.arms import ArmConfig
+    from r4r.checks.parts import PartModel, PartsConfig
 
 DONE = "done"
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """One correction per episode: a camera rotation (`arm` None) or the shift of `arm` (its
+    end effector `effector` in the scene's effectors, its bodies `bodies`) seen by `camera`."""
+
+    camera: str
+    arm: str | None = None
+    effector: int = 0
+    bodies: frozenset[int] = frozenset()
+    own: str | None = None  # the camera's own arm (`rotate` mode)
+
+    @property
+    def key(self) -> str:
+        return self.camera if self.arm is None else f"{self.camera}:{self.arm}"
 
 
 def worker(
     index: int,
     dataset: str,
-    camera: str,
+    tasks: list[Task],
     config: PartsConfig,
-    model: PartModel,
+    arms: ArmConfig,
+    models: dict[str, PartModel],
     names: tuple[str, ...],
     jobs: list[tuple[str, list[int]]],
     requests: mp.Queue,
@@ -41,7 +61,6 @@ def worker(
 ) -> None:
     """Corrections of `jobs` (shard path, episodes), the GPU part sent to the parent."""
 
-    from r4r.checks import parts
     from r4r.checks.scene import scenes_from_shard
     from r4r.cli import dataset_root
     from r4r.data.lerobot import keyframes
@@ -50,51 +69,107 @@ def worker(
     limit_threads()
     root = dataset_root(dataset)
     pending = None
+    received: dict[tuple[int, str], np.ndarray] = {}
+
+    def reply(episode: int, key: str) -> torch.Tensor:
+        while (episode, key) not in received:
+            e, k, prob = replies.get()
+            received[(e, k)] = prob
+        return torch.from_numpy(received.pop((episode, key)))
 
     def finish(item: tuple) -> None:
-        shard, scene, steps, began = item
-        prob = torch.from_numpy(replies.get())
-        result = parts.correct_from_probabilities(
-            scene, scene.views[camera], steps, prob, model, names, config
-        )
-        results.put((shard, scene.episode, result, time.perf_counter() - began))
+        shard, scene, sent, done, began = item
+        for task, steps in sent:
+            prob = reply(scene.episode, task.key)
+            done[task.key] = solved(task, scene, steps, prob, config, arms, models, names)
+        results.put((shard, scene.episode, done, time.perf_counter() - began))
 
     for shard, episodes in jobs:
         for scene in scenes_from_shard(Path(shard), set(episodes), dataset):
             began = time.perf_counter()
-            view = scene.views.get(camera)
-            steps = (
-                []
-                if view is None or scene.effectors is None
-                else parts.view_steps(scene, view, scene.effectors, config)
-            )
-            if len(steps) < config.min_frames:
-                identity = parts.Correction(np.eye(4), 0.0, 0, 0, False, "end effector not in view")
-                results.put((shard, scene.episode, identity, time.perf_counter() - began))
-                continue
-            wanted = [int(scene.frames[t]) for t in steps]
-            images = keyframes(root, scene.episode, wanted, [camera])[camera]
-            requests.put((index, images.numpy()))
+            sent, done = [], {}
+            for task in tasks:
+                steps = steps_of(task, scene, config)
+                if isinstance(steps, str):
+                    done[task.key] = skipped(task, steps)
+                    continue
+                wanted = [int(scene.frames[t]) for t in steps]
+                images = keyframes(root, scene.episode, wanted, [task.camera])[task.camera]
+                requests.put((index, scene.episode, task.key, task.camera, images.numpy()))
+                sent.append((task, steps))
             if pending is not None:
                 finish(pending)
-            pending = (shard, scene, steps, began)
+            pending = (shard, scene, sent, done, began)
     if pending is not None:
         finish(pending)
     results.put((DONE, index, None, 0.0))
 
 
+def steps_of(task: Task, scene: object, config: PartsConfig) -> list[int] | str:
+    """The task's timesteps (`parts.view_steps`), or why there are none."""
+
+    from r4r.checks import parts
+
+    view = scene.views.get(task.camera)
+    if view is None or scene.effectors is None:
+        return "camera or end effector missing"
+    points = scene.effectors if task.arm is None else scene.effectors[:, [task.effector]]
+    steps = parts.view_steps(scene, view, points, config)
+    return steps if len(steps) >= config.min_frames else "end effector not in view"
+
+
+def skipped(task: Task, why: str) -> object:
+    """The identity correction of a task that could not be solved."""
+
+    from r4r.checks import parts
+    from r4r.checks.arms import ArmShift
+
+    if task.arm is None:
+        return parts.Correction(np.eye(4), 0.0, 0, 0, False, why)
+    return ArmShift(task.camera, task.arm, np.zeros(3), 0, 0, 0.0, False, why)
+
+
+def solved(
+    task: Task,
+    scene: object,
+    steps: list[int],
+    prob: torch.Tensor,
+    config: PartsConfig,
+    arms: ArmConfig,
+    models: dict[str, PartModel],
+    names: tuple[str, ...],
+) -> object:
+    """The task's correction from its probability maps."""
+
+    from r4r.checks import parts
+    from r4r.checks.arms import arm_rotation, arm_shift
+
+    model = models[task.camera]
+    if task.arm is None:
+        return parts.correct_from_probabilities(
+            scene, scene.views[task.camera], steps, prob, model, names, config
+        )
+    bodies = set(task.bodies)
+    if arms.mode == "rotate":
+        return arm_rotation(
+            scene, task.camera, task.arm, task.own, steps, prob, model, names, bodies, config, arms
+        )
+    return arm_shift(scene, task.camera, task.arm, steps, prob, model, names, bodies, config, arms)
+
+
 def run(
     dataset: str,
-    camera: str,
+    tasks: list[Task],
     config: PartsConfig,
-    model: PartModel,
+    arms: ArmConfig,
+    models: dict[str, PartModel],
     names: tuple[str, ...],
     jobs: list[tuple[str, list[int]]],
     workers: int,
     batch: int,
     device: str,
-) -> tuple[dict[tuple[str, int], tuple[Correction, float]], dict[str, float]]:
-    """Corrections by (shard, episode) with each episode's worker seconds, and the GPU
+) -> tuple[dict[tuple[str, int], tuple[dict[str, object], float]], dict[str, float]]:
+    """Per (shard, episode) the results by task key with the worker seconds, and the GPU
     figures (`gpu_s`: time the DINO passes kept the GPU busy, CUDA events; `launches`)."""
 
     import multiprocessing
@@ -115,9 +190,10 @@ def run(
             args=(
                 w,
                 dataset,
-                camera,
+                tasks,
                 config,
-                model,
+                arms,
+                models,
                 names,
                 split[w],
                 requests,
@@ -129,20 +205,26 @@ def run(
     ]
     for p in procs:
         p.start()
-    gpu_model = parts.PartModel(
-        model.weight.to(device), model.bias.to(device), model.bodies, model.episodes
-    )
+    on_device = {
+        c: parts.PartModel(m.weight.to(device), m.bias.to(device), m.bodies, m.episodes)
+        for c, m in models.items()
+    }
     # Load the model and warm the kernels up outside the GPU timing
+    first = next(iter(on_device.values()))
     parts.batch_probabilities(
-        [torch.zeros(2, 3, 384, 512, dtype=torch.uint8)], gpu_model, config, device
+        [torch.zeros(2, 3, 384, 512, dtype=torch.uint8)], first, config, device
     )
-    found: dict[tuple[str, int], tuple[Correction, float]] = {}
+    found: dict[tuple[str, int], tuple[dict[str, object], float]] = {}
     stats = {"gpu_s": 0.0, "launches": 0.0, "episodes_per_launch": 0.0}
+    held: list[tuple] = []
     alive = workers
     while alive:
-        waiting = _waiting(requests, batch)
-        if waiting:
-            _serve(waiting, replies, gpu_model, config, device, stats)
+        held += _waiting(requests, batch)
+        if held:
+            camera = held[0][3]
+            group = [r for r in held if r[3] == camera]
+            held = [r for r in held if r[3] != camera]
+            _serve(group, replies, on_device[camera], config, device, stats)
         alive -= _drained(results, found)
     for p in procs:
         p.join()
@@ -151,8 +233,8 @@ def run(
     return found, stats
 
 
-def _waiting(requests: mp.Queue, batch: int) -> list[tuple[int, np.ndarray]]:
-    """The episodes waiting for the GPU: the first, then more for up to 0.2 s (`batch` at most)."""
+def _waiting(requests: mp.Queue, batch: int) -> list[tuple]:
+    """The views waiting for the GPU: the first, then more for up to 0.2 s (`batch` at most)."""
 
     try:
         waiting = [requests.get(timeout=0.05)]
@@ -168,14 +250,14 @@ def _waiting(requests: mp.Queue, batch: int) -> list[tuple[int, np.ndarray]]:
 
 
 def _serve(
-    waiting: list[tuple[int, np.ndarray]],
+    waiting: list[tuple],
     replies: list[mp.Queue],
     model: PartModel,
     config: PartsConfig,
     device: str,
     stats: dict[str, float],
 ) -> None:
-    """One DINO pass over the waiting episodes' frames; each worker gets its probability maps."""
+    """One DINO pass over waiting views of one camera; each worker gets its probability maps."""
 
     from r4r.checks import parts
 
@@ -184,7 +266,7 @@ def _serve(
         start, stop = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         start.record()
     probs = parts.batch_probabilities(
-        [torch.from_numpy(images) for _, images in waiting], model, config, device
+        [torch.from_numpy(r[4]) for r in waiting], model, config, device
     )
     if cuda:
         stop.record()
@@ -192,8 +274,8 @@ def _serve(
         stats["gpu_s"] += start.elapsed_time(stop) / 1000
     stats["launches"] += 1
     stats["episodes_per_launch"] += len(waiting)
-    for (w, _), prob in zip(waiting, probs, strict=True):
-        replies[w].put(prob.numpy())
+    for (w, episode, key, _, _), prob in zip(waiting, probs, strict=True):
+        replies[w].put((episode, key, prob.numpy()))
 
 
 def _drained(results: mp.Queue, found: dict) -> int:

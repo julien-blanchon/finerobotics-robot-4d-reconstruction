@@ -2195,11 +2195,13 @@ class Silhouette:
                 },
             }
             block: JsonObject = {"cameras": {self.camera: values}}
-            if not flagged and (body := _fitted_body(fit, fitting[0], self.free_body)):
+            body = _fitted_body(fit, fitting[0], self.free_body)
+            if not flagged and body:
                 block["bodies"] = body
             if self.write:
                 _write_station(root, name, block)
-            _append_report(self.report, {"setup": name, **block})
+            # The report keeps a flagged setup's body too (scoring its camera needs it)
+            _append_report(self.report, {"setup": name, **block, "bodies": body or {}})
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values

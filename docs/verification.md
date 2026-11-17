@@ -527,10 +527,33 @@ and scores held-out clicks. `mkhand.py` and `setclicks.py` hold the new held-out
   episode. In the torso frame, hand_left mostly shows −x and hand_right mostly +y, with no common
   vector. The top_head error was per episode too, before `r4r correct`. Arm calibration per
   session or measured-state errors under load are possible; nothing here separates them.
-- *Next step, not done.* Estimate a per-episode offset between the two arms from DINO part
-  offsets: the other arm in both wrist views plus both arms in top_head, as `r4r correct` does
-  for the head. The output needs a place for it, e.g. per-episode `kinematics` in the side file
-  or a per-episode station. The held-out set above is ready to validate it.
+- *Per-episode DINO offset (prototype, not adopted).* `g1_dino_other.py` follows `r4r correct`:
+  - Per wrist camera, it trains a part classifier on the 35 training episodes (no clicks).
+  - Per episode and wrist camera, it measures the other arm's part offsets and solves a 3D
+    translation of that arm in the episode frame, with a 3 cm prior and a 6 cm gate. The camera
+    and the own arm are held.
+  - The estimates are 1-5 cm on 50-130 part offsets per view (12 frames). In several episodes
+    the two views give opposite lateral (y) components, as an inter-arm offset would.
+
+  Held-out other-arm clicks (n 33), median px:
+
+  | variant | all | hand_left | hand_right | better / worse by > 5 px |
+  |---|---|---|---|---|
+  | none | 20.3 | 14.5 | 25.6 | — |
+  | per view, 12 frames | 18.6 | **10.8** | 25.0 | 9 / 7 |
+  | per view, 36 frames | 18.2 | 12.1 | 26.0 | 10 / 6 |
+  | per view, gripper + links 5-7 only | 18.4 | 16.0 | 25.5 | 10 / 8 |
+  | one relative offset from both views | 24.2 | 12.6 | 28.0 | 8 / 4 |
+  | its y component only | 17.6 | 13.9 | 29.9 | 5 / 5 |
+
+  - hand_left gains in every per-view variant: the right arm, seen from the left wrist, does
+    carry a per-episode offset that DINO partly finds.
+  - hand_right never gains. There the left arm is small, blurred or at the image edge, and the
+    own jaws dominate the frame.
+  - With 6-8 clicks worse by more than 5 px, it is not reliable enough to write. It is not in
+    the pipeline. The output would also need a place for a per-episode arm offset, e.g.
+    per-episode `kinematics` in the side file.
+  - Cost: ~25 s per episode on CPU (12 frames, both wrist views), classifiers ~7 min each.
 
 **G2 sync flag: AUC (2026-11-17, night).** The check is
 `r4r-cache/verify/g1corr/sync2/sync_auc.py`. The labels cover 55 episodes, 15 of them off:

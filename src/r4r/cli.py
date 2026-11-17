@@ -1611,7 +1611,7 @@ class Show:
         from r4r.data.lerobot import episode_count
         from r4r.data.priors import PRIORS, priors_path
         from r4r.reconstruction import limit_threads
-        from r4r.viz.episode import USED_SOURCES, pick_order, used_episodes
+        from r4r.viz.episode import USED_SOURCES, missing_data, pick_order, used_episodes
 
         if (self.episode is None) == (not self.random):
             raise SystemExit("give --episode N or --random [--seed S]")
@@ -1621,8 +1621,12 @@ class Show:
         if self.random:
             sources = (*USED_SOURCES, PRIORS / "onboarding")
             used = used_episodes(self.dataset, [priors_path(root)], sources)
-            order = pick_order(episode_count(root), self.seed, used)
+            # A partial delivery: draw among the episodes whose data file is present
+            missing = missing_data(root)
+            order = pick_order(episode_count(root), self.seed, used | missing)
             record |= {"mode": "random", "seed": self.seed, "used_excluded": len(used)}
+            if missing:
+                record["missing_data_excluded"] = len(missing)
         else:
             assert self.episode is not None
             order = [self.episode]

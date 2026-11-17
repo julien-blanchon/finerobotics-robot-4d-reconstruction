@@ -518,6 +518,18 @@ few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head)
   slightly worse (8.7 → 9.9 px on 32 episodes), so it is not run there
   ([verification](verification.md#per-episode-top_head-correction-and-statevideo-mismatch-on-agibot-g1--g2-2026-11-16),
   "Re-check on visible fingertips only").
+- `--arms CAMERA:ARM ...` (opt-in; G1: `--arms hand_left:right hand_right:left`) adds, per
+  episode, a correction for a wrist camera that sees the other arm off
+  (`src/r4r/checks/arms.py`). Each wrist camera gets its own cached classifier
+  (`parts-<CAMERA>.pt`). The default `--arm-mode rotate` turns the wrist camera, together with
+  its own end effector, so that the other arm's drawn parts land on the parts found in its
+  images. It is gated by the odd and even frames agreeing within 1° and by a 6° cap.
+  `--arm-mode shift` moves the other arm instead (capped by `--max-shift`, 4 cm). On G1 that
+  improves the hand views and puts the same arm off in the head view, so it is not the default.
+  `--no-head` runs only the arms. The arms always run on the worker pool, and `--workers 1` is
+  enough.
+  On G1 neither mode improved the checked hand clicks (four samples), so it is not run there
+  ([verification](verification.md#agibot-g1-per-episode-correction-of-the-other-arm-in-the-hand-views-r4r-correct---arms-2026-11-18)).
 
 ## Lessons so far
 

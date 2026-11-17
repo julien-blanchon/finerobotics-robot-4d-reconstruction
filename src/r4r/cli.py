@@ -2648,16 +2648,26 @@ class Correct:
     workers: int = 1
     # Episodes per DINO pass on the GPU (with `--workers`)
     batch: int = 16
+    # Per-episode shift of the other arm seen from a wrist camera (`r4r.checks.arms`), as
+    # `CAMERA:ARM` pairs (G1: hand_left:right hand_right:left); each wrist camera gets its own
+    # cached classifier `parts-<CAMERA>.pt`; the arm's bodies are those named `*_<a>_*` (a: the
+    # arm name's first letter). Always run by the worker pool (`--workers`, 1 is fine)
+    arms: tuple[str, ...] = ()
+    # Also the head camera's rotation (`--no-head`: only the `--arms` shifts)
+    head: bool = True
+    # Largest arm shift applied (m), with `--arm-mode shift`
+    max_shift: float = 0.04
+    # `rotate`: turn each wrist camera with its own gripper from the other arm's parts (default);
+    # `shift`: move the other arm's end effector (`r4r.checks.arms`)
+    arm_mode: Literal["rotate", "shift"] = "rotate"
 
     def run(self) -> None:
         import json
 
-        import numpy as np
         import pyarrow.parquet as pq
         import torch
 
         from r4r.checks import parts
-        from r4r.checks.scene import scenes_from_shard
         from r4r.data.lerobot import keyframes
         from r4r.reconstruction import EPISODES_KEY, limit_threads
 
@@ -2674,18 +2684,26 @@ class Correct:
         first = next(e for es in done.values() for e in es)
         names = _prepare_rig(self.dataset, (first,), 1, 0.7, (), "cpu").robot.body_names
 
-        def frames_of(scene: Scene) -> tuple[list[int], torch.Tensor] | None:
-            view = scene.views.get(self.camera)
+        def frames_of(
+            scene: Scene, camera: str | None = None
+        ) -> tuple[list[int], torch.Tensor] | None:
+            camera = camera or self.camera
+            view = scene.views.get(camera)
             if view is None or scene.effectors is None:
                 return None
             steps = parts.view_steps(scene, view, scene.effectors, config)
             if len(steps) < config.min_frames:
                 return None
             wanted = [int(scene.frames[t]) for t in steps]
-            images = keyframes(root, scene.episode, wanted, [self.camera])[self.camera]
+            images = keyframes(root, scene.episode, wanted, [camera])[camera]
             return steps, parts.fine_features(images, config, self.device)
 
         worker, workers = (int(v) for v in self.shard.split("/"))
+        if self.arms:
+            self._with_arms(
+                target, shards, held, records, done, frames_of, names, config, worker, workers
+            )
+            return
         cached = target / f"parts-{self.camera}.pt"
         model = self._model(
             cached, workers, lambda: self._trained(shards, done, frames_of, names, config)
@@ -2707,23 +2725,41 @@ class Correct:
         }
         if self.workers > 1:
             self._pooled(todo_by, held, records, model, names, config, totals)
-            print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
-            return
-        for shard in mine:
-            todo = set(todo_by[shard])
-            if not todo:
-                continue
-            found_by: dict[int, dict[str, object]] = {}
-            matrices: dict[int, np.ndarray] = {}
-            for scene in scenes_from_shard(shard, todo, self.dataset):
-                result = self._corrected(scene, frames_of, model, names, config)
-                if result.applied:
-                    matrices[scene.episode] = result.matrix
-                found_by[scene.episode] = result.record()
-                totals["applied" if result.applied else "kept"] += 1
-            if not self.dry_run:
-                self._rewritten(shard, held[shard], records[shard], found_by, matrices)
+        else:
+            for shard in mine:
+                self._serial(
+                    shard, todo_by[shard], held, records, frames_of, model, names, config, totals
+                )
         print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _serial(
+        self,
+        shard: Path,
+        todo: list[int],
+        held: dict[Path, dict[bytes, bytes]],
+        records: dict[Path, list[dict[str, object]]],
+        frames_of: Callable[..., tuple[list[int], Tensor] | None],
+        model: PartModel,
+        names: tuple[str, ...],
+        config: PartsConfig,
+        totals: Counter,
+    ) -> None:
+        """One shard's corrections in this process, then the shard written again."""
+
+        from r4r.checks.scene import scenes_from_shard
+
+        if not todo:
+            return
+        found_by: dict[int, dict[str, object]] = {}
+        matrices: dict[int, object] = {}
+        for scene in scenes_from_shard(shard, set(todo), self.dataset):
+            result = self._corrected(scene, frames_of, model, names, config)
+            if result.applied:
+                matrices[scene.episode] = result.matrix
+            found_by[scene.episode] = result.record()
+            totals["applied" if result.applied else "kept"] += 1
+        if not self.dry_run:
+            self._rewritten(shard, held[shard], records[shard], found_by, matrices)
 
     def _pooled(
         self,
@@ -2740,20 +2776,23 @@ class Correct:
         import time
 
         from r4r.checks import correct_pool
+        from r4r.checks.arms import ArmConfig
 
         began = time.perf_counter()
         jobs = [(str(s), es) for s, es in todo_by.items() if es]
         found, stats = correct_pool.run(
             self.dataset,
-            self.camera,
+            [correct_pool.Task(self.camera)],
             config,
-            model,
+            ArmConfig(),
+            {self.camera: model},
             names,
             jobs,
             self.workers,
             self.batch,
             self.device,
         )
+        found = {k: (v[0][self.camera], v[1]) for k, v in found.items()}
         for shard, episodes in todo_by.items():
             found_by, matrices = {}, {}
             for episode in episodes:
@@ -2779,6 +2818,140 @@ class Correct:
             f"({stats['gpu_s'] / count:.4f} s per episode, {stats['launches']:.0f} DINO passes, "
             f"{stats['episodes_per_launch']:.1f} episodes each)"
         )
+
+    def _with_arms(
+        self,
+        target: Path,
+        shards: list[Path],
+        held: dict[Path, dict[bytes, bytes]],
+        records: dict[Path, list[dict[str, object]]],
+        done: dict[Path, list[int]],
+        frames_of: Callable[..., tuple[list[int], Tensor] | None],
+        names: tuple[str, ...],
+        config: PartsConfig,
+        worker: int,
+        workers: int,
+    ) -> None:
+        """The head rotation (unless `--no-head`) and the `--arms` shifts, by the worker pool.
+        Episodes already corrected for any of these are skipped."""
+
+        import json
+        import time
+
+        from r4r.checks import correct_pool
+        from r4r.checks.arms import ArmConfig
+        from r4r.output import LAYOUT_KEY
+
+        tasks: list[correct_pool.Task] = [correct_pool.Task(self.camera)] if self.head else []
+        layout = json.loads(next(iter(held.values()))[LAYOUT_KEY])
+        arm_names = sorted(
+            k.split(".")[2]
+            for k in layout["features"]
+            if k.startswith("observation.ee.") and k.endswith(".pose")
+        )
+        for pair in self.arms:
+            camera, arm = pair.split(":")
+            bodies = frozenset(i for i, n in enumerate(names) if f"_{arm[0]}_" in n)
+            own = next(a for a in arm_names if a != arm)
+            tasks.append(correct_pool.Task(camera, arm, arm_names.index(arm), bodies, own))
+        models = {}
+        for camera in dict.fromkeys(t.camera for t in tasks):
+            model = self._model(
+                target / f"parts-{camera}.pt",
+                workers,
+                lambda c=camera: self._trained(shards, done, frames_of, names, config, c),
+            )
+            if model is None:
+                return
+            models[camera] = model
+        keys = {t.key for t in tasks}
+        wanted = set(self.episodes) or None
+        todo_by = {
+            s: sorted(
+                int(r["episode"])
+                for r in records[s]
+                if "error" not in r
+                and not keys & set(r.get("corrections") or {})
+                and (wanted is None or int(r["episode"]) in wanted)
+            )
+            for s in shards
+            if shard_index(s) % workers == worker
+        }
+        began = time.perf_counter()
+        found, stats = correct_pool.run(
+            self.dataset,
+            tasks,
+            config,
+            ArmConfig(max_shift=self.max_shift, mode=self.arm_mode),
+            models,
+            names,
+            [(str(s), es) for s, es in todo_by.items() if es],
+            self.workers,
+            self.batch,
+            self.device,
+        )
+        totals: Counter = Counter()
+        for shard, episodes in todo_by.items():
+            self._arms_written(shard, episodes, found, held, records, totals)
+        count = max(1, len(found))
+        print(
+            f"{len(found)} episodes in {time.perf_counter() - began:.0f} s wall "
+            f"({self.workers} workers): GPU busy {stats['gpu_s']:.2f} s "
+            f"({stats['gpu_s'] / count:.4f} s per episode, {stats['launches']:.0f} DINO passes)"
+        )
+        print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _arms_written(
+        self,
+        shard: Path,
+        episodes: list[int],
+        found: dict,
+        held: dict[Path, dict[bytes, bytes]],
+        records: dict[Path, list[dict[str, object]]],
+        totals: Counter,
+    ) -> None:
+        """One shard's results printed, and (unless `--dry-run`) the shard written again with
+        the applied head rotations and arm shifts and each episode's records."""
+
+        import pyarrow.parquet as pq
+
+        from r4r.checks.arms import shifted_arms, turned_wrists
+        from r4r.checks.parts import rotated_cameras
+        from r4r.output import LAYOUT_KEY
+        from r4r.reconstruction import write_shard
+
+        matrices, shifts, turns, found_by = {}, {}, {}, {}
+        for episode in episodes:
+            if (str(shard), episode) not in found:
+                continue
+            results, seconds = found[(str(shard), episode)]
+            line = []
+            for key, result in results.items():
+                if not hasattr(result, "arm"):
+                    if result.applied:
+                        matrices[episode] = result.matrix
+                    line.append(f"{key} {result.degrees:.2f} deg")
+                else:
+                    if result.applied and result.matrix is not None:
+                        turns.setdefault((result.camera, result.own), {})[episode] = result.matrix
+                    elif result.applied:
+                        shifts.setdefault(episode, {})[result.arm] = result.shift
+                    line.append(f"{key} {result.summary()}")
+                line[-1] += " applied" if result.applied else f" kept ({result.reason})"
+                totals[f"{key} {'applied' if result.applied else 'kept'}"] += 1
+            found_by[episode] = {k: r.record() for k, r in results.items()}
+            print(f"episode {episode}: " + "; ".join(line) + f" ({seconds:.1f} s)")
+        if not found_by or self.dry_run:
+            return
+        table = rotated_cameras(pq.read_table(shard), self.camera, matrices)
+        table = shifted_arms(table, shifts)
+        for (camera, own), by_episode in turns.items():
+            table = turned_wrists(table, camera, own, by_episode)
+        for r in records[shard]:
+            if int(r["episode"]) in found_by:
+                r["corrections"] = (r.get("corrections") or {}) | found_by[int(r["episode"])]
+        layout = held[shard].get(LAYOUT_KEY)
+        write_shard(shard, [table], records[shard], None if layout is None else layout.decode())
 
     def _model(
         self, cached: Path, workers: int, train: Callable[[], PartModel]
@@ -2825,11 +2998,13 @@ class Correct:
         self,
         shards: list[Path],
         done: dict[Path, list[int]],
-        frames_of: Callable[[Scene], tuple[list[int], Tensor] | None],
+        frames_of: Callable[..., tuple[list[int], Tensor] | None],
         names: tuple[str, ...],
         config: PartsConfig,
+        camera: str | None = None,
     ) -> PartModel:
-        """The part classifier from `train` episodes spread over the shards."""
+        """The part classifier of `camera` (default `--camera`) from `train` episodes spread over
+        the shards."""
 
         import time
 
@@ -2845,13 +3020,13 @@ class Correct:
         cells, used = [], []
         for shard in shards:
             for scene in scenes_from_shard(shard, chosen & set(done[shard]), self.dataset):
-                found = frames_of(scene)
+                found = frames_of(scene, camera)
                 if found is not None:
-                    view = scene.views[self.camera]
+                    view = scene.views[camera or self.camera]
                     cells.append(parts.training_cells(scene, view, *found, names))
                     used.append(scene.episode)
         if not cells:
-            raise SystemExit(f"{self.camera}: no training episode shows an end effector")
+            raise SystemExit(f"{camera or self.camera}: no training episode shows an end effector")
         model = parts.fit_model(cells, names, tuple(used), config)
         print(
             f"part classifier: {len(model.bodies)} bodies from {len(used)} episodes "

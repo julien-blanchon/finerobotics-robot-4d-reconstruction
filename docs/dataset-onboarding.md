@@ -502,6 +502,9 @@ few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head)
   in 12 frames.
 - The rotation is applied only if it is at most 6° and comes from enough parts. The result is
   written into the shard and `meta/r4r.json` (`corrections`).
+- For a large dataset, cache the classifier once with `--train-only`, then run `--shard i/n`
+  workers. Each worker corrects the shards `k mod n = i`, and a run can resume. The G1 command
+  is in `priors/onboarding/agibot__g1.md`, "Production run".
 - Validate it on held-out clicks before using it on a dataset. On G1 top_head it took 25
   in-sync held-out episodes from 13.8 to 9.6 px (visible-tip clicks). On G2 it made top_head
   slightly worse (8.7 → 9.9 px on 32 episodes), so it is not run there

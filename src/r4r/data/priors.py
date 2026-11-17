@@ -145,6 +145,7 @@ import functools
 import json
 import logging
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -530,6 +531,7 @@ def _conditions(match: JsonObject | list[JsonObject]) -> list[JsonObject]:
 FAMILY_FILE = "family.json"
 TYPE_KEYS = frozenset({"match", "priors"})
 TYPE_MATCH_KEYS = frozenset({"info", "in"})
+TYPE_NAME_KEYS = frozenset({"name"})
 
 
 def priors_path(root: Path) -> Path:
@@ -550,6 +552,8 @@ def _typed_path(root: Path) -> Path | None:
     `family.json` lists types in order, `{"types": [{"match": {"info": "robot_type", "in":
     ["a", "b"]}, "priors": "a.json"}]}`: a root has the first type where the `info` key of its
     `meta/info.json` takes one of the `in` values; `priors` is relative to the family's folder.
+    A match `{"name": REGEX}` instead searches the root's folder name (SharpaDex: one calibration
+    per robot and date range, named in the season, while every `robot_type` is `robot`).
     """
 
     family = PRIORS / root.parent.parent.name / FAMILY_FILE
@@ -559,7 +563,11 @@ def _typed_path(root: Path) -> Path | None:
     info_path = root / "meta" / "info.json"
     info = json.loads(info_path.read_text()) if info_path.exists() else {}
     for match, name in types:
-        if info.get(match["info"]) in match["in"]:
+        if "name" in match:
+            hit = re.search(match["name"], root.name) is not None
+        else:
+            hit = info.get(match["info"]) in match["in"]
+        if hit:
             return family.parent / name
     return None
 
@@ -575,9 +583,11 @@ def _family_types(path: Path, modified: int) -> tuple[tuple[JsonObject, str], ..
     for i, block in enumerate(raw.get("types", [])):
         where = f"{path}: types[{i}]"
         _checked(block, TYPE_KEYS, where)
-        match = _checked(block.get("match", {}), TYPE_MATCH_KEYS, f"{where}.match")
-        if set(match) != TYPE_MATCH_KEYS or "priors" not in block:
-            raise ValueError(f"{where} needs `priors` and a `match` with `info` and `in`")
+        match = block.get("match", {})
+        if set(match) not in (TYPE_MATCH_KEYS, TYPE_NAME_KEYS) or "priors" not in block:
+            raise ValueError(
+                f"{where} needs `priors` and a `match` with `info` and `in`, or `name`"
+            )
         out.append((match, block["priors"]))
     return tuple(out)
 

@@ -851,6 +851,14 @@ within a run scatter 3.9 cm / 3.4° (median). The right base is already held. Ho
 top camera at the median of 5 sibling solves gives 15.1 px vs 18.2 px per episode on a separate
 fresh set (n 13). Not written: n is under 15 and 5 siblings is too few.
 
+**YAM molmoact2 held-per-run (2026-11-17, night).** Tested on 50 runs with up to 10-15 sibling
+light solves each and a robust inlier average. The gate holds 8 runs (strict) or 25 runs (loose).
+On a new fresh set (20 top-camera clicks in held runs, seed 2034) the result is: per-episode
+14.5 px, held 15.5 / 15.7 px. The mean falls from 17.5 to 14.8 px and the max from 60 to 24 px,
+but the median does not improve, so it was not written. Projected cost: 30 CPU-h to hold all 807
+runs, against 127 CPU-h for per-episode light solves. Light solves pinned to 4 cores take 13 s per
+episode, against 37 s unpinned. `limit_threads` now caps OpenCV at the user's thread count.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by
@@ -1040,6 +1048,126 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   `right_front` yaw, not pinned by 3 clicks. More visible far clicks are the next step; most
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
+
+## Recorded end-effector poses against forward kinematics (`r4r fkcheck`, 2026-11-17)
+
+`r4r fkcheck DATASET` (`src/r4r/fkcheck.py`, priors `ee_record`, `--block` for a draft) runs on
+8 episodes spread over the dataset, ~150 samples each, CPU only, 1-5 min per dataset. Per arm
+it reports:
+- a model test: the rotation between two frames, recorded against FK, independent of the
+  record's frame and tool;
+- residuals with the block as written;
+- the record's frame and the tool fitted, under a Cauchy loss; `frame_scope: episode` gives
+  one frame per episode;
+- joint-zero offsets: posterior std, identifiability, agreement between 3 groups of
+  episodes;
+- per-episode residuals and the record lag (±1 frame).
+
+The synthetic tests (`tests/test_fkcheck.py`) recover ±2°/1.5° offsets to 0.02°, the frame
+and the tool to 0.1 mm, one frame per episode, and position-only records. Blocks and logs are
+in `/e/scratch/reformo/blanchon1/r4r-cache/verify/fkcheck/` (scratch refused new files late on
+the 17th; later logs are in `/e/project1/reformo/blanchon1/tmp/fk/`).
+
+A recorded pose that is the controller's own FK confirms the joint map and the vendor model,
+not the robot. Medians are after the frame and tool fit, in mm and deg.
+
+**Exact (< 1 mm), `ee_record` written to the priors where marked (w)**
+
+| dataset | arms | record | median | notes |
+|---|---|---|---|---|
+| xvla-soft-fold (w) | Piper link6 in base_link | quat xyzw | 0.06 / 0.014 | with the priors' firmware zero (±2.04°): without it 2.6 mm and j2 +2.04 ± 0.01, j3 −2.05 ± 0.01, groups within 0.03° |
+| robocoin lane02 (w), lane21 (w), lane104 (w), lane112 (w) | Piper link6 | rpy | 0.02-0.11 | per-episode or dataset firmware zero as written |
+| robocoin lane05 (w), lane08 (w), lane14 (w) | Piper link6 in the root, tool turned 90° about z | `eef_sim_pose` rpy | 0.2-0.5 | `eef_sim_pose` is the vendor's FK |
+| interndata-m1 agilex-dual-arm | Piper link6, tool 90° | quat wxyz | 0.05-0.3 | the right arm's record matches at lag +1 (0.02 mm) |
+| robocoin lane01 Kuavo (w) | `zarm_*7_end_effector` in the root | position only | 0.06 / 0.09 | 3-5 of 8 episodes are 5-91 mm off on one arm (state and record disagree there) |
+| robocoin lane00 RealMan (w), lane111 | `*_Link_7` in `*_base_link`, tool −22.8 mm z | rpy | left 0.03; right 1.8 → 0.02 with `r_joint5` +0.72 | lane111's record frame is turned 45° about y |
+| robocoin lane06 AgiBot G1 | `arm_*_link7`, one frame per episode | quat xyzw | 0.01-0.28 | the record is in a frame that moves between episodes (391 mm, 16°) |
+| agibot-world g1-cohort-04 | `arm_*_link7`, frame 0.30 m above base_link | quat xyzw | 0.00 | the controller's FK; the frame matches the cameras' base |
+| rw-rl g2 | `arm_*_link7` in `arm_base_link`, tool 95 mm, 180° | quat xyzw | 0.00 | the controller's FK |
+| rw-rl r1lite, galaxea-open-world r1-lite | `*_arm_link6` in `torso_link3` | quat xyzw | 0.00-0.24 | rw-rl: tool 81.5 mm |
+| droid (w), robointer-droid (w) | panda_link8 | rpy | 0.00 | the controller's FK |
+| habit | fr3_link8, tool turned 180° | rpy | 0.00 | |
+| robomind2 dual-franka-real (w) | panda_link8 | quat xyzw | 0.07-0.16 | |
+| robomind2 dual-ur5 (w) | tool0 in UR's base (base_link turned 180° about z) | position only | 0.23 | the recorded quaternions are not usable (model test p90 3°) |
+| openneodata arx5 | X5A link6, tool +142.6 mm x | rot6d (columns) | 0.3-0.4 | |
+| lingyu sort_desk_items | `*_ee` in `*_shoulder_base` | quat xyzw | 0.03-0.11 | |
+| molmobot franka-15.15 (w), syngrasp-1b (w), interndata-m1 franka-robotiq, maniskill-sim | panda | quat | 0.00-0.12 | maniskill: one frame per episode (base placed up to 55 mm apart) |
+| groot unitree-g1 | wrist_yaw_link | quat wxyz | 0.32 as written (p90 3 mm) | |
+
+**Systematic offsets found**
+
+| dataset | finding | fit | decision |
+|---|---|---|---|
+| robomind agilex-real (ARX X5A) | j3 +0.89 / +0.89°, j4 −0.83 / −0.83° on both arms; record frame 185 mm from base_link | 0.65 → 0.24 mm; std 0.02-0.03°, 3 groups within 0.15° | Not written: held-out clicks (16) 21.4 → 22.6 px (scene 14.4 → 16.5). The static camera was rigged under the old zero, so a camera refit would decide |
+| robocoin lane00 and lane111 RealMan | right arm `r_joint5` +0.72°, both lanes, groups within 0.04° | 1.8 → 0.02 mm (lane00), 0.58 → 0.01 mm (lane111) | Not written: no held-out clicks on these lanes (wrists and head uncalibrated) |
+| interndata-a1-sim agilex-split-aloha | Piper firmware zero (j2 +2.05 / +1.99°, j3 −2.05 / −1.99°) in the simulator too | 2.5-3.3 → 0.2-0.3 mm | Not written: the per-episode hand mounts in its episodes table come from FK under the current zero and would have to be rebuilt |
+| robocoin lane07 | 6 of 8 sampled episodes record the old Piper zero, while the priors hold the firmware zero for the whole dataset | as written 10 mm on those, 0.1 mm on episodes 2311 and 2670 | Needs lane02's per-episode classification (`offset.*` in the episodes table) |
+| open-x utokyo-xarm-pick-and-place | the record leads the joints by one frame | lag 0: 1.6 mm (p90 55); lag +1: 0.04 mm | Recorded only |
+
+**Not checked to < 1 mm**
+
+| dataset | why |
+|---|---|
+| robocoin airbot-mmk2 | `eef_sim_pose` rpy fits best (model test 0.04°), but 0.75-0.96 mm median, p90 3 mm, and no consistent offset |
+| robomind2 agilex-81e5 | record rotations unusable (model test p90 88°); position only 0.7 / 1.3 mm, p90 5-10 mm, with many glitches |
+| robocoin lane103 aloha | rotations match (model test 0.02°); positions are in a frame that changes within episodes |
+| openneodata aloha | known: the record negates joint 1 (field notes); 21 mm |
+| airoa-moma-5k HSR | record in the map frame of a moving base: 6.5 mm median with one frame per episode, p90 60 mm; model test p90 1.4° |
+| actionnet GR1-T1 | hands 1.4-1.8 mm (p90 7-9), head 0.09 mm (record 0.49 m below `head_pitch_link`) |
+| g1-childrens-table | `ee_state` is not FK of `wrist_yaw_link` in any frame tried (model test 4-6°); partial delivery (10 episodes) |
+| fetchman, lingyu fold_towel_into_box | partial deliveries: the sampled episodes' data files are missing |
+| robomind franka-sim, robomind2 agilex-5b28 / mobile / ark | the record is constant, all zero or has no rotation (earlier notes) |
+
+**Lessons**
+- A least-squares fit over pooled episodes is dragged by episodes on another convention.
+  Kuavo looked like 5-11 mm until the Cauchy loss; it is 0.06 mm on most episodes and far off
+  on a few. The per-episode residuals now show those episodes.
+- A joint zero that the record measures exactly can still lose on clicks. The calibrated
+  cameras absorbed the old zero (ARX: +1.2 px).
+- Equal and opposite offsets on two parallel joints (Piper j2/j3, ARX j3/j4) leave the
+  end-effector rotation unchanged. The model test cannot see them; positions can.
+
+## Fisheye support audit (2026-11-17)
+
+**Models.** Two radially symmetric lenses (`r4r.geometry.camera`): pinhole with OpenCV radial
+k1-k3, and Kannala–Brandt k1-k4 (`fisheye`; all zero = equidistant). Every render path reads them:
+reconstruct, the light route, `checks/render.py` (and parts, candidates, perturb), overlays,
+`r4r show`/`preview`, clicks (`cv2.fisheye.projectPoints`), `r4r mount`. The exception was
+`r4r silhouette` (centred ideal pinhole): now fixed by warping a fisheye's masks into that
+pinhole (`rago/virtual.py`).
+
+| dataset | camera | lens in the priors | status |
+|---|---|---|---|
+| AgiBot G2 (g2-cohort-01..03, rw-rl g2) | head fisheyes | KB from upstream | recorded lens confirmed by `r4r lines` from zero: within 0.1-1.3 px up to 1.5 rad (equidistant: 6-19 px off) |
+| AgiBot G1 (g1-cohort-04, robocoin lane06) | head/back fisheyes | KB from upstream | confirmed: within 0-2.3 px up to 1.2 rad, 4.9 px at 1.5 |
+| ActionNet (GR1-T1) | head `top` | recorded fx, equidistant | `r4r lines` k1 0.030, k2 −0.008 written; clicks 19.9 → 20.1 px (n 14), lens not the error (`fourier__gr1t1.md`) |
+| airoa-moma-5k (HSR) | hand | KB refined by a rig: [−0.19, 0.14, 0.05, −0.05] | lines give [0.02, −0.04]: 7-10 px apart at 0.6-0.9 rad, and the rig's lens folds back past ~1.3 rad. Unresolved: needs hand-view clicks |
+| LingYu (ta2) | head; wrists | head equidistant held (fitted focal); wrists unknown KB | not measured here |
+| Full Folding | base (static, per episode) | fisheye, focal 260 guessed | still uncalibrated; the silhouette route now accepts its lens, the focal is still unknown |
+| FetchMan (G1 sim) | head | OpenCV fisheye from the simulator | exact |
+| abc-130k OAK stations, sharpadex, rw-rl-hil R1 Lite | wrists / tops | KB fitted (upstream rational models, rigs) | unchanged |
+
+**Silhouette warp, one OAK fisheye station** (abc-640 station 16 `top`, KB lens from upstream, the
+rig's camera written and ready on priors as the reference). `r4r silhouette` from that camera
+(6 fit + 2 held episodes, background-subtraction masks, focal free as in the priors), scored by
+the distance to the rig camera: **warped 9.6 cm / 1.3°, focal 284 px; pinhole as before
+15.9 cm / 4.3°, focal 255 px** (written 226 px). Both runs are flagged (IoU 0.48 / 0.52,
+scatter 1.3 cm / 2.0 cm): the free focal trades with the distance either way. The warp removes
+most of the rotation error; a fisheye station still needs its focal held and SAM masks.
+(`r4r-cache/verify/fisheye/silwarp.py`.)
+
+**Gaps left.**
+- No tangential or rational terms (OAK's 8-14 coefficient models are refitted as KB), no
+  unified/double-sphere model (none of the lenses here exceeds 180°).
+- The principal point is never fitted (recorded or the image centre); the silhouette fit still
+  centres it for plain pinholes.
+- The focal is not identifiable from straight lines once a coefficient is free (synthetic: 5 %
+  off at 3.5 σ; 24 % off with an unmodelled k2): `r4r lines` holds it.
+- No distortion fit from the robot silhouette over many frames; a static fisheye's lens comes
+  only from records, rigs with a moving camera, picks or straight lines.
+- The silhouette warp drops the field past 65° off-axis.
+- Pinholes with visible barrel distortion and no coefficients: DreamDojo GR1 ego, OpenArm
+  high-quality-folding, AgiBot X2W raw ZED wrists (candidates for `r4r lines`).
 
 ## Render-to-image keypoints pilot (2026-11-17): not adopted (lane02, arx5 per episode and per setup)
 DepthWorld DROID-3D calibration (arXiv 2610.08780, App. B.1) on robocoin lane02's cam_high_rgb,
@@ -1529,6 +1657,18 @@ the hand view), from 160 px crops centred near the drawn tips.
   threads, 8 cameras); `r4r check` 52 CPU-s per episode; `r4r correct` 2.3 s GPU wall and 1.7 CPU-s
   per episode after a ~55 s classifier and model load (GH200, slot shared with another job at
   100 % util). Projected for all 171,013 episodes, not run: `r4r correct` ~110 GPU-h and ~80 CPU-h.
+  Those 2.3 s were the GPU slot held while the CPU worked.
+- *`r4r correct` cost, profiled* (unshared GH200 on jpbl-s01-04, the same 30 episodes, dry run):
+  per episode, frame choice 0.08 s, decode 0.5-0.7 s (CPU), DINO + classifier 0.035 s GPU-busy
+  (CUDA events; 0.011 s with 10 episodes per pass), body maps, alignment and rotation 1.6 s (CPU;
+  `body_maps` ~70 %). `r4r correct --workers N --batch B` (`r4r.checks.correct_pool`) moves all
+  CPU work into N worker processes that send their decoded frames to one GPU server, which runs
+  DINO, the ×2 upsampling and the classifier on the device for the waiting episodes together and
+  returns only the probability maps. With 6 workers: 30 episodes in 25 s wall, GPU busy
+  0.036-0.044 s per episode (~2 episodes per pass), corrections identical to the in-process run
+  (degrees and part counts of all 30). Projected for 171,013 episodes, not run: ~2 GPU-h busy
+  (~0.5 at 10 episodes per pass), ~115 CPU-h, ~40 h wall per node at 6 workers (the GPU slot is
+  idle > 95 % of that time).
 
 ## Automatic per-episode checks (2026-11-16)
 

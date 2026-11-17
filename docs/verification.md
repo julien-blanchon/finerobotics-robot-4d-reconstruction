@@ -2735,4 +2735,4 @@ fresh, bias removed 10.6): not written. Details in `priors/onboarding/toyota__hs
 **HSR uncovered units (2026-11-18).** hsrc33 and hsrd28 take their `r4r mount` stations (halves
 0.34° / 0.53°; fresh checked clicks 11.4 → 9.1 px and 23.9 → 21.9 px, n 9 each); hsrd019 fails
 the gate and stays at the dataset mount (95 h, not validated). airoa-moma-5k passing on 49 of 50
-units (4,930 h): 9.7 px on 35 fresh checked clicks.
+units: 9.7 px on 35 fresh checked clicks. Covered part 48 of 50 units (4,927 h): hsrd28 left out (its own fresh clicks 21.9 px).

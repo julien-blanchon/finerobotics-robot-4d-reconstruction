@@ -818,6 +818,13 @@ above: about 1,100 h. Later on 2026-11-17: robomind ur5e-real (36 h; only its mo
 held sessions are usable) and xvla-soft-fold (26 h). Kuavo lane100 holds only on the 19 episodes
 with their own offsets; lane104 does not hold.
 
+**Kuavo per-episode arm offsets rolled out (2026-11-17, later).** Every standing episode of
+lane01 (10,977) and lane100 (14,572): joints 1-2 of both arms fitted to the episode's own pooled
+DINO part maps, written where the even/odd halves agree within 2° (lane01 75.5 %, lane100 82.1 %).
+~2 CPU-s + 0.1 GPU-s per episode. Fresh held-out clicks (visible tips): lane01 25.3 → 19.4 px
+(n 11), lane100 17.9 → 13.0 px (n 10); earlier sets 19.7 → 18.7 and 15.7 → 13.7. lane100's
+standing episodes (103 h) hold; lane01's (47 h) do not. Details: `priors/onboarding/leju__kuavo-4.md`.
+
 ### Lane H: small real datasets (2026-11-17)
 
 Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other
@@ -975,6 +982,60 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   `right_front` yaw, not pinned by 3 clicks. More visible far clicks are the next step; most
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
+
+## Render-to-image keypoints pilot (2026-11-17): fails on lane02
+DepthWorld DROID-3D calibration (arXiv 2610.08780, App. B.1) on robocoin lane02's cam_high_rgb,
+9 held-out click episodes in 8 silhouette-fitted setups (none in its setup's fit), 3 kept frames
+each. Script `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/rkp/rkp.py` (one gpu-run job per
+run, logs `l02*.log`); nothing written to the lane02 priors.
+- **Per frame:** render the description at FK from the current camera (CPU rasteriser: faces
+  painted far to near, flat shade by the face normal; each rendered pixel's surface point by
+  ray-face intersection), crop render and frame to the same square around the drawn robot (448
+  px), RoMa v2 render → frame in batches, keep certainty > 0.5 and cycle < 2 px. Each kept pixel
+  gives a 2D-3D keypoint. Refit the episode's camera on the silhouette loss + mean Cauchy
+  log(1 + (r/4 px)²) of the keypoints (the `silhouette._descend` parametrisation), 3 rounds of
+  render → match → refit. Compared with (a) `silhouette.refine` alone.
+- **Appearance** (all frames at the setup camera; robot on black, then over the episode's
+  robot-free median background):
+
+| render | kept per frame (median) | kept in all | certainty median | share > 0.5 |
+|---|---|---|---|---|
+| grey (normal shading) | 0 | 279 | 0.013 | 0.4 % |
+| vendor colours (MJCF rgba) | 0 | 332 | 0.013 | 0.5 % |
+| colours sampled from the frames (median per body under the change mask) | 3 | 1,427 | 0.054 | 2.7 % |
+
+  Sampled colours give 4-5× more kept matches (the Cobot Magic arms are black; the vendor
+  model is light grey). Pasting the render over the frame itself gave thousands of matches,
+  but they are the identity (the camera never moved): not usable.
+- **Result** (distance of the episode camera to its setup camera, cm; tip click error, px):
+
+| episode | (a) silhouette | (b) + keypoints | clicks setup / (a) / (b) |
+|---|---|---|---|
+| 1777 | 1.4 | 4.1 | 45 / 43 / 50 |
+| 6727 | 4.5 | 4.7 | 89 / 54 / 51 |
+| 11844 | 3.2 | 15.5 | 18 / 21 / 19 |
+| 1494 | 8.2 | 7.9 | 3 / 50 / 3 |
+| 5444 | 8.2 | 1.0 | 75 / 47 / 74 |
+| 4852 | 15.9 | 8.7 | 43 / 61 / 44 |
+| 13237 | 27.1 | 5.0 | 92 / 60 / 105 |
+| 7336 | 14.9 | 19.5 | 81 / 91 / 89 |
+| 13220 | 11.2 | 21.1 | 49 / 47 / 20 |
+
+  **Fails both bars:** the episode cameras scatter 1-21 cm from the setup camera (median 7.9
+  cm, (a) 8.2 cm), and the click median is not better (setup 49, (a) 50, (b) 50 px). The
+  keypoints are too few (median 0-5 per frame in most episodes) and come from the few frames
+  where a whole gripper is in view: on lane02 the high camera sees mostly the grippers at the
+  image top, the setup cameras put them 40-90 px off (the click errors), and RoMa does not
+  pair a 448-px render of two partial grippers with the frame at that offset. Not tried on
+  arx5.
+- **Throughput (one GH200 slot):** RoMa v2 at 448², 30 pairs/s in batches of 16 (29 at 8; 32
+  thrashes, 4 pairs/s), after a torch.compile warm-up (~1 min). The CPU rasteriser takes 0.3-0.9
+  s per frame (a Python loop over ~40k faces): a batched GPU rasteriser is needed to keep up.
+  At 30 pairs/s, 12 GPU-h are ~1.3 M render-frame pairs: per setup (tens of frames each) the
+  matching is negligible; per episode (3 frames × 3 rounds) about 140k episodes.
+- **Next, if pursued:** appearance per dataset in a description copy (sampled colours, the
+  black covers and cables), a start within ~20 px (clicks or a better setup camera), whole-arm
+  views (a far camera such as arx5), and a GPU rasteriser.
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

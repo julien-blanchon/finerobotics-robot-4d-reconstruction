@@ -783,8 +783,9 @@ it varies within a station and the per-episode light solves move the right base 
 is per episode, as on AgiBot G1 but smaller. A per-episode right base (free, offline-gated, or
 gated in the library on even/odd bursts) does not improve both abc datasets on all clicks and
 its gains change with the burst count (abc-848 visible 17.0 → 11.9 with 6 bursts, 17.0 with
-12): not written. molmoact2's per-episode top camera gains from twice the bursts
-(`light_bursts: 12`): 17.9 → 12.0 px (n 10; top 11.3), written.
+12): not written. molmoact2's per-episode top camera gained from twice the bursts
+(`light_bursts: 12`: 17.9 → 12.0 px on its 10 clicks), but not on a fresh set (13 visible-tip
+clicks on 15 unused episodes: 19.0 px with 12 bursts vs 16.6 with 6): reverted, 6 bursts kept.
 
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are

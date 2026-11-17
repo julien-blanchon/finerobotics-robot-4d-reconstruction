@@ -2769,4 +2769,10 @@ fresh, bias removed 10.6): not written. Details in `priors/onboarding/toyota__hs
 **HSR uncovered units (2026-11-18).** hsrc33 and hsrd28 take their `r4r mount` stations (halves
 0.34° / 0.53°; fresh checked clicks 11.4 → 9.1 px and 23.9 → 21.9 px, n 9 each); hsrd019 fails
 the gate and stays at the dataset mount (95 h, not validated). airoa-moma-5k passing on 49 of 50
-units (4,930 h): 9.7 px on 35 fresh checked clicks.
+units: 9.7 px on 35 fresh checked clicks. Covered part 48 of 50 units (4,927 h): hsrd28 left out (its own fresh clicks 21.9 px).
+
+**G2 cohort-02 sync and hand views (2026-11-18).** `r4r check --sync-windows` flags 14 of 42 random
+episodes (33 %); no constant offset clears them (one cleared), including 2077 (the 89.5 px click).
+The wrist-camera mount is confirmed by the own jaws in the hand views. On in-sync episodes the
+other-arm hand views give 10.9 px (n 5, checked), not ~44 px: the earlier hand-view failure was
+the out-of-sync episodes. Nothing written; status close. Details in `priors/onboarding/agibot__g2.md`.

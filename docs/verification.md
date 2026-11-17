@@ -1529,6 +1529,18 @@ the hand view), from 160 px crops centred near the drawn tips.
   threads, 8 cameras); `r4r check` 52 CPU-s per episode; `r4r correct` 2.3 s GPU wall and 1.7 CPU-s
   per episode after a ~55 s classifier and model load (GH200, slot shared with another job at
   100 % util). Projected for all 171,013 episodes, not run: `r4r correct` ~110 GPU-h and ~80 CPU-h.
+  Those 2.3 s were the GPU slot held while the CPU worked.
+- *`r4r correct` cost, profiled* (unshared GH200 on jpbl-s01-04, the same 30 episodes, dry run):
+  per episode, frame choice 0.08 s, decode 0.5-0.7 s (CPU), DINO + classifier 0.035 s GPU-busy
+  (CUDA events; 0.011 s with 10 episodes per pass), body maps, alignment and rotation 1.6 s (CPU;
+  `body_maps` ~70 %). `r4r correct --workers N --batch B` (`r4r.checks.correct_pool`) moves all
+  CPU work into N worker processes that send their decoded frames to one GPU server, which runs
+  DINO, the ×2 upsampling and the classifier on the device for the waiting episodes together and
+  returns only the probability maps. With 6 workers: 30 episodes in 25 s wall, GPU busy
+  0.036-0.044 s per episode (~2 episodes per pass), corrections identical to the in-process run
+  (degrees and part counts of all 30). Projected for 171,013 episodes, not run: ~2 GPU-h busy
+  (~0.5 at 10 episodes per pass), ~115 CPU-h, ~40 h wall per node at 6 workers (the GPU slot is
+  idle > 95 % of that time).
 
 ## Automatic per-episode checks (2026-11-16)
 

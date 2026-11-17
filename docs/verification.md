@@ -777,6 +777,15 @@ residual 1.35 → 1.19 px and right-base group disagreement 2.55 → 1.45 cm aga
 Held-out, visible tips: abc-640 19.7 → 13.2 px (n 20; top 12.1, wrists 17.8); all 28 clicks 18.2 →
 17.9. abc-848 (all 16 stations now re-rigged): visible tips 17.0 px (n 25; top 10.7, wrists 19.8).
 
+**YAM other arm in the wrist views (2026-11-17, late morning).** The residual is ~1.7-1.9 cm at
+the seen gripper (17.8 / 19.8 px at 0.25-0.33 m) with no dependence on depth, reach or height;
+it varies within a station and the per-episode light solves move the right base 0.1-2.5 cm, so it
+is per episode, as on AgiBot G1 but smaller. A per-episode right base (free, offline-gated, or
+gated in the library on even/odd bursts) does not improve both abc datasets on all clicks and
+its gains change with the burst count (abc-848 visible 17.0 → 11.9 with 6 bursts, 17.0 with
+12): not written. molmoact2's per-episode top camera gains from twice the bursts
+(`light_bursts: 12`): 17.9 → 12.0 px (n 10; top 11.3), written.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

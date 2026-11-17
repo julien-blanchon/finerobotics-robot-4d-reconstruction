@@ -134,18 +134,30 @@ def keyframe_episode[C: IntVar, T: IntVar](
     free: tuple[str, ...],
     checked: tuple[str, ...],
     config: LightConfig,
+    agreement: Mapping[str, tuple[float, float]] | None = None,
 ) -> tuple[Tensor[[C, T, *Mat4x4]], Tensor[[T, int, *Mat4x4]], dict[str, object]]:
     """An episode from a few bursts of frames (`rago.light`): with `checked` cameras (episode
     scope, held at their record), the fit check first (epipolar distance of the verified
     matches under the held poses), which frees them when it flags the episode; then the light
     solve of what is `free` (nothing: the held poses). Returns every camera's
     `world_from_camera`, every body's `world_from_body` and the summary entries (check and
-    solve errors, pixels)."""
+    solve errors, pixels).
+
+    A free body with an `agreement` (m, deg) takes twice the bursts and is also solved on the
+    even and on the odd bursts alone; where the two place it further apart than that, it is held
+    (the solve is redone without it) and the summary's `agreement` says so (cm, deg, kept)."""
+
+    from dataclasses import replace
 
     from r4r.data.lerobot import keyframes
+    from r4r.geometry import se3
     from r4r.rago import light
 
-    bursts = light.burst_steps(len(episode.qpos), config)
+    # A gated body (`agreement`) takes twice the bursts: each half then has as many as an
+    # ungated solve, and the kept value is solved on all of them
+    gating = bool(agreement) and any(b in (agreement or {}) for b in free)
+    doubled = replace(config, bursts=2 * config.bursts) if gating else config
+    bursts = light.burst_steps(len(episode.qpos), doubled)
     steps = [t for burst in bursts for t in burst]
     sizes = [len(b) for b in bursts]
     frames = keyframes(root, number, [t * stride for t in steps], names)
@@ -184,6 +196,34 @@ def keyframe_episode[C: IntVar, T: IntVar](
     solving = light.held_robot(robot, free)
     at = repeat(mounts, "c i j -> c t i j", t=len(steps))
     bodies = light.motion_at(solving, base, _at(motion, steps))
+    gated = [b for b in free if agreement and b in agreement]
+    if gated:
+        ends = torch.tensor(sizes).cumsum(0)
+        burst = torch.bucketize(tracks.view_time[tracks.view], ends, right=True)
+        halves = []
+        for parity in (0, 1):
+            weight = tracks.weight * (burst % 2 == parity).to(tracks.weight)
+            half = replace(tracks, weight=weight)
+            solved, _ = light.light_solve(
+                solving, episode.qpos[steps], half, names, at, bodies, config
+            )
+            first = None if bodies is None else bodies[:, :1]
+            halves.append(light.extended(solved, solving, episode.qpos[:1], at[:, :1], first)[1][0])
+        report: dict[str, list[object]] = {}
+        for b in gated:
+            i = robot.body(b)
+            d = se3.inverse(halves[0][i]) @ halves[1][i]
+            cm = float(d[:3, 3].norm()) * 100
+            cos = (float(d[0, 0] + d[1, 1] + d[2, 2]) - 1) / 2
+            deg = math.degrees(math.acos(max(-1.0, min(1.0, cos))))
+            keep = cm <= agreement[b][0] * 100 and deg <= agreement[b][1]
+            report[b] = [round(cm, 2), round(deg, 2), keep]
+        summary["agreement"] = report
+        free = tuple(n for n in free if n not in report or report[n][2])
+        if not free:
+            return held, moved_kinematics(robot, episode), summary
+        solving = light.held_robot(robot, free)
+        bodies = light.motion_at(solving, base, _at(motion, steps))
     rig, fit = light.light_solve(solving, episode.qpos[steps], tracks, names, at, bodies, config)
     summary |= {"free": list(free), "light_px": _rounded(fit.median_px)}
     poses, world = light.extended(

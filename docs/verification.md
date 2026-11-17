@@ -843,7 +843,27 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   the real jaws.
 - *Reading.* Right at rest and off while reaching, as the 2026-11-16 note said. This points at
   the arm kinematics (per-arm joint zero offsets of these hobby servos, possibly the TCP depth),
-  not the camera. Next: joint offsets fitted from more right_front clicks while reaching.
+  not the camera.
+- *Joint offsets (kept).* The same 8 episodes were re-rigged with a `kinematics` block (5° joint
+  prior, 2-frame time prior), `rig8k.pt`, 1.99 px, written. Joint offsets, left / right arm, with
+  the groups agreeing:
+  - shoulder_lift −11.3 / −12.9°;
+  - wrist_flex +7.3 / +6.3°;
+  - wrist_roll −8.7 / −8.2°;
+  - elbow_flex −2.8 / −3.6°;
+  - time offset +0.1 frame.
+
+  The right base groups now agree within 2.3 cm / 1.5° (was 4.5 cm / 12°), and `right_front`
+  moved to (−0.192, 0.080, 0.412) m.
+- *Held-out after* (the 5 clicks plus 1 from a second sample, seed 18):
+  - the median goes from ~40 to 32 px (4.1, 16.5, 23.9, 40.8, 47.2, 52.4);
+  - the far targets go from 55-70 to 41-52 px;
+  - the near ones are within 4-24 px.
+
+  It still fails. The far targets keep a common offset (drawn ~46 px left), possibly a residual
+  `right_front` yaw, not pinned by 3 clicks. More visible far clicks are the next step; most
+  right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
+  overlay of episode 81 after the change is unchanged at rest.
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

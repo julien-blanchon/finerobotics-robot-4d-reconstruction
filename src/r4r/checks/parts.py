@@ -408,12 +408,48 @@ def correct_view(
 ) -> Correction:
     """The episode's correction for `view` from its frames' features (module doc, steps 2-4)."""
 
+    return correct_from_probabilities(
+        scene, view, steps, probabilities(fine, model), model, body_names, config
+    )
+
+
+def probabilities(fine: torch.Tensor, model: PartModel) -> torch.Tensor:
+    """Class probabilities per cell [S, gh, gw, C] of upsampled descriptors [S, gh, gw, 384]."""
+
+    weight, bias = model.weight.to(fine), model.bias.to(fine)
+    return torch.softmax(fine @ weight + bias, -1)
+
+
+def batch_probabilities(
+    images: list[torch.Tensor], model: PartModel, config: PartsConfig, device: str
+) -> list[torch.Tensor]:
+    """Class probabilities (CPU, float32) for several episodes' frames ([S_i, 3, H, W] uint8,
+    one size) in one DINO pass on `device`: features, ×`factor` upsampling and the classifier
+    all on the device, so only the small probability maps come back."""
+
+    from r4r.checks.features import extract, upsampled
+
+    found = extract(torch.cat(images), config.long_side, device, batch=64)
+    prob = probabilities(upsampled(found, config.factor), model).float().cpu()
+    return list(torch.split(prob, [len(i) for i in images]))
+
+
+def correct_from_probabilities(
+    scene: Scene,
+    view: View,
+    steps: list[int],
+    prob: torch.Tensor,
+    model: PartModel,
+    body_names: tuple[str, ...],
+    config: PartsConfig,
+) -> Correction:
+    """`correct_view` from the class probabilities [S, gh, gw, C] (`probabilities`)."""
+
     classes = model.classes(body_names)
-    gh, gw = fine.shape[1:3]
+    gh, gw = prob.shape[1:3]
     w = view.size[0]
     cell = w / gw
     radius = round(config.radius * w / cell)
-    prob = torch.softmax(fine @ model.weight + model.bias, -1)
     rows, pts, px, wts = [], [], [], []
     for i, t in enumerate(steps):
         wc = np.linalg.inv(view.camera_from_world[t])

@@ -2580,6 +2580,11 @@ class Correct:
     shard: str = "0/1"
     # Train and cache the part classifier, then stop
     train_only: bool = False
+    # CPU worker processes (decode, body maps, alignment) feeding one GPU feature server in
+    # this process (`r4r.checks.correct_pool`); 1: everything in this process
+    workers: int = 1
+    # Episodes per DINO pass on the GPU (with `--workers`)
+    batch: int = 16
 
     def run(self) -> None:
         import json
@@ -2626,14 +2631,23 @@ class Correct:
             return
         wanted = set(self.episodes) or None
         totals = Counter()
-        for shard in (s for s in shards if shard_index(s) % workers == worker):
-            todo = {
+        mine = [s for s in shards if shard_index(s) % workers == worker]
+        todo_by = {
+            shard: sorted(
                 int(r["episode"])
                 for r in records[shard]
                 if "error" not in r
                 and self.camera not in (r.get("corrections") or {})
                 and (wanted is None or int(r["episode"]) in wanted)
-            }
+            )
+            for shard in mine
+        }
+        if self.workers > 1:
+            self._pooled(todo_by, held, records, model, names, config, totals)
+            print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+            return
+        for shard in mine:
+            todo = set(todo_by[shard])
             if not todo:
                 continue
             found_by: dict[int, dict[str, object]] = {}
@@ -2647,6 +2661,61 @@ class Correct:
             if not self.dry_run:
                 self._rewritten(shard, held[shard], records[shard], found_by, matrices)
         print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _pooled(
+        self,
+        todo_by: dict[Path, list[int]],
+        held: dict[Path, dict[bytes, bytes]],
+        records: dict[Path, list[dict[str, object]]],
+        model: PartModel,
+        names: tuple[str, ...],
+        config: PartsConfig,
+        totals: Counter,
+    ) -> None:
+        """The corrections by `--workers` CPU processes and one GPU feature server."""
+
+        import time
+
+        from r4r.checks import correct_pool
+
+        began = time.perf_counter()
+        jobs = [(str(s), es) for s, es in todo_by.items() if es]
+        found, stats = correct_pool.run(
+            self.dataset,
+            self.camera,
+            config,
+            model,
+            names,
+            jobs,
+            self.workers,
+            self.batch,
+            self.device,
+        )
+        for shard, episodes in todo_by.items():
+            found_by, matrices = {}, {}
+            for episode in episodes:
+                if (str(shard), episode) not in found:
+                    continue
+                result, seconds = found[(str(shard), episode)]
+                print(
+                    f"episode {episode}: {self.camera} {result.degrees:.2f} deg from "
+                    f"{result.parts} parts on {result.frames} frames, "
+                    + ("applied" if result.applied else f"not applied ({result.reason})")
+                    + f" ({seconds:.1f} s)"
+                )
+                if result.applied:
+                    matrices[episode] = result.matrix
+                found_by[episode] = result.record()
+                totals["applied" if result.applied else "kept"] += 1
+            if found_by and not self.dry_run:
+                self._rewritten(shard, held[shard], records[shard], found_by, matrices)
+        count = max(1, len(found))
+        print(
+            f"{len(found)} episodes in {time.perf_counter() - began:.0f} s wall "
+            f"({self.workers} workers): GPU busy {stats['gpu_s']:.2f} s "
+            f"({stats['gpu_s'] / count:.4f} s per episode, {stats['launches']:.0f} DINO passes, "
+            f"{stats['episodes_per_launch']:.1f} episodes each)"
+        )
 
     def _model(
         self, cached: Path, workers: int, train: Callable[[], PartModel]
@@ -2865,6 +2934,63 @@ class Ik:
             )
 
 
+@dataclass
+class FkCheck:
+    """Recorded end-effector poses against forward kinematics (`r4r.fkcheck`): per arm of the
+    priors' `ee_record`, the model test, the residuals as configured, with the record's frame
+    and tool fitted, and with joint-zero offsets (std, identifiability, agreement between
+    groups of episodes). `--block` checks a JSON `ee_record` instead of the priors'."""
+
+    dataset: tyro.conf.Positional[str]
+    # Episodes spread over the dataset (or `--episode-list`)
+    episodes: int = 8
+    episode_list: tuple[int, ...] = ()
+    # Samples per episode
+    frames: int = 150
+    # Disjoint groups of episodes refitted for the joint offsets' agreement
+    groups: int = 2
+    # Also fit with the record shifted by -lags .. +lags frames
+    lags: int = 0
+    arms: tuple[str, ...] = ()
+    block: str | None = None
+    # Apply the priors' fitted joint offsets (`kinematics.offsets`); off: the description alone
+    kinematics: bool = True
+    json: str | None = None
+    seed: int = 0
+    threads: int = 4
+
+    def run(self) -> None:
+        import json
+
+        import torch
+
+        from r4r.data.lerobot import episode_count
+        from r4r.fkcheck import check_dataset, format_report, sample_episodes
+
+        torch.set_num_threads(self.threads)
+        root = dataset_root(self.dataset)
+        chosen = list(self.episode_list) or sample_episodes(
+            episode_count(root), self.episodes, self.seed
+        )
+        blocks = None if self.block is None else json.loads(Path(self.block).read_text())
+        results = check_dataset(
+            root, chosen, self.frames, self.groups, self.lags, self.arms, blocks, self.kinematics
+        )
+        print(f"{self.dataset}: episodes {chosen}")
+        for record, report in results.values():
+            print(format_report(report, record))
+        if self.json:
+            payload = {
+                "dataset": self.dataset,
+                "episodes": chosen,
+                "arms": {n: dataclasses.asdict(r) for n, (_, r) in results.items()},
+            }
+            Path(self.json).write_text(json.dumps(payload, indent=1))
+
+
+from r4r.lines import Lines  # noqa: E402  # its own module; imports `dataset_root` lazily
+
+
 @functools.cache
 def _matcher(device: str) -> RoMaV2:
     """RoMa v2, loaded once per process and device."""
@@ -2892,9 +3018,11 @@ type Command = (
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]
+    | Annotated[FkCheck, tyro.conf.subcommand("fkcheck")]
     | Annotated[Check, tyro.conf.subcommand("check")]
     | Annotated[Show, tyro.conf.subcommand("show")]
     | Annotated[Correct, tyro.conf.subcommand("correct")]
+    | Annotated[Lines, tyro.conf.subcommand("lines")]
 )
 
 

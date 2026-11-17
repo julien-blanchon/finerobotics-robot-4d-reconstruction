@@ -69,14 +69,18 @@ def default_threads(environ: Mapping[str, str], cpus: int | None) -> int | None:
 
 def limit_threads(environ: MutableMapping[str, str] | None = None) -> int | None:
     """Cap torch's and OpenCV's thread pools at `default_threads` unless the user set a count
-    (then nothing changes); also exported to `environ` for libraries started later. Returns
-    the count set, or None."""
+    (then torch reads it itself and OpenCV is set to it); also exported to `environ` for
+    libraries started later. Returns the count set, or None when the user set one."""
 
     import cv2
 
     environ = os.environ if environ is None else environ
     count = default_threads(environ, os.process_cpu_count())
     if count is None:
+        # The user's count: OpenCV reads none of THREAD_VARIABLES and would take every core
+        chosen = next(environ[n] for n in THREAD_VARIABLES if environ.get(n))
+        if chosen.isdigit() and int(chosen) > 0:
+            cv2.setNumThreads(int(chosen))
         return None
     for name in THREAD_VARIABLES:
         environ[name] = str(count)

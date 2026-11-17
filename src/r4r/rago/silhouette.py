@@ -47,6 +47,8 @@ from einops import einsum, rearrange, repeat
 
 from r4r.geometry import se3
 
+from . import virtual
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
@@ -1201,6 +1203,13 @@ def load(
         world = forward_kinematics(robot, qpos[frames])
         kept = episode_frames(images, world, qpos[frames], frames, model, config)
     prior = next(c.prior for c in episode.cameras if c.name == camera)
+    if virtual.needs_warp(prior) and prior.focal is not None and kept.masks:
+        # A fisheye or distorted lens: masks re-drawn as its centred ideal pinhole
+        # (`rago/virtual.py`), which every projection of this module assumes
+        import dataclasses
+
+        warp = virtual.pinhole_warp(prior, kept.masks[0].shape[:2])
+        kept = dataclasses.replace(kept, masks=[warp.mask(m) for m in kept.masks])
     pose = None
     if prior.position is not None and prior.orientation is not None:
         rotation = se3.quaternion_to_matrix(torch.tensor(prior.orientation, dtype=torch.float64))

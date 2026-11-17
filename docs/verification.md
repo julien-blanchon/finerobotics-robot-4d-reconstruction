@@ -345,6 +345,70 @@ They stay flagged: `r4r check` writes `sync_flagged`, and `r4r merge` copies it 
 - The samples are small: the flagged share is roughly 10–30 % of G1 hours and up to ~30 % of G2
   hours, and the G2 share includes false flags.
 
+**Re-check on visible fingertips only (2026-11-17).** Every validation click was looked at again on
+a crop around it. A click counts only where a jaw tip is visible. Results: G1 holds, and G2 passes
+without the correction. Scripts are in `r4r-cache/verify/g1corr/` and `g1corr/sync2/`:
+`markcheck.py` draws a candidate click on a crop, and `setclicks.py` holds the new G2 clicks.
+- *Click fixes.*
+  - G1 (`val_clicks_v2.json`): three clicks were beside the jaws on empty background and were
+    re-clicked: 139228 right, 60483 left and 136192 right. 130441 right was dropped because its
+    tips are under the cloth.
+  - G2 (`g2old_clicks_v2.json`, `g2val_clicks_v2.json`): 21878 hand_right was on a separate
+    object on the floor, and in 5166 top_head the tips are hidden under the held paper. Both were
+    dropped.
+  - Old values are kept as `click_old`.
+- *New G2 clicks.* A fresh random sample of 60 cohort-01 episodes (seed 20261117, none used
+  before) gave 20 top_head jaw tips on 20 in-sync episodes. Hidden, ambiguous and blurred tips
+  were skipped; some frames carry a blur patch over the gripper. Two caveats:
+  - Each click started from a crop centred on the drawn tips, then moved onto the real tip, so
+    some anchoring is possible.
+  - Only frames with a clearly visible tip were kept.
+
+Results on in-sync held-out clicks (median px, n):
+
+| dataset | clicks | as reconstructed | with `r4r correct` |
+|---|---|---|---|
+| g1-cohort-04 | all cameras, 49 on 25 episodes | 15.2 | **13.2** (≤ 15 px: 61 %) |
+| g1-cohort-04 | top_head, 30 | 13.8 | **9.6** (80 %) |
+| g1-cohort-04 | hands, 12 / fisheyes, 7 | 30.5 / 14.0 | unchanged |
+| g2-cohort-01 | all cameras, 41 on 33 episodes | **10.4** (68 %) | 11.2 |
+| g2-cohort-01 | top_head, 33 (new 20 alone: 6.2 → 7.3) | **8.7** | 9.9 |
+| g2-cohort-01 | hands, 3 / fisheyes, 5 | 27.5 / 15.1–40 | unchanged |
+
+- *G1.* `r4r correct` stays the per-episode stage for top_head. The hand views of the other arm
+  (hand_right 33.9 px) are the remaining weak camera, and only the overall median passes.
+- *G2.* The correction is not applied: it costs ~1 px on top_head. Pooled over the 32 corrected
+  episodes, the mean rotation is (−0.05, −0.36, +0.12)° ± 0.2° about the camera x, y, z axes, so a
+  dataset-level G2 head rotation would remove nothing either.
+  - G1's corrections share a pitch of about +1.3° (x axis, both sets) on top of the per-episode
+    spread.
+  - G2's hand and fisheye clicks are few (8). The earlier misses there (cart episode 1696:
+    60-69 px) remain.
+- *Sync flag on G2 over-calls.* The fresh 60 episodes plus the earlier 34 (94 episodes) flag 29
+  (31 %), 29 % of their frames. On 8 flagged episodes, the drawn tips at the click target frame
+  were looked at:
+  - on the real gripper (≤ ~15 px): 1892, 2595, 4095, 4988 and 7905;
+  - far off: 8612 (drawn on the empty floor) and 9565 (no gripper where drawn);
+  - unreadable: 7407.
+
+  Roughly 2 of 7 flagged G2 episodes are truly off, so about 10 % of G2 hours (wide uncertainty)
+  rather than 29 %. The flag ships as is.
+- *Sync share on G1.* A fresh random sample of 100 episodes (seed 20261117) flags 21 (21 %), 24 %
+  of their frames. Pooled with the 30 above, 27 of 130 episodes are flagged (26 % of frames). On
+  G1 the flag is mostly right: the 10 tips of flagged episodes above are at 54 px median, and 4 of
+  10 are within 16 px. That puts about 15 % of G1 hours truly off. The flag ships as is; no lag or
+  scale fix exists (above). Logs: `g1corr/sync2/g1a.log`, `g1b.log` (`r4r check`) and `tail.log`
+  (`synconly.py`, the same sync test without the camera estimates).
+- *Overlay videos, read again.*
+  - `verify/g1-cohort-04_78640_correct.mp4`: in video frames 60 and 215, the green corrected
+    outlines sit on both real grippers, a few px closer than the red ones.
+  - `verify/g2-cohort-01_25366_correct.mp4`: in frames 40 and 280, the outlines nearly coincide
+    and follow both real arms and grippers.
+- *Hours at ~15 px (overall median).* g2-cohort-01 (516 h, ~460 h without the truly-off share)
+  passes as reconstructed. g1-cohort-04 (2,620 h, ~2,200 h in sync) passes once `r4r correct
+  --camera top_head` has run over the whole dataset, which has not been done yet (~5 GPU-h
+  occupancy, above). Its wrist views of the other arm stay at ~30 px.
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

@@ -451,9 +451,10 @@ few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head)
 - The rotation is applied only if it is at most 6° and comes from enough parts. The result is
   written into the shard and `meta/r4r.json` (`corrections`).
 - Validate it on held-out clicks before using it on a dataset. On G1 top_head it took 25
-  in-sync held-out episodes from 14.0 to 9.9 px. On G2 it did nothing (15.4 → 16.3 px), so it
-  is not run there
-  ([verification](verification.md#per-episode-top_head-correction-and-statevideo-mismatch-on-agibot-g1--g2-2026-11-16)).
+  in-sync held-out episodes from 13.8 to 9.6 px (visible-tip clicks). On G2 it made top_head
+  slightly worse (8.7 → 9.9 px on 32 episodes), so it is not run there
+  ([verification](verification.md#per-episode-top_head-correction-and-statevideo-mismatch-on-agibot-g1--g2-2026-11-16),
+  "Re-check on visible fingertips only").
 
 ## Lessons so far
 

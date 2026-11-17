@@ -329,6 +329,10 @@ stay in `priors/onboarding/<embodiment>.md` (section "Tips and tricks"); general
   - *How common:* 4-5 of 40 random g1-cohort-04 episodes (about 10-15 %), plus 2 of the 10
     held-out ones. The top_head overlay confirmed one of the 40 (106399), and 48741 was a false
     alarm on the resting arm. The two held-out episodes were confirmed by overlay too.
+    `r4r check` on 100 fresh random episodes (2026-11-17) flags 21 % of them (24 % of frames),
+    mostly correctly: about 15 % of G1 hours are off. On G2 it flags 31 % of 94 episodes, but
+    only ~2 in 7 of those are off ([verification](verification.md), "Re-check on visible
+    fingertips only").
   - *Cost:* about 10-20 s of CPU per episode, no GPU. Script:
     `r4r-cache/onboarding/mobile-wheeled/scratch/g1_sync.py`.
 - **Solve joint offsets and the time offset together:** with the time offset held, joint

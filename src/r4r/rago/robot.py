@@ -435,14 +435,27 @@ def _couplings(model: mujoco.MjModel) -> tuple[tuple[int, int, float, float], ..
     return tuple(couplings)
 
 
+def backlash[T: IntVar](value: Tensor[[T]], play: float) -> Tensor[[T]]:
+    """A value through a play of width `play`: it moves only when the input is more than
+    `play / 2` away, then by the excess, starting at the input's first value."""
+
+    out = value.clone()
+    half = play / 2
+    held = float(value[0])
+    for t, x in enumerate(value.tolist()):
+        held = min(max(held, x - half), x + half)
+        out[t] = held
+    return out
+
+
 def qpos_from_state[T: IntVar, NState: IntVar](
     robot: Robot[int, int, int], state: Tensor[[T, NState]], joints: tuple[JointMap, ...]
 ) -> Tensor[[T, int]]:
     """MuJoCo `qpos [T, nq]` from a dataset state trajectory; unmapped joints stay at 0.
 
     Each mapped joint: `q = σ s`, or with a range map `q = t0 + (σ s − s0)(t1 − t0)/(s1 − s0)`
-    (σ: `sign`, s: the state column), then held within `clip` when given. Mimic joints are
-    filled later by forward kinematics (`apply_couplings`).
+    (σ: `sign`, s: the state column), through its `play` (`backlash`), then held within `clip`
+    when given. Mimic joints are filled later by forward kinematics (`apply_couplings`).
     """
 
     qpos = state.new_zeros(len(state), robot.nq)
@@ -451,6 +464,8 @@ def qpos_from_state[T: IntVar, NState: IntVar](
         if joint.source is not None and joint.target is not None:
             (s0, s1), (t0, t1) = joint.source, joint.target
             value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)
+        if joint.play:
+            value = backlash(value, joint.play)
         if joint.clip is not None:
             value = value.clamp(*joint.clip)
         qpos[:, robot.joint_qpos[robot.joint_names.index(joint.name)]] = value

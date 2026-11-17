@@ -45,8 +45,9 @@ class CheckConfig:
     # same episodes with the state 1 s / 3 s late (docs/verification.md)
     sync_flag: float = 0.35
     # A flagged episode the windowed second stage (`r4r check --sync-windows`,
-    # `r4r.checks.windows`) finds in sync over at least this many windows is not flagged
-    sync_windows_min: int = 8
+    # `r4r.checks.windows`) finds in sync over at least this many windows is not flagged (spot
+    # check: of 12 cleared AgiBot episodes the one wrongly cleared had 8; docs/verification.md)
+    sync_windows_min: int = 10
 
 
 def moments(steps: int, count: int, gap: int) -> list[int]:

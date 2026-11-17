@@ -1411,6 +1411,94 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## AgiBot sync flags: windowed time offsets, the G2 lag and a fresh G1 sample (2026-11-17)
+
+`r4r check` flags ~21 % of G1 cohort-04 and ~29 % of G2 cohort-01 episodes as state/video
+mismatched (24 % / 29 % of frames). A constant lag was ruled out on G1 earlier. This pass asks
+whether a per-episode or piecewise time offset would rescue them, and confirms the G1 numbers on a
+fresh sample. CPU only, except `r4r correct` (one GPU slot). Scripts and results:
+`/e/scratch/reformo/blanchon1/r4r-cache/report-2026-11-17/syncwin/` and `.../g1fresh/`
+(`experiments/syncwin/` in the repo).
+
+**Windowed offsets** (`r4r.checks.windows`, after SyncHeC, arXiv 2611.02999). Signal per wrist
+camera at 10 Hz: the image change of blurred grey frames against the camera motion the joint state
+predicts. In 3 s windows (step 1.5 s), each offset within ±1 s is scored by the correlation over the
+fast samples only (predicted motion > ~6°/s); each informative window gives its best offset. An
+episode is `in sync` (≥ 40 % of windows within 0.15 s of a common offset near 0), `offset` (the same
+at a larger offset), `jumps` (agreeing runs at two or more levels), `no fit` or `no motion`.
+
+| sample | episodes (h) | no fit | in sync | constant offset | jumps | no motion |
+|---|---|---|---|---|---|---|
+| G1 flagged | 21 (0.38) | 65 % h | 28 % h | 3 % h (edge of the search) | 0 | 4 % h |
+| G1 unflagged | 10 (0.14) | 0 | 100 % h | 0 | 0 | 0 |
+| G2 flagged | 20 (0.35) | 58 % h | 28 % h | 8 % h (edge) | 6 % h (1) | 0 |
+| G2 unflagged | 10 (0.18) | 0 | 63 % h | 37 % h (−0.2 s) | 0 | 0 |
+
+- **Re-timing rescues none.** The "offset" and "jumps" episodes sat at the edge of ±1 s; searched
+  over ±5 s they become `no fit` (the common offset holds ~10 % of windows). The flagged episodes
+  whose state does not explain the video are not shifted copies of it.
+- **About a quarter of the flagged hours look in sync** (median best score 0.8-0.9, most windows
+  at 0 s, like the unflagged episodes): flags the first stage over-calls.
+
+**Second stage in `r4r check`** (`--sync-windows`, opt-in). On flagged episodes only, the windowed
+pass runs; the flag is cleared when the episode is `in sync` over at least
+`CheckConfig.sync_windows_min` = 10 informative windows, and `no fit` stays flagged
+(`checks.parquet` row `method = sync_windows`, `detail` the class).
+
+- *Spot check* (`r4r show --at` on the 4 fastest wrist moments, top_head read; `syncwin/spot/`):
+  of the 12 episodes cleared at a minimum of 8 windows, 11 draw the moving arms on the real ones
+  (G1 33024, 48761, 113273, 133937, 141524, 153220; G2 4988, 7407, 7905, 20934, 25704). G2 26016
+  (8 windows, labelled off by eye before) draws both arms off the real ones: the minimum was raised
+  to 10, which keeps 26016 and 7905 (9 windows) flagged.
+- *Returned:* 27 % of the G1 flagged hours and 21 % of the G2 flagged hours in the sample, about
+  170 h of G1 cohort-04 and 30 h of G2 cohort-01 at the measured flag shares.
+- *Fresh G1 sample* (below, 30 episodes): 11 flagged by the first stage, 2 cleared (102042,
+  5773); both are clicked and draw within 4-8 px after `r4r correct`.
+- *Cost:* ~6 CPU-s per flagged episode (0.1 CPU-s per second of video; the whole episode's wrist
+  frames are decoded at 10 Hz): ~65 CPU-h for G1 cohort-04's flagged episodes, ~15 CPU-h for G2.
+
+**G2 lag** (`kinematics.time_offset`, frames at 30 fps; `q'_t = q(t + δt)` interpolated). The
+unflagged G2 episodes peak at −0.1 to −0.2 s in the windowed pass. Re-scored on the 50 held-out
+clicks of g2-cohort-01 (46 in sync), reconstructed per offset:
+
+| offset (frames) | −6 (−0.2 s) | −4.5 (−0.15 s) | −3 | 0 | +3 | +6 |
+|---|---|---|---|---|---|---|
+| in-sync median px | 10.2 | 11.4 | 10.7 | **10.8** | 11.3 | 12.3 |
+| in-sync top_head (38) | 9.3 | 9.9 | 9.5 | **9.1** | 10.4 | 11.0 |
+| in-sync fast tips (22) | 11.8 | 12.0 | 12.8 | **13.4** | 11.9 | 13.4 |
+| paired diff vs 0, all (median, 90 % CI) | +0.58 [0.00, 1.45] | +0.01 [−0.01, 1.00] | +0.01 [0.00, 0.56] | — | +0.01 [0.00, 0.26] | +0.01 [0.00, 0.71] |
+
+No offset improves the clicks paired against 0 (the fast-tip medians move by the same ±1.5 px in
+both directions; their paired differences are positive). **Not written.** G1 (64 clicks of
+g1-cohort-04, 54 in sync): ±3 frames give paired differences of +0.07 / +0.01 px, in-sync median
+16.8 / 16.5 against 15.9 px at 0: left at 0.
+
+**Fresh G1 sample with `r4r correct`.** 30 random episodes of g1-cohort-04 spread over data files
+(`r4r.viz.clicks.sample`, seed 20261118), none in an earlier click, classifier, rig or check set;
+reconstructed with main's priors; `r4r correct` with the cached classifier (trained on
+`verify/g1corr/train`); clicked on visible tips only (top_head jaw tip facing the camera, the other
+arm in one hand view per episode; 20 targets skipped: tip hidden, out of view, or the arm not in
+the hand view), from 160 px crops centred near the drawn tips.
+
+| clicks | without correction | with `r4r correct` |
+|---|---|---|
+| all, 40 on 24 episodes | 19.9 px (42 % ≤ 15) | 15.0 px (50 %) |
+| in sync, 36 on 20 episodes | 15.8 px (47 %) | **14.8 px** (56 %) |
+| in sync, top_head 19 | 20.7 px (42 %) | **14.9 px** (58 %), p90 31 → 20 |
+| in sync, hands 17 | 14.8 px (53 %) | unchanged |
+
+- The correction passed its gate on 28 of 30 episodes (93 %); 164861 (9.2°) and 100440 (8.3°)
+  were over the 6° limit and kept as reconstructed. Applied rotations 0.5-5.9° (all 30: median 3.4°).
+- The earlier 13.2 px (n 49) is not reproduced on the fresh set: 14.8 px in sync, just under the
+  15 px bar. The worst top_head clicks remain (160315 62 px, flagged; 135820 57 px, flagged and
+  clicked with low confidence; 60041 10.9 → 26.6 after the correction).
+- 11 of the 30 episodes were sync-flagged (37 %, above the 21 % of the earlier 100-episode sample);
+  9 stay flagged after the second stage.
+- *Cost, measured:* reconstruct (fast route) ~23 s wall per episode on CPU (683 s for 30 at 4
+  threads, 8 cameras); `r4r check` 52 CPU-s per episode; `r4r correct` 2.3 s GPU wall and 1.7 CPU-s
+  per episode after a ~55 s classifier and model load (GH200, slot shared with another job at
+  100 % util). Projected for all 171,013 episodes, not run: `r4r correct` ~110 GPU-h and ~80 CPU-h.
+
 ## Automatic per-episode checks (2026-11-16)
 
 The question was whether some cheap CPU check, independent of the solve, can replace clicking

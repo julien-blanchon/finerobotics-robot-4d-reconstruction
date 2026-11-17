@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 NEAR = 0.02  # metres: vertices nearer (or behind) the camera are not drawn
 SUBPIXEL = 2  # bits of sub-pixel precision for the polygon fill
+# Triangles smaller than this (pixels², at the working scale) are not filled one by one (most
+# of the cost): their corners are set instead and the closing below joins them. Pinhole views
+# only: a fisheye folds triangles near its rim to slivers whose corners do not cover them
+TINY = 0.5
 
 
 def project(view: View, t: int, local: np.ndarray, scale: float) -> np.ndarray:
@@ -61,7 +65,7 @@ def silhouette(
     mask = np.zeros(shape, np.uint8)
     size = max(shape)
     camera_from_world = view.camera_from_world[t]
-    polygons = []
+    polygons, dots = [], []
     for body, vertices, faces in scene.surfaces:
         if bodies is not None and body not in bodies:
             continue
@@ -71,7 +75,16 @@ def silhouette(
         ok = _usable(view, t, local)[faces].all(1)
         tri = pixel[faces[ok]]
         near = (np.abs(tri) < 8 * size).all((1, 2))
-        polygons.append(np.round(tri[near] * (1 << SUBPIXEL)).astype(np.int32))
+        a, b = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+        small = 0.5 * np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) < (
+            0.0 if view.fisheye else TINY
+        )
+        dots.append(tri[near & small].reshape(-1, 2))
+        polygons.append(np.round(tri[near & ~small] * (1 << SUBPIXEL)).astype(np.int32))
+    if dots:
+        points = np.round(np.concatenate(dots)).astype(np.int64)
+        inside = (points >= 0).all(1) & (points[:, 0] < shape[1]) & (points[:, 1] < shape[0])
+        mask[points[inside, 1], points[inside, 0]] = 255
     if polygons:
         stacked = np.concatenate(polygons)
         if len(stacked):

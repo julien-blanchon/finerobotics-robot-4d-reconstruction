@@ -26,6 +26,11 @@ if TYPE_CHECKING:
 
 # Triangles kept per geom (a random subset beyond): enough to keep the silhouette closed
 MAX_FACES = 4000
+# Mesh vertices merged on a grid of this cell (metres) before drawing, when set: only for
+# cameras far from every body (DROID's exteriors: 4 mm is ~0.5 px at 1 m and 320 px wide).
+# Off by default: a thin shell next to a camera (a head's housing around its fisheye) closes
+# its opening and covers the whole view (AgiBot G2 heads, docs/verification.md)
+CELL: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +63,7 @@ class Scene:
     surfaces: list[Surface]
     # End-effector (TCP) positions [T, A, 3] in the episode frame, when the shard has them
     effectors: np.ndarray | None = None
+    body_names: tuple[str, ...] = ()  # names of the bodies of `world_from_body`
 
 
 def _matrix(pose: np.ndarray) -> np.ndarray:
@@ -115,10 +121,32 @@ def views_from_table(part: pa.Table, layout: dict) -> dict[str, View]:
     return out
 
 
+def clustered(
+    vertices: np.ndarray, faces: np.ndarray, cell: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """A mesh simplified by vertex clustering: vertices in one `cell`-sized grid cube merged to
+    their mean, triangles collapsed to an edge or a point dropped, duplicates dropped. The
+    surface (and so the silhouette) moves by at most about one cell and stays closed."""
+
+    keys = np.floor(vertices / cell).astype(np.int64)
+    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.reshape(-1)
+    merged = np.zeros((len(counts), 3))
+    np.add.at(merged, inverse, vertices)
+    merged /= counts[:, None]
+    tri = inverse[faces]
+    keep = (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])
+    tri = np.unique(np.sort(tri[keep], axis=1), axis=0)
+    return merged, tri
+
+
 @functools.cache
-def _surfaces(path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...]) -> list[Surface]:
+def _surfaces(
+    path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...], cell: float | None
+) -> list[Surface]:
     """The description's visual surfaces, their bodies as indices into `names` (the kinematic
-    model's bodies), at most `MAX_FACES` triangles per geom."""
+    model's bodies), simplified on a grid of `cell` when set, at most `MAX_FACES` triangles per
+    geom."""
 
     from r4r.rago.robot import compile_model
     from r4r.viz.overlay import surfaces
@@ -126,19 +154,22 @@ def _surfaces(path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...]) 
     model: mujoco.MjModel = compile_model(path, None, mounts, bodies, visual=True)
     out = []
     rng = np.random.default_rng(0)
-    for body, vertices, faces in surfaces(model):
+    for body, vertices, faces in surfaces(model, None):
         name = model.body(body).name
         if name not in names:
             continue
+        if cell is not None:
+            vertices, faces = clustered(vertices, faces, cell)
         if len(faces) > MAX_FACES:
             faces = faces[rng.choice(len(faces), MAX_FACES, replace=False)]
         out.append((names.index(name), vertices, faces))
     return out
 
 
-def body_poses(dataset: str, number: int) -> tuple[np.ndarray, list[Surface]]:
+def body_poses(dataset: str, number: int) -> tuple[np.ndarray, list[Surface], tuple[str, ...]]:
     """`world_from_body [T, L, 4, 4]` of an episode in its episode frame (forward kinematics
-    with the priors' corrected kinematics and recorded base motion) and its surfaces."""
+    with the priors' corrected kinematics and recorded base motion), its surfaces and the
+    bodies' names."""
 
     from r4r.cli import _prepare_rig
     from r4r.geometry import se3
@@ -153,8 +184,9 @@ def body_poses(dataset: str, number: int) -> tuple[np.ndarray, list[Surface]]:
         world = se3.inverse(world[0, rig.robot.body(base)]) @ world
     loaded = rig.loaded[0]
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in rig.streams)
-    found = _surfaces(loaded.robot, mounts, body_mounts(loaded.priors), rig.robot.body_names)
-    return world.detach().cpu().double().numpy(), found
+    names = rig.robot.body_names
+    found = _surfaces(loaded.robot, mounts, body_mounts(loaded.priors), names, CELL)
+    return world.detach().cpu().double().numpy(), found, rig.robot.body_names
 
 
 def scenes_from_shard(
@@ -175,7 +207,7 @@ def scenes_from_shard(
         if episodes is not None and number not in episodes:
             continue
         part = table.take(np.flatnonzero(index == number))
-        world, found = body_poses(dataset, number)
+        world, found, names = body_poses(dataset, number)
         yield Scene(
             dataset=dataset,
             episode=int(number),
@@ -184,6 +216,7 @@ def scenes_from_shard(
             world_from_body=world,
             surfaces=found,
             effectors=effector_points(part, layout),
+            body_names=names,
         )
 
 

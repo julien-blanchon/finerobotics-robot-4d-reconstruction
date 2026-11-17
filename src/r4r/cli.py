@@ -1975,6 +1975,9 @@ class Silhouette:
     # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
     # gripper whose real shape differs from the drawn one
     exclude: str = ""
+    # A body whose subtree is refit per setup with the camera (a second arm's base, e.g.
+    # 'right_base_link'): written under the setup's `bodies`
+    free_body: str = ""
     # Stop after this many setups (0: all)
     limit: int = 0
     # Fit again the setups a previous run flagged
@@ -1989,12 +1992,15 @@ class Silhouette:
 
     def run(self) -> None:
         import json
+        import math
         import time
 
         import pyarrow.parquet as pq
+        import torch
 
         from r4r.data.lerobot import _root
         from r4r.data.priors import episode_table_path
+        from r4r.geometry import se3
         from r4r.plan import MIN_SETUP
         from r4r.rago import segment, silhouette
         from r4r.rago.station import distinct, samples
@@ -2025,7 +2031,7 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig(exclude=self.exclude)
+        config = silhouette.SilhouetteConfig(exclude=self.exclude, free_body=self.free_body)
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()
@@ -2067,10 +2073,20 @@ class Silhouette:
             )
             checked = scoring or fitting
             found = silhouette.scored(
-                [x.frames for x in checked], fit.pose, fit.focal, checked[0].geoms, config
+                [x.frames for x in checked],
+                fit.pose,
+                fit.focal,
+                checked[0].geoms,
+                config,
+                fit.body,
             )
             arms, spread = silhouette.arms_seen(
-                [x.frames for x in fitting + scoring], fitting[0].arm, fit.pose, fit.focal, config
+                [x.frames for x in fitting + scoring],
+                fitting[0].arm,
+                fit.pose,
+                fit.focal,
+                config,
+                fit.body,
             )
             flagged = (
                 found.precision < config.pass_precision
@@ -2106,8 +2122,27 @@ class Silhouette:
                     "flagged": flagged,
                 },
             }
+            block: JsonObject = {"cameras": {self.camera: values}}
+            first = fitting[0]
+            if fit.body is not None and first.free_world is not None and not flagged:
+                # parent_from_body = offset @ C; the world pose W = (parent·offset) @ C moved by
+                # the fitted correction B: C' = C @ W⁻¹ @ B @ W
+                world = first.free_world.double()
+                assert first.free_prior is not None
+                corrected = first.free_prior @ torch.linalg.inv(world) @ fit.body @ world
+                moved = float(torch.linalg.norm(fit.body[:3, 3]))
+                turned = math.degrees(float(se3.so3_log(fit.body[:3, :3]).norm()))
+                print(f"  {self.free_body}: moved {moved * 100:.1f} cm, turned {turned:.1f} deg")
+                block["bodies"] = {
+                    self.free_body: {
+                        **pose_fields(corrected),
+                        "position_range": 0.01,
+                        "orientation_range_deg": 1.0,
+                        "fitted": {"from": "r4r silhouette --free-body"},
+                    }
+                }
             if self.write:
-                _write_station(root, name, {"cameras": {self.camera: values}})
+                _write_station(root, name, block)
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values

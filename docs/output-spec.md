@@ -200,7 +200,16 @@ Quality and provenance, not features. The file can be dropped later.
 - **Per episode, `corrections`** (`null` unless `r4r correct` ran before the merge): per
   corrected camera, `degrees` (the rotation found from the robot parts in its images), `parts`
   and `frames` (the evidence), `applied` (whether it passed the gate and moved the camera's pose
-  column) and, when it did not, `reason`.
+  column) and, when it did not, `reason`. With `r4r correct --arms`, there is also one entry per
+  wrist camera and arm seen, `<camera>:<arm>`:
+  - `arm`, `parts` and `frames`;
+  - `degrees`, `split_deg` (the gap between the odd-frame and even-frame solves) and `own`
+    (the end effector turned with the camera), or, with `--arm-mode shift`, `shift_m` and
+    `split_m`;
+  - `applied`, and `reason` when not applied.
+
+  An applied turn moves `observation.camera.<camera>.pose` and `observation.ee.<own>.pose`
+  of that episode. An applied shift moves `observation.ee.<arm>.pose`.
 
 ## Packaging (`r4r merge`)
 

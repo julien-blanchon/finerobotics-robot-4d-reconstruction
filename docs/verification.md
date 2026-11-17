@@ -1578,6 +1578,77 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## AgiBot G1: per-episode correction of the other arm in the hand views, `r4r correct --arms` (2026-11-18)
+
+The hand views see the other arm 1-3.5 cm off, differently in each episode (next section). This
+lane added an opt-in per-episode correction to `r4r correct` and validated it on the checked hand
+clicks of samples 1-3 and of a fourth fresh sample. **Neither variant is adopted for G1.** The
+code stays, opt-in and off by default.
+
+**Method** (`src/r4r/checks/arms.py`, run by the GPU pool `src/r4r/checks/correct_pool.py`):
+- `r4r correct <dataset> out/ --arms hand_left:right hand_right:left [--no-head]
+  [--arm-mode rotate|shift]`.
+- Per wrist camera, a part classifier, the same as the head's. Here these are the two hand
+  classifiers trained earlier on 35 non-click episodes (`verify/g1corr/hand/parts`).
+- On 12 frames where the other arm's end effector is in the view, the other arm's bodies are
+  aligned to their probability maps.
+- `shift`: a translation of the other arm (episode frame, prior 3 cm), applied when the solves
+  on the odd and even frames agree within 1.5 cm and it is at most 4 cm (`--max-shift`). It
+  moves `observation.ee.<arm>.pose`.
+- `rotate` (default): a rotation of the wrist camera (`parts.refine`, prior 3°), applied when
+  the odd and even solves agree within 1° and it is at most 6°. The camera's own end effector
+  turns with it, so the own jaws keep their place in the wrist view. It moves
+  `observation.camera.<camera>.pose` and `observation.ee.<own>.pose`.
+- The DINO pass is batched per camera on the GPU, as for the head.
+
+**Validation.** Before = the head-corrected shard (`r4r correct`), in-sync episodes only. After =
+the same shard after `--no-head --arms`.
+- No parameter is fitted on clicks: the classifiers come from other episodes, and the gates
+  were set before the fourth sample. So all four samples are held out, and a leave-episode-out
+  split adds nothing.
+- `rotate` was made the default after the `shift` result on samples 1-3. Sample 4 is the only
+  one that is held out for that choice too.
+- Sample 4: 40 episodes (seed 20261121), none in an earlier set, 32 in sync. 77 targets: two
+  per hand camera on the other arm, and one top_head target in each episode with an applied
+  turn. A separate blind-reader agent read them (`pass1` / `pass2`, nothing drawn) and checked
+  them: 48 read, then 33 ok, 7 moved, 2 off and 6 skipped. That leaves 40 clicks, 28 of them on
+  hand views.
+
+Median px, before → after. "Corrected" = the click's arm and view were corrected in that episode
+(for top_head, any applied correction in the episode). Paired change: median, bootstrap 95 % CI.
+
+| mode | clicks | samples 1-3 | sample 4 (fresh) | 1-4 corrected only: paired, better / worse > 2 px |
+|---|---|---|---|---|
+| shift | hands | 15.4 → 15.8 (n 31) | 19.9 → 18.2 (n 28) | 18.7 → 16.5 (n 37): +0.0 [−3.8, +1.6], 17 / 11 |
+| shift | top_head | 13.5 → 15.7 (n 44) | 15.5 → 16.2 (n 12) | 12.1 → 18.1 (n 26): **+5.3 [+0.7, +9.5], 3 / 16** |
+| rotate | hands | 15.4 → 15.2 (n 31) | 19.9 → 20.0 (n 28) | 20.1 → 19.1 (n 28): −0.6 [−1.7, +0.9], 8 / 7 |
+| rotate | top_head | 13.5 → 14.0 (n 44) | 15.5 → 12.7 (n 12) | 14.9 → 13.0 (n 21): +0.0 [+0.0, +0.1], 4 / 2 |
+
+- *Shift.* It brings the hand views closer, 17 better against 11 worse. But the same arm
+  moves off in the head view: 16 worse against 3 better, and on samples 1-3 the shifted arms
+  went from 12.3 to 20.8 px in top_head. The arm is where the head sees it, so the shift
+  trades one camera for another. The hand-view error is not the arm's position in the world.
+- *Rotate.* It turns the wrist camera with its gripper, the reading that fits a sound arm in
+  the head view. It changes almost nothing:
+  - hand views −0.6 px with a CI across zero;
+  - top_head unchanged (the own gripper moves by angle × distance, a few mm);
+  - on the fresh sample, hand views where the turn was applied went 12.0 → 14.4 (n 10,
+    3 better / 4 worse).
+- *Gate.* The odd and even frames disagree in most episodes. With rotate on sample 4, 49 of 80
+  camera-episodes were kept for that reason and 21 were applied. The other arm's parts are seen
+  in few frames, small and often occluded or blurred, and the 12-frame evidence does not pin a
+  per-episode correction down.
+
+**Cost** (`--workers 3`, local GH200 slot; on sample 4 the GPU was shared with other jobs at
+100 % utilisation):
+- GPU: 0.018-0.030 GPU-s per episode (both hand cameras; 0.59-1.18 GPU-s per 30-40 episodes).
+- CPU: 2.9-3.1 worker-s per episode (decoding the 2 × 12 frames, body maps, alignment and three
+  solves per camera). The wall time is 17-33 s for 30-40 episodes.
+- At G1 scale (171,013 episodes), that would be about 150 CPU-h and 1 GPU-h. It is not
+  scheduled.
+
+Per-sample logs, click sets and scores are in `archives/g1-arms-2026-11-18.tar`.
+
 ## AgiBot G1 hands and the head pitch on a third fresh sample (2026-11-18)
 
 A third fresh sample: 40 episodes of g1-cohort-04 (seed 20261120), none in any earlier set.

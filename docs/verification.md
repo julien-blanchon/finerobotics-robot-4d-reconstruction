@@ -1570,6 +1570,72 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## Click audit: blind re-check of the click sets behind the main verdicts (2026-11-18)
+
+The G1 fresh-sample clicks turned out misread (below). Every verdict rests on agent clicks, so
+15 random clicks (seed 0) of each set behind a large verdict were re-checked blind with
+`r4r.viz.reader` (`check`): a zoom centred on the old click, marked by a small circle, a
+lettered fine grid, nothing of the reconstruction drawn. Per click: `ok` (the circle is on the
+fingertip), a moved cell (the tip is elsewhere in the zoom: the corrected click), `off` (not on
+a tip, and no tip found in the zoom) or `skip` (not judgeable: tip hidden, blurred, or which tip
+is meant unclear).
+
+A first attempt, finding the tip from nothing (`pass1` / `pass2`: full frame with a lettered
+coarse grid, then a lettered zoom), failed for a different reason: without a drawing, a blind
+reader cannot tell a robot's left arm from its right in most top views, nor which jaw a click
+set used; on abc-640 the re-reads were mostly on another tip (median 45 px from the old clicks,
+with the old clicks on a tip in 9 of 13 judged). Checking a given click is reliable; finding a
+named tip blind is not.
+
+| set (verdict) | ok | moved (median) | off | skip | wrong / judged | old median → checked median (px at 512) |
+|---|---|---|---|---|---|---|
+| abc-640 (fail 17.4) | 9 | 1 (14 px) | 3 | 2 | 4 / 13 | 20.5 → 21.7 |
+| abc-848 (17.0, close) | 11 | 0 | 1 | 3 | 1 / 12 | 17.0 → 16.1 |
+| DROID heldout2 (7.0 at 320) | 7 | 0 | 0 | 8 | 0 / 7 | unchanged (8 skipped: 320×180 frames too small to judge at this zoom) |
+| FineART stations (cam_high) | 11 | 2 (14 px) | 2 | 0 | 4 / 15 | 55.2 → 74.0 (sample of the station-fit clicks, scored on their stored drawings) |
+| G2 cohort-01 facing (8.2) | 12 | 0 | 1 | 2 | 1 / 13 | 6.8 → 7.7 |
+| SharpaDex facing (6.7) | 13 | 0 | 0 | 2 | 0 / 13 | unchanged 5.4 |
+| PrimeBot facing (23.4, fail) | 15 | 0 | 0 | 0 | 0 / 15 | unchanged 8.9 |
+| LingYu set5 (arm base) | 6 | 2 (28 px) | 5 | 2 | 7 / 13 | 15.2 → 15.6 (n 15 → 10) |
+| G1 fresh sample 1 (40 clicks) | 29 | 6 | 0 | 5 | 6 / 35 | see below |
+| G1 fresh sample 2 (24 clicks) | 5 | 9 | 9 | 1 | 18 / 23 | see below |
+
+- **Trustworthy as clicked:** SharpaDex, PrimeBot (its fail stands), G2 cohort-01 and abc-848
+  (≤ 1 wrong click in 12-15; medians move < 1 px).
+- **Weak:** LingYu set5 (7 of 13 judged clicks off or moved, several on the background next to
+  the jaw) and abc-640 (4 of 13). Their verdicts (LingYu fail; abc-640 fail) do not change, but
+  the numbers should not be quoted to ±2 px.
+- **FineART:** 4 of 15 wrong; the scored error of this sample grows (55 → 74 px) because the
+  dropped clicks were the near ones. The station-fit clicks are a fitting set, not the held-out
+  validation; that verdict needs its own re-check.
+- **DROID:** half of the targets were not judgeable at this zoom (320×180 frames); the 7 judged
+  were all on the tip.
+- **G1 sample 2** was clicked from 160 px crops and is mostly wrong (18 of 23); sample 1, the
+  same procedure one round earlier, is mostly right (6 of 35 wrong). The misreads are a
+  procedure failure (reading coordinates off grid labels), not one camera.
+
+**G1 cohort-04 with checked clicks** (moved clicks replaced, `off` dropped; in-sync episodes):
+
+| sample | clicks | as reconstructed | `r4r correct` | `r4r correct` + 1.75° pitch |
+|---|---|---|---|---|
+| 1 (30 eps) | in sync 32 (19 eps) | 14.7 | 14.0 (66 % ≤ 15) | — |
+| 1 | top_head 17 | 17.7 | 13.0 (p90 18.5) | 9.0 (fitted here) |
+| 1 | hands 15 | 14.5 | 14.5 | 14.5 |
+| 2 (30 eps) | in sync 13 (12 eps) | 18.4 | 19.3 | 18.4 |
+| 2 | top_head 8 | 13.8 | 15.9 | **12.1** (held out) |
+| 2 | hands 5 | 26.8 | 26.8 | 26.8 |
+
+- The top_head pitch is fitted on sample 1's checked clicks (+1.75° about the camera x axis on
+  top of `r4r correct`; the same value as on the unchecked clicks) and tested on sample 2, which
+  no fit saw: top_head 15.9 → 12.1 px (n 8). The pitch is not written to any prior: `r4r
+  correct` has no bias option on main; n 8 held-out is thin.
+- G1 overall: 14.0 px in sync on sample 1 (n 32), 19.3 on sample 2 (n 13), driven by the hand
+  views of the other arm (26.8 px on sample 2, n 5). G1 stays **not confirmed under the bar**;
+  the hands are the blocker.
+
+Archive: `/e/project1/reformo/blanchon1/archives/click-audit-2026-11-18.tar` (per set the
+targets, the check sheets, the answers and the scores; the G1 shards' click files and scripts).
+
 ## AgiBot sync flags: windowed time offsets, the G2 lag and a fresh G1 sample (2026-11-17)
 
 `r4r check` flags ~21 % of G1 cohort-04 and ~29 % of G2 cohort-01 episodes as state/video
@@ -1639,10 +1705,17 @@ reconstructed with main's priors; `r4r correct` with the cached classifier (trai
 arm in one hand view per episode; 20 targets skipped: tip hidden, out of view, or the arm not in
 the hand view), from 160 px crops centred near the drawn tips.
 
+**Unconfirmed (2026-11-17, evening).** These clicks were read off gridded crops by counting grid
+labels, and the readings are unreliable: overlaid on the full frames, several clicks sit 20-80 px
+from the real tip while the drawn tip is on it (73854, 52451-type misreads); a second fresh
+30-episode sample clicked the same way gave 31.7 px for the same reason. The table below is kept as
+a record only. Re-scored with blind-checked clicks in "Click audit" above: in sync 14.0 px (top_head
+13.0, hands 14.5) on this sample, 19.3 px on the second; not confirmed under the bar.
+
 | clicks | without correction | with `r4r correct` |
 |---|---|---|
 | all, 40 on 24 episodes | 19.9 px (42 % ≤ 15) | 15.0 px (50 %) |
-| in sync, 36 on 20 episodes | 15.8 px (47 %) | **14.8 px** (56 %) |
+| in sync, 36 on 20 episodes | 15.8 px (47 %) | 14.8 px (56 %), unconfirmed |
 | in sync, top_head 19 | 20.7 px (42 %) | **14.9 px** (58 %), p90 31 → 20 |
 | in sync, hands 17 | 14.8 px (53 %) | unchanged |
 

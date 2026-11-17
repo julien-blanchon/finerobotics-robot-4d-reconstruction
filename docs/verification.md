@@ -749,6 +749,33 @@ The same check applies to any dataset whose per-episode records come in families
 **Hours at ~15 px:** galaxea-open-world (484 h) and realsource-world (341 h) join the 276 h
 above: about 1,100 h.
 
+### Lane H: small real datasets (2026-11-17)
+
+Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other
+lanes of the night (HSR, AgiBot, ABC/YAM, OpenNeoData, robocoin lane02/5b28/aloha, xvla, Kuavo,
+lane104, DROID, FineART/Kai0/Full Folding/RoboBrain-X0/PrimeBot/G1 children's table). By hours,
+the "ready" ones without a held-out score came first: deco50/body35 (45 h), aist-bimanip
+schema-01 (46 h, partial), community-v3 unitree-z1-single (9 h), deco50/core28 (5 h). Per
+dataset: 10 episodes by `clicks sample` (seed 17), `r4r reconstruct --uncalibrated nan`, sheets
+by `clicks make`, one visible fingertip or jaw tip clicked per target (hidden or ambiguous
+skipped), `clicks score`. Work files: `r4r-cache/onboarding/laneH/<tag>/`; click sets
+`verify/clicks/deco50__body35.json`, `deco50__core28.json`, `community-v3__unitree-z1-single.json`;
+untouched overlays (`r4r show --random --seed 0`): `report-2026-11-17/overlays/<tag>.png`.
+
+| dataset | h | n (skipped) | median / p90 px | % width | verdict | finding |
+|---|---|---|---|---|---|---|
+| deco50/body35 | 45 | 9 (1) | 31.1 / 51.1 | 6.1 | fails (was "ready") | the error follows the neck: click − drawn dv is −60 px at head pitch 0.36-0.39 and +10 to +26 px at 0.66-0.72 (~290 px/rad at f 280). In the untouched overlay (episode 3168) a yaw step of 0.42 rad moves the room by ~0.25 rad, so the image moves less than the recorded `head.qpos` (gain ~0.6, or the head lags the state). The rig episodes span pitch 0.34-0.85 and absorbed a mean. Overlay: hands drawn ~15-25 px (at 256) below the real ones |
+| deco50/core28 | 5 | 10 (0) | 33.3 / 64.6 | 6.5 | fails (was "ready") | same pattern; one 146 px click is probably the other arm (the "left" target's hand appears on either side of the image) |
+| community-v3 unitree-z1-single | 9 | 9 (1) | 27.4 / 40.3 | 5.3 | fails | top camera solved per episode (light route, 17 s per episode); 5 of 9 jaws 14-17 px, 4 at 27-44 px with no common direction. Overlay (episode 601): arm on the real one at two of four moments, offset at the start and end |
+| aist-bimanip/schema-01 | 46 | — | — | — | not scored | no camera calibrated in the priors (focals unknown, cam_high only a start, right base not placed): every episode fails `reconstruct`, `show --random` found nothing to draw after 20 draws |
+
+No fix was applied: the cheapest candidate, deco50's neck (a scale or lag on `head.qpos`
+26/27), needs a rig over episodes spanning the neck range with the neck gain free, which did
+not fit in the night. **Hours passing from lane H: 0** (deco50 50 h and z1 9 h fail; schema-01
+is not calibrated). Not reached tonight, by hours: rdt-ft-data (30 h, 44 px: cam_high per
+room), robocoin lane21 (22 h, 43/57 px), humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px),
+robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

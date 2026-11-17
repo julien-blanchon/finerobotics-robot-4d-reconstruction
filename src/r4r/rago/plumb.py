@@ -103,7 +103,7 @@ def edge_chains(gray: np.ndarray, config: PlumbConfig) -> list[np.ndarray]:
     edges[:b], edges[-b:], edges[:, :b], edges[:, -b:] = 0, 0, 0, 0
     neighbours = cv2.filter2D(edges, cv2.CV_16S, np.ones((3, 3), np.float32), borderType=0)
     edges[(neighbours > 3) & (edges > 0)] = 0
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
     keep = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= config.min_length)
     keep = keep[keep > 0]
     if len(keep) == 0:
@@ -198,10 +198,18 @@ def _pieces(
     pieces.sort(key=len, reverse=True)
     pieces = pieces[: config.max_chains]
     pixels = torch.from_numpy(np.concatenate(pieces)) if pieces else torch.zeros(0, 2)
-    index = torch.cat([torch.full((len(p),), i) for i, p in enumerate(pieces)]) if pieces else (
-        torch.zeros(0, dtype=torch.long)
+    index = (
+        torch.cat([torch.full((len(p),), i) for i, p in enumerate(pieces)])
+        if pieces
+        else (torch.zeros(0, dtype=torch.long))
     )
-    spread = torch.tensor([float(np.linalg.svd(p - p.mean(0), compute_uv=False)[0]) / math.sqrt(len(p)) for p in pieces], dtype=torch.float64)
+    spread = torch.tensor(
+        [
+            float(np.linalg.svd(p - p.mean(0), compute_uv=False)[0]) / math.sqrt(len(p))
+            for p in pieces
+        ],
+        dtype=torch.float64,
+    )
     weight = torch.tensor([float(len(p)) for p in pieces], dtype=torch.float64)
     return _Chains(pixels.double(), index, spread, weight, len(pieces))
 
@@ -237,7 +245,7 @@ def fit_lens(
     intrinsics: Tensor[[*Mat3x3]],
     distortion: Tensor[[*K1K2K3K4]],
     fisheye: bool,
-    config: PlumbConfig = PlumbConfig(),  # noqa: B008  # frozen
+    config: PlumbConfig = PlumbConfig(),
 ) -> PlumbFit:
     """The lens that straightens `chains` (pixels of the image `intrinsics` describes), from
     `distortion` (k1..k4; a pinhole's fourth stays 0) and the focal in `intrinsics`."""
@@ -274,7 +282,13 @@ def fit_lens(
             [theta], max_iter=config.iterations, line_search_fn="strong_wolfe"
         )
 
-        def closure() -> Tensor[[]]:
+        # This round's optimiser, pieces and parameters, bound explicitly (LBFGS calls the
+        # closure only within this iteration's `step`)
+        def closure(
+            optimiser: torch.optim.LBFGS = optimiser,
+            pieces: _Chains = pieces,
+            theta: Tensor[[int]] = theta,
+        ) -> Tensor[[]]:
             optimiser.zero_grad()
             loss = objective(pieces, theta)
             loss.backward()
@@ -340,7 +354,9 @@ def undistorted_view(
     height, width = image.shape[:2]
     focal = (width / 2) / math.tan(math.radians(fov_deg) / 2)
     ys, xs = np.mgrid[0:height, 0:width].astype(np.float64)
-    local = np.stack([(xs - (width - 1) / 2) / focal, (ys - (height - 1) / 2) / focal, np.ones_like(xs)], -1)
+    local = np.stack(
+        [(xs - (width - 1) / 2) / focal, (ys - (height - 1) / 2) / focal, np.ones_like(xs)], -1
+    )
     pixels = camera.project(
         intrinsics.double(),
         torch.from_numpy(local.reshape(-1, 3)),

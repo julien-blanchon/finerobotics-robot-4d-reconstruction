@@ -93,7 +93,9 @@ def pinhole_warp(
     virtual = (2 * math.ceil(half_h) + 1, 2 * math.ceil(half_w) + 1)
     vh, vw = virtual
     ys, xs = np.mgrid[0:vh, 0:vw].astype(np.float64)
-    local = np.stack([(xs - (vw - 1) / 2) / focal, (ys - (vh - 1) / 2) / focal, np.ones_like(xs)], -1)
+    local = np.stack(
+        [(xs - (vw - 1) / 2) / focal, (ys - (vh - 1) / 2) / focal, np.ones_like(xs)], -1
+    )
     pixels = camera.project(k, torch.from_numpy(local.reshape(-1, 3)), distortion, fisheye).numpy()
     pixels = pixels.reshape(vh, vw, 2)
     # A polynomial lens folds back far outside its field: keep rays within the edge angle

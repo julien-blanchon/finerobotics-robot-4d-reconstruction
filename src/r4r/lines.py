@@ -88,7 +88,9 @@ class Lines:
         start[: len(given)] = torch.tensor(given, dtype=torch.float64)
 
         def fit(subset: list[int]):  # noqa: ANN202  # PlumbFit
-            return fit_lens([c for e in subset for c in chains[e]], intrinsics, start, fisheye, config)
+            return fit_lens(
+                [c for e in subset for c in chains[e]], intrinsics, start, fisheye, config
+            )
 
         whole = fit(episodes)
         halves = [fit(episodes[0::2]), fit(episodes[1::2])]
@@ -99,14 +101,20 @@ class Lines:
             f"{whole.chains} straight chains; median chain residual {whole.before_px:.3f} -> "
             f"{whole.after_px:.3f} px"
         )
-        print(f"  k = {np.round(whole.distortion.numpy(), 4).tolist()} (priors: {prior.distortion})")
+        print(
+            f"  k = {np.round(whole.distortion.numpy(), 4).tolist()} (priors: {prior.distortion})"
+        )
         print(f"  std (Gauss-Newton) {np.round(whole.distortion_std[free].numpy(), 4).tolist()}")
         for name, h in zip(("even", "odd"), halves, strict=True):
-            print(f"  {name} episodes: k {np.round(h.distortion[free].numpy(), 4).tolist()}"
-                  f" ({h.chains} chains)")
+            print(
+                f"  {name} episodes: k {np.round(h.distortion[free].numpy(), 4).tolist()}"
+                f" ({h.chains} chains)"
+            )
         if self.free_focal:
-            print(f"  focal {whole.focal:.2f} ± {whole.focal_std:.2f} px; halves "
-                  f"{halves[0].focal:.2f} / {halves[1].focal:.2f}")
+            print(
+                f"  focal {whole.focal:.2f} ± {whole.focal_std:.2f} px; halves "
+                f"{halves[0].focal:.2f} / {halves[1].focal:.2f}"
+            )
         if self.views is not None:
             self.views.mkdir(parents=True, exist_ok=True)
             for i, (e, image) in enumerate(images[:: max(len(images) // 8, 1)]):

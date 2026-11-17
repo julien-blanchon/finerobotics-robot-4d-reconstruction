@@ -343,9 +343,17 @@ r4r preview DATASET check.mp4 --episode E                           # a held-out
 - Seeds: the setup's own prior and up to `--seeds` calibrated setups. With one arm in view, a
   mirrored camera fits the other arm. The prior on the departure from the seed (0.3 m / 20°)
   is what stops it, so give a seed on the right side.
-- Every written setup carries `fitted.iou` and `fitted.precision` (held-out frames). Under
-  `pass_iou` (0.5) the setup is flagged and written as a start only. Read the overlays of the
-  flagged setups and of a sample of the passing ones.
+- Every written setup carries:
+  - `fitted.iou` and `fitted.precision` (held-out frames);
+  - `fitted.arms` and `fitted.spread`;
+  - `fitted.scatter_cm`: the median distance of each episode's own camera to the setup's.
+
+  The setup is flagged and written as a start only when IoU is under 0.5, scatter is over
+  3 cm (the best predictor of bad clicks), or one arm is seen in one place. Read the overlays
+  of the flagged setups and of a sample of the passing ones.
+- Neither sampling more episodes nor splitting setups by per-episode cameras lowered the
+  click error (verification, "Mixed placements and run-to-run spread"). A single episode's
+  camera scatters 2-5 cm, about as much as the placement changes to detect.
 
 #### A mount per setup from the robot's parts: `r4r mount`
 

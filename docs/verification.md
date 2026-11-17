@@ -1021,6 +1021,86 @@ median click error over the setup's clicks:
   node at load ~180). No video is decoded beyond the 18 frames.
 
 
+### Mixed placements and run-to-run spread (2026-11-17)
+
+Every clicked setup was fitted again from 12 sampled episodes. Per setup (`split.py`,
+`agree.py` in the scratch folder):
+- two fits on disjoint halves of 6 episodes each, and their disagreement ΔAB;
+- the pooled camera on all 12;
+- each episode (the click episodes included) refined alone from the pooled camera;
+- those per-episode cameras clustered at 3 cm / 2°;
+- the geometric background shift between episodes (`r4r.data.placements`).
+
+Clicks are scored against either arm.
+
+| | lane02 (28 setups, 73 clicks) | 5b28 Piper (19 setups, 35 clicks) |
+|---|---|---|
+| pooled camera, 12 episodes: clicks median | 29.9 px (6 episodes: 30.2) | 19.8 px (6 episodes: 20.7) |
+| setups ≤ 15 / ≤ 25 / > 40 px | 5 / 9 / 12 | 5 / 13 / 2 |
+| click episode's own camera / its cluster's camera | 30.9 / 30.4 px | 17.7 / 16.2 px |
+| ΔAB, typical (good setups) | 1.7-3.8 cm, 1-4.6° | 1.1-2.5 cm, 1.6-3.8° |
+| setups with ΔAB ≤ 2 cm and 1.5° | 1 (18 px) | 1 (44 px) |
+| AUC vs bad setups (median click > 25 px): ΔAB / per-episode scatter / background shift / IoU | 0.72 / **0.85** / 0.47 / 0.43 | 0.54 / **0.65** / 0.63 / 0.43 |
+
+- **More episodes don't help.** 12 episodes instead of 6 leave the medians where they were.
+  Each half's camera moves 2-5 cm with its sample even on setups whose clicks are at 10 px. So
+  the fit's own spread is about the size of the placement changes to detect, and "two disjoint
+  samples agree within 2 cm / 1.5°" ships 1 setup per dataset.
+- **Splitting doesn't help either.** One episode's camera (3 frames) scatters 2-5 cm around
+  the setup's. Its clusters are mostly singletons, and the click episodes' own or cluster
+  cameras are no better than the pooled one on lane02. On 5b28 they are slightly better
+  (16-18 vs 20 px): some stations mix placements there, but not enough to fix with this noise.
+- **lane02 has no background texture.** The geometric background shift finds no matches on
+  most of its white-board scenes, so it can't split or check them.
+- **The per-episode scatter is the best quality flag.** It is now the CLI's gate
+  (`pass_scatter` 3 cm). At 3 cm, lane02 keeps 7 of 28 setups at 16.1 px (n 24), with 2 over
+  40 px. IoU (AUC 0.43) and halves agreement do worse.
+- **What limits accuracy is the fit itself.** The thin mesh against the real arm with its
+  cables and the 3 frames per episode bound it, not the setup definition.
+
+**aloha focal.** There is no recorded source. Upstream OpenNeoData aloha videos are 640×480
+(the delivery resizes uniformly to 512×384, no aspect change), and the repository holds no
+calibration file. A shared-focal scan over four setups (380-700 px, every setup refitted)
+moves the summed silhouette loss by only 2.12-2.17, so silhouettes don't measure it.
+
+A rig on setup auto-5383 (episodes 5383 5473 5518 5608, stride 10, focal free ±30 %, pose
+±10 cm / 10° about its silhouette camera, no picks; `rig/aloha_5383.log`) gives a focal of
+335 px:
+- median 1.18 px, 96 % inliers;
+- but the wrist focals drift to 291-311 px (250 held elsewhere), and its two groups disagree
+  on the right base by 12 cm / 5°.
+
+The free-pose rigs on sessions 1000-1002 gave 335-353 px with wrist focals equally off.
+
+### Setups rewritten with the scatter gate (2026-11-17)
+
+`r4r silhouette --write` (10 episodes, 2 held, the 3 cm scatter gate) was run again on every
+clicked setup. Per-setup medians against the held-out clicks (`g_*.log`, `g_*.score`;
+`gauc.py` for the AUC of each check, bad: median click > 25 px):
+
+| dataset | setups | clicks median (before: CLI run of 2026-11-16) | passing setups: clicks median, ≤ 15 / > 40 px | flagged setups' clicks | AUC scatter / IoU / precision |
+|---|---|---|---|---|---|
+| lane02 | 28 | 25.4 px, n 73 (30.2) | 2: **12.8 px** (n 7), 2 / 0 | 30.8 px | **0.87** / 0.54 / 0.66 |
+| 5b28 Piper (silhouette setups; 3 rig/station cameras restored) | 17 | 19.5 px, n 31 (20.7) | 5: **12.6 px** (n 13), 3 / 0 | 23.9 px | **0.85** / 0.70 / 0.27 |
+| aloha (focal 500) | 7 | 53.7 px, n 7 (59.4) | 0 | 53.7 px | 0.83 / 0.83 / 0.58 (4 bad of 7) |
+
+- **The gate passes few setups, and those are at the bar.** On lane02, the four setups at ≤ 3.1 cm
+  scatter are all at ≤ 15 px. Between 3.4 and 4 cm, 5-69 px are mixed.
+- On 5b28, auto-9027 (a station camera from auto-6505, not a silhouette fit) is at 52 px. When
+  refitted, it passed with two arms seen over only 0.11 of the diagonal. In the overlay
+  (episode 9100), the drawn gripper sits ~50 px up-left of the real one in the one moment the
+  arm is in view.
+- **aloha: the rig's focal doesn't help.** The same masks at 335 px give 77.0 px against 53.7
+  at 500 px (one click per setup). Every setup is flagged at either focal (scatter 2.4-14 cm, or
+  precision 0.66 on auto-5383), and 500 px is written. aloha stays unsolved. In its third
+  view the arms enter only at the corners (episode 5500), so the camera is weakly pinned.
+- **Overlays read** (`r4r preview`, 3-4 moments): lane02 3900 (passing auto-3886) has both
+  arms on the real ones. lane02 8000 (flagged auto-7989, 116 px) has the arms close at
+  mid-episode, and its error comes from clicks at the image edge. 5b28 17817 (passing
+  auto-17757): the arm is in view only at the right edge, on the real one.
+- **Not done: a pooled DINO term** as a second signal (the HSR method). No `r4r mount` is on
+  main, and the HSR scripts would need the classifier rebuilt for Piper/Cobot Magic parts.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

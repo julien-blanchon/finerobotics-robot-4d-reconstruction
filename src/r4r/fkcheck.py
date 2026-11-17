@@ -701,6 +701,7 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
     )
     tool_pose = _pose(record.tool) @ fitted.delta_tool
     stats = _stats(fitted, keep, arm.rotation)
+    as_configured = _stats(as_is, torch.ones_like(keep), arm.rotation)
     with_offsets = _stats(joint, keep, arm.rotation)
     return ArmReport(
         name=arm.name,
@@ -709,7 +710,7 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         dropped=int((~keep).sum()),
         rotation=arm.rotation,
         model_test_deg=_median_p90(test),
-        configured=_stats(as_is, torch.ones_like(keep), arm.rotation),
+        configured=as_configured,
         frame_tool=stats,
         frame=_pose_fields(frame_pose),
         tool=_pose_fields(tool_pose),
@@ -724,7 +725,8 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         with_offsets=with_offsets,
         groups_tool_spread=tool_spread,
         lags=lags,
-        verdict=_verdict(stats, with_offsets, offsets, arm.rotation) + _lag_note(stats, lags),
+        verdict=_verdict(stats, with_offsets, offsets, arm.rotation, as_configured)
+        + _lag_note(stats, lags),
     )
 
 
@@ -733,9 +735,14 @@ def _verdict(
     with_offsets: dict[str, float],
     offsets: dict[str, JointOffset],
     rotation: bool,
+    *also: dict[str, float],
 ) -> str:
-    exact = stats["position_median_mm"] < EXACT_MM and (
-        not rotation or stats["rotation_median_deg"] < EXACT_DEG
+    """The verdict; `also`: other fits (the block as configured) that count for exactness."""
+
+    exact = any(
+        s["position_median_mm"] < EXACT_MM
+        and (not rotation or s["rotation_median_deg"] < EXACT_DEG)
+        for s in (stats, *also)
     )
     found = [n for n, o in offsets.items() if o.significant and o.consistent]
     better = with_offsets["position_median_mm"] < (1 - IMPROVEMENT) * stats["position_median_mm"]

@@ -2567,9 +2567,57 @@ by camera: camera_top 12.5 px (n 13), camera_top_right 22.4 px (n 8). Checked in
   on the 4 earlier pairs), depth within 0.5 cm.
 - The earlier split was confounded by arm: most earlier camera_top_right targets were the right
   arm reaching, most camera_top ones the left arm. Right-arm clicks are ~15-17 px in both eyes.
-- Verdict: the right eye's calibration is not the fault; the r1lite datasets pass at the bar,
-  borderline (14.8 px, n 48). The remaining error is the right arm (about 2 cm at the tip).
+- Verdict: the right eye's calibration is not the fault; the r1lite datasets **pass, at the bar**
+  (14.8 px, n 48: a marginal pass, not a comfortable one). The remaining error is the right arm
+  (about 2 cm at the tip).
 
+
+**Per-dataset fits from checked own-arm clicks (2026-11-18).** Camera and/or arm bases, model by
+leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`; details in the records):
+
+| dataset | calibration clicks | LOEO choice | fresh n | fresh: none → choice | decision |
+|---|---|---|---|---|---|
+| dreamdojo whole-body (ego) | 30 (23 episodes) | both bases | 26 | 15.9 → 14.7 | not written (7 % gain) |
+| robocoin lane103 (cam_head) | 14 (10 right) | right base | 18 | 34.1 → 26.3 | not written (23 % gain, far above the bar) |
+
+- dreamdojo is at about 15.9 px on checked own-arm clicks.
+- lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on
+  14 clicks cannot select it.
+
+**xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
+redrawn:
+- **Left arm:** 43.8 px reaching (n 4, mean (−26, −31) px), 33.2 px in the other-arm role (n 4,
+  (−20, −15)).
+- **Right arm:** 15.6 px (n 3) and 4.7 px (n 2).
+
+The constant offset remains on the left arm only, in both roles: a left-arm or left-base error, not a
+reaching effect. The fix moved the right side. Clicks of the first round, not re-checked.
+
+**LingYu wrists, own and far arm (2026-11-18).** Handed over: 30 targets on 15 fresh episodes of
+8 roots (`r4r-tmp-lyw/s11`), each wrist target paired with the camera's own gripper at the same
+frame; 32 more on 16 new episodes (seed 12). Read blind on sheets with the full wrist frame beside
+the zoom (two passes), check pass, arm identity (all identified clicks on the target's arm).
+
+| role | n | median | p90 | > 30 px |
+|---|---|---|---|---|
+| far arm | 15 | **14.5** | 38.5 | 20 % |
+| — left_color (sees the right arm) | 7 | 24.3 | | |
+| — right_color (sees the left arm) | 8 | 11.1 | | |
+| own gripper tip | 21 | **24.3** | 40.4 | 43 % |
+
+- The own-tip error is a near-constant offset per camera (right_color (−10, +23) px, left_color
+  (+8, −26) px; 8-11 px spread around it), not removed by a shift along the approach axis: the wrist
+  mount is off at the tip by ~25 px, although the whole-gripper rig fit is 3 px. The far-arm errors
+  have no constant part; they vary by episode.
+- **Per-root far-arm correction, automatic** (`experiments/lingyu_wrist_farfit.py`: far gripper PCB by
+  colour in the wrist frames, rigid correction about the shoulder per root and arm, wrist camera held;
+  train s11 episodes, test held-out s12 episodes). The uncorrected far PCB sits 4-14 px off; 1-18
+  blobs per root and arm pass the gate. The corrections lower the training residual and raise the
+  held-out one on every root with test blobs (fold_socks right 13.9 → 28.4 px, place_medal right
+  9.8 → 16.7, sort_screws right 7.0 → 13.0). **Not written**: under-determined per root.
+- Verdict: wrists stay *close* (far arm 14.5 px at the bar on n 15, the own tip off by a constant
+  per-camera mount offset). The candidate next step is the wrist mount from own-tip clicks per camera
+  (dataset level, not per root), checked on the far arm.
 
 ## Method
 

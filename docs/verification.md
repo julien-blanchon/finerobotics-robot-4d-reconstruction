@@ -807,6 +807,13 @@ with a 90% bootstrap interval of 12.6-23.4. Nothing was fitted on these clicks. 
 the honest estimate: random episodes never used for a choice. Their bias is towards clickable,
 facing frames.
 
+**YAM evening (2026-11-17).** With 9 more fresh top clicks, abc-640 is at 11.1 px (n 24; 90%
+bootstrap 9.3-14.8) and passes. molmoact2's top camera is pinned per placement: `r4r stations`
+finds 807 runs, with sub-pixel background shifts within a run. The per-episode light solves
+within a run scatter 3.9 cm / 3.4° (median). The right base is already held. Holding each run's
+top camera at the median of 5 sibling solves gives 15.1 px vs 18.2 px per episode on a separate
+fresh set (n 13). Not written: n is under 15 and 5 siblings is too few.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

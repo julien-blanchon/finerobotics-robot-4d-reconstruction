@@ -2102,7 +2102,7 @@ fresh `clicks make --facing` clicks: frames where the fingertips point most towa
 usually while an arm reaches. This section checks whether the other passing datasets hold on the
 same kind of frame.
 
-**Procedure** (`/e/project1/reformo/blanchon1/tmp/facing/BRIEF.txt`):
+**Procedure** (`/e/project1/reformo/blanchon1/archives/facing-recheck-2026-11-17.tar`):
 - Fresh episodes, never used by a fit, rig or click set, scored against main's priors (7f934a5).
 - Clicked blind on the head or scene view, visible tips only.
 - Each target's other arm in the same frame was added (`clicks redraw`). In many facing frames
@@ -2134,7 +2134,7 @@ same kind of frame.
   often near rest, so they under-sample reaching poses.
 
 The per-dataset details are in each record. Crops, clicks and scores are in
-`/e/project1/reformo/blanchon1/tmp/facing.tar`.
+`/e/project1/reformo/blanchon1/archives/facing-recheck-2026-11-17.tar`.
 
 ## Method
 

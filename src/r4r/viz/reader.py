@@ -23,6 +23,8 @@ resolution, the click is in its pixels.
     python -m r4r.viz.reader apply TARGETS.json DIR READ2.json OUT.json
     python -m r4r.viz.reader check CLICKS.json DIR [--dataset ROOT] [--region PX]
     python -m r4r.viz.reader checked CLICKS.json DIR ANSWERS.json OUT.json
+    python -m r4r.viz.reader identity CHECKED.json DIR [--dataset ROOT]
+    python -m r4r.viz.reader identified CHECKED.json DIR ARMS.json OUT.json
 
 `check` verifies clicks made earlier: the zoom is centred on each click, marked by a small circle,
 still with nothing of the reconstruction drawn; judging whether a mark sits on a fingertip is
@@ -31,6 +33,11 @@ reader cannot tell a robot's left arm from its right in a top view without a dra
 ANSWERS.json: `{key: "ok" | ["k14", "h"] | "off" | "skip"}`. `--region` sets the zoom's side in
 frame pixels (default 3/16 of the frame width): wider for small frames (DROID's 320×180), where
 the tip needs more context to be judged.
+
+`identity` asks which of the robot's arms a checked click is on, from the whole frame with only
+the click circled and a numbered caption (the target's arm label hidden): ARMS.json `{number:
+"left" | "right" | "skip"}` (the robot's own sides, read by following the arm to its base);
+`identified` writes `arm_seen`. Scores then use the click on the arm it was seen on.
 
 READ1.json: `{key: "F7" | null}`; READ2.json: `{key: ["k14", "h"] | null}`. Sheets go to
 `DIR/p1_<i>.png` and `DIR/p2_<i>.png` (four targets each, two by two); `DIR/regions.json` keeps
@@ -214,6 +221,39 @@ def check(targets: list[dict], dataset: str, out: Path, region: float | None = N
     (out / "regions.json").write_text(json.dumps(regions, indent=1))
 
 
+IDENTITY_WIDTH = 896  # identity sheet frame width (px)
+
+
+def identity(targets: list[dict], dataset: str, out: Path) -> None:
+    """Sheets for naming which arm each click is on: the whole frame at `IDENTITY_WIDTH`, a small
+    circle at the (checked) click, nothing of the reconstruction drawn, and a caption with a
+    number only (the target's arm label stays hidden). `DIR/identity.json` maps the numbers to
+    the keys. Clicks marked `off` or `skip` in the check pass are left out."""
+
+    kept = [t for t in targets if t.get("click") and t.get("check") not in ("off", "skip")]
+    tiles, order = [], {}
+    for i, (t, image) in enumerate(zip(kept, _frames(kept, dataset), strict=True)):
+        h, w = image.shape[:2]
+        scale = IDENTITY_WIDTH / w
+        big = cv2.resize(image, (IDENTITY_WIDTH, round(h * scale)), interpolation=cv2.INTER_CUBIC)
+        u, v = t.get("click_checked") or t["click"]
+        centre = (round(u * scale), round(v * scale))
+        cv2.circle(big, centre, 9, (255, 0, 255), 2, cv2.LINE_AA)
+        tiles.append(_caption(big, f"#{i}: which arm of the robot is the circled tip on?"))
+        order[str(i)] = t["key"]
+    (out / "identity.json").write_text(json.dumps(order, indent=1))
+    _pairs(tiles, out, "id")
+
+
+def identified(targets: list[dict], out: Path, answers: dict) -> list[dict]:
+    """The targets with `arm_seen` from the identity answers (`{number: "left" | "right" |
+    "skip"}`, the robot's own left and right): `None` when skipped or not shown."""
+
+    order = json.loads((out / "identity.json").read_text())
+    seen = {order[k]: v for k, v in answers.items() if v in ("left", "right")}
+    return [dict(t, arm_seen=seen.get(t["key"])) for t in targets]
+
+
 def checked(targets: list[dict], out: Path, answers: dict) -> list[dict]:
     """The targets with `check` (`ok`, `moved`, `off`: not on a visible tip and the tip not
     found in the zoom, `skip`: not judged) and, when moved, the corrected click
@@ -285,6 +325,14 @@ def main() -> None:
         done = checked(targets, out, json.loads(Path(args[3]).read_text()))
         Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))
         print({k: sum(t.get("check") == k for t in done) for k in ("ok", "moved", "off", "skip")})
+    elif args[0] == "identity":
+        identity(targets, dataset, out)
+    elif args[0] == "identified":
+        done = identified(targets, out, json.loads(Path(args[3]).read_text()))
+        Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))
+        seen = [t["arm_seen"] for t in done if t.get("arm_seen")]
+        same = sum(t.get("arm_seen") == t["arm"] for t in done)
+        print(f"{len(seen)} identified, {same} on the target's own arm -> {args[4]}")
     elif args[0] == "apply":
         done = apply(targets, out, json.loads(Path(args[3]).read_text()))
         Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))

@@ -2290,7 +2290,7 @@ top_head, `--views 3`); read blind with `r4r.viz.reader` (`pass1` full frame, `p
 nothing drawn), then the check pass (`check`, ok / moved / off / skip). A blind reader can name
 a visible tip but not always its arm, so each checked click is scored against both arms at that
 frame and the nearer one is kept (`experiments/status/facing_score.py`; the own-arm median is
-listed beside it). Errors at 512 px wide. Archive: `/e/project1/reformo/blanchon1/archives/facing-recheck-2-2026-11-18.tar`.
+listed beside it). **Superseded by the arm-identity pass below: the verdicts now use the own arm.** Errors at 512 px wide. Archive: `/e/project1/reformo/blanchon1/archives/facing-recheck-2-2026-11-18.tar`.
 
 | dataset | h | earlier | targets read / checked (ok, moved, skip) | nearer arm: n / median / p90 / > 30 px | own arm median | verdict |
 |---|---|---|---|---|---|---|
@@ -2308,6 +2308,29 @@ listed beside it). Errors at 512 px wide. Archive: `/e/project1/reformo/blanchon
   near rest) and dreamdojo whole-body (3 of 11 over 30 px, the hands reaching across the table).
 - *Unresolved:* g2-cohort-02; its top_head rarely shows a facing tip unoccluded. Its 8.3 px rests on
   an older set of 10 clicks on 5 episodes.
+
+**Arm identity and own-arm re-score (2026-11-18).** Scoring against the nearer of the two drawn
+arms can hide an error: a click on the left tip scores well when the drawn right tip happens to
+lie near it. A separate blind pass names the arm (`r4r.viz.reader identity`): the whole frame,
+only the checked click circled, a numbered caption (the target's arm label hidden); the reader
+names the robot's own left or right by following the arm towards its base, `skip` when unsure.
+`facing_score.py` now scores each click on the arm it was seen on and drops clicks of unknown
+identity; the nearer arm is a diagnostic only.
+
+| dataset | identified / clicks | seen on the target's arm | own arm: n / median / p90 / > 30 px | nearest (diagnostic) | verdict |
+|---|---|---|---|---|---|
+| realsource-world | 9 / 9 | 6 | 9 / **11.5** / 38.1 / 11 % | 11.5 | holds (unchanged) |
+| robomind agilex-real | 7 / 9 (2 skipped: one gripper in view, arm base out of frame) | 6 | 7 / **8.6** / 21.6 / 0 % | 13.1 (n 9) | holds, thin (n 7) |
+| rw-rl r1lite, pooled | 7 / 7 | 7 | 7 / **10.9** / 19.3 / 0 % | 10.9 | holds, thin (unchanged) |
+| language-table | single arm | — | 15 / **7.1** / 24.6 / 7 % | 7.1 | holds (unchanged) |
+
+- On every identified click the arm seen is the arm the nearer-arm scorer picked: nearest-arm
+  hid no error on these sets. realsource's "own-arm 27.5 px" above was the error against the
+  target's label, not the arm the click is on (the reader clicked the other arm's facing tip on 3
+  of 9 targets).
+- agilex-real's two dropped clicks are the two worst (32.7, 37.5 px nearest): with them unknown the
+  own-arm median is 8.6 px on 7, but the tail is not resolved. Kept as passing, thin sample.
+
 
 ## Method
 

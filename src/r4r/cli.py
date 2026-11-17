@@ -1598,8 +1598,9 @@ class Show:
     seed: int = 0
     seconds: float = 20.0
     width: int = 512
-    # Moments of a still (`.png`)
+    # Moments of a still (`.png`), spread evenly, or the timesteps given by `--at`
     moments: int = 4
+    at: tuple[int, ...] = ()
     uncalibrated: Literal["solve", "nan"] = "nan"
     check: Literal["auto", "on", "off"] = "auto"
     # Draws tried before giving up (`--random`)
@@ -1694,7 +1695,9 @@ class Show:
         steps = routed.poses.shape[1]
         still = self.output.suffix.lower() == ".png"
         if still:
-            times = np.linspace(0, steps - 1, self.moments).round().astype(int).tolist()
+            times = [min(max(int(t), 0), steps - 1) for t in self.at] or (
+                np.linspace(0, steps - 1, self.moments).round().astype(int).tolist()
+            )
             every, rate = 1, 1.0
             episode = load_episode(rig.root, routed.number, decode=names)
             videos = {c.name: c.frames[times].permute(0, 2, 3, 1).numpy() for c in episode.cameras}
@@ -2401,8 +2404,13 @@ class Check:
     out: tyro.conf.Positional[Path] = Path("reconstruction")
     # Episodes to check (default: every episode of the shards)
     episodes: tuple[int, ...] = ()
+    # Second stage on flagged episodes (`r4r.checks.windows`, ~0.1 CPU-s per second of video):
+    # a windowed time offset from the wrist cameras; an episode in sync over enough windows is
+    # cleared, one that no offset fits stays flagged
+    sync_windows: bool = False
 
     def run(self) -> None:
+        from r4r.checks import windows
         from r4r.checks.episode import CheckConfig, check_episode, episode_sync
         from r4r.checks.eval import write_rows
         from r4r.checks.scene import scenes_from_shard
@@ -2420,8 +2428,17 @@ class Check:
         for shard in shards:
             for scene in scenes_from_shard(shard, wanted, self.dataset):
                 found = check_episode(scene, root, fps, config)
-                rows += found
                 rho, bad = episode_sync(found, config)
+                second = ""
+                if bad and self.sync_windows:
+                    row = windows.check(scene, root, fps)
+                    found.append(row)
+                    rho, bad = episode_sync(found, config)
+                    second = (
+                        f"; windows: {row['detail']} over {row['confidence']:.0f}"
+                        f" ({row['score']:+.1f} s){', cleared' if not bad else ''}"
+                    )
+                rows += found
                 flagged += bad
                 errors = ", ".join(
                     f"{r['camera']} {r['estimate_px']:.0f} px"
@@ -2432,6 +2449,7 @@ class Check:
                 print(
                     f"episode {scene.episode}: sync rho {rho:+.2f}"
                     + (" FLAGGED (state and video disagree)" if bad else "")
+                    + second
                     + (f"; camera error estimates {errors}" if errors else "")
                     + f" ({seconds:.1f} s)"
                 )

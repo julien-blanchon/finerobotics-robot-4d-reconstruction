@@ -486,6 +486,20 @@ class DatasetPriors:
 
         return self.for_group(group).for_station(station, camera_stations)
 
+    def with_joint_offsets(self, offsets: Mapping[str, float]) -> DatasetPriors:
+        """These priors with an episode's own joint offsets added to `kinematics.offsets`
+        (`EpisodeRecord.joint_offsets`)."""
+
+        if not offsets:
+            return self
+        from dataclasses import replace
+
+        kinematics = self.kinematics or KinematicsPrior()
+        summed = dict(kinematics.offsets)
+        for joint, value in offsets.items():
+            summed[joint] = summed.get(joint, 0.0) + float(value)
+        return replace(self, kinematics=replace(kinematics, offsets=summed))
+
     def for_station(
         self, station: str | None, camera_stations: Mapping[str, str] | None = None
     ) -> DatasetPriors:
@@ -970,6 +984,9 @@ class EpisodeRecord:
     poses: dict[str, tuple[float, ...]] = field(default_factory=dict)
     # Cameras with their own setup key (`station.<camera>` columns): camera → station
     camera_stations: dict[str, str] = field(default_factory=dict)
+    # This episode's joint offsets (`offset.<joint>` columns, rad or m), added to the priors'
+    # `kinematics.offsets` by every command (e.g. a per-episode arm zero fitted automatically)
+    joint_offsets: dict[str, float] = field(default_factory=dict)
 
 
 def episode_table_path(root: Path) -> Path:
@@ -984,7 +1001,8 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
 
     The table has one row per (episode, camera): `episode, camera`, then `fx, fy, cx, cy`,
     an optional `station`, optional per-camera setup keys `station.<camera>` (episode-level,
-    like `station`) and optional pose columns `x, y, z, qw, qx, qy, qz`; null values mean
+    like `station`), optional joint offsets `offset.<joint>` (episode-level, rad or m, added to
+    `kinematics.offsets`) and optional pose columns `x, y, z, qw, qx, qy, qz`; null values mean
     unknown (a row may carry only a pose, or only intrinsics).
     """
 
@@ -1014,10 +1032,24 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
             if all(r.get(k) is not None for k in pose)
         },
         camera_stations(rows),
+        episode_joint_offsets(rows),
     )
 
 
 STATION_PREFIX = "station."
+OFFSET_PREFIX = "offset."
+
+
+def episode_joint_offsets(rows: list[JsonObject]) -> dict[str, float]:
+    """Per-episode joint offsets of one episode's table rows (`offset.<joint>` columns, the
+    first non-null value of each): joint → rad (hinge) or m (slide)."""
+
+    out: dict[str, float] = {}
+    for row in rows:
+        for key, value in row.items():
+            if key.startswith(OFFSET_PREFIX) and value is not None:
+                out.setdefault(key.removeprefix(OFFSET_PREFIX), float(value))
+    return out
 
 
 def camera_stations(rows: list[JsonObject]) -> dict[str, str]:

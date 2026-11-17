@@ -205,6 +205,8 @@ def load_episode(
     priors = _episode_priors(
         root, group, None if record is None else record.station, tuple(sorted(own.items()))
     )
+    if record is not None:  # the episode's own joint offsets (`offset.<joint>`)
+        priors = priors.with_joint_offsets(record.joint_offsets)
     keys = [
         key
         for key in tables.video_keys

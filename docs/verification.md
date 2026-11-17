@@ -305,11 +305,39 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
   end: the same vertical ambiguity as 18496.
 - *Hours* (sample, weighted by episode length): both exteriors calibrated in 82 % of episodes
   (~434 h of 512, ±5 % at 95 %), at least one in 97.5 % (~501 h); 31 % of episodes have at
-  least one exterior replaced and 18 % at least one written NaN (43 % touched). These are projections from 238 episodes. The
-  full run has not been made. Its cost is about 4 CPU-hours for the fast route, about 160 for
-  `r4r check` (6 s wall per episode under load) and about 340 for the scan (28 s per failing
-  episode). That is a Slurm CPU job, not a login-node one. robointer-droid takes the same picks
-  through `repair_exteriors.py map` (95,186 of 95,378 episodes mapped).
+  least one exterior replaced and 18 % at least one written NaN (43 % touched). These are
+  projections from 238 episodes. robointer-droid takes the same picks through
+  `repair_exteriors.py map` (95,186 of 95,378 episodes mapped).
+- *Cost cut for the full run* (2026-11-17, `repair_exteriors.py run`). The first estimate was
+  ~500 CPU-hours: `r4r check` (all checks, three cameras, 32 frames each) then a separate scan
+  that decoded again and scored up to 40+ candidates on every pair. Profiled on 22 episodes, the
+  check spent half its time drawing silhouettes (21 ms each, `fillPoly` of ~21k triangles, 85 %
+  of them the Robotiq gripper) and a third decoding video. Now:
+  - one pass per episode: the exteriors only, the 16 frames of the motion check's 8 pairs
+    decoded once, the measured change kept for every candidate (`candidates.changes`);
+  - silhouettes from meshes clustered on a 4 mm grid, triangles under 0.5 px² set as dots
+    (`checks.scene.clustered`, `render.TINY`): 4.6 ms per silhouette, IoU 0.997 median (0.98
+    min) against the full meshes. This applies to every `r4r check`;
+  - candidates coarse to fine (`candidates.screen`): all on 3 pairs, the 6 best (coarse shift
+    within 12 px first, then support) on all 8.
+  Measured on the 248-episode sample at one thread: 0.41 CPU-s per episode whose exteriors pass,
+  3.1 s per episode with a failing one, 1.6 s mean, i.e. ~43 CPU-hours for 95,658 episodes, plus
+  ~0.3 s per episode for the fast-route reconstruction. Against the old scan, coarse to fine
+  loses 1 of 109 replacements (41808 exterior 2, now NaN). Detection is unchanged: AUC 0.98 on
+  the click-labelled cameras, 17 of 17 found, 2 of 21 false. Held-out clicks with the new picks
+  (each click's jaw projected through the kept or chosen pose on the record shards): 6.7 px
+  median (2.1 %, n 33; earlier 9 episodes 6.7, new 12 episodes 6.8), as before.
+- *Vertical-motion blind spot* (18496 exterior 1, 29119 exterior 1): not fixed. Tried:
+  - the motion check on the gripper's bodies only: no separation (18496's wrong pick 4 px,
+    its best candidate 13 px; 74644's right pick 48 px);
+  - consistency with the record's shift: a candidate must move the drawn TCP by about the 2D
+    shift the failing record asks for. On the click set it separates (18496: wrong pick 42 px
+    apart, best candidate 16 px), but on the sample it vetoed 27 of 109 picks with support
+    0.6-0.9 and shifts of 2-8 px, which look right. It is reported (`apart_px`), not used.
+  In 29119 every candidate draws the gripper 24-28 px low: the right pose is not among the
+  day's records. In 18496 the best candidate (5.7 px by the clicks) scores 13 px on motion with
+  support 0.25. A support floor of 0.45 instead of 0.3 would turn 18496 into NaN but drops
+  ~9 % of the sample's picks; not adopted on one example.
 
 **Hours at ~15 px after the fix:** g2-cohort-02 (198 h, 8.3 px), flexiv's calibrated station
 (~9 h, 11.6 px) and openneodata ur5e's station (~1 h, 10.3 px) join lane103 (62 h) and

@@ -9,8 +9,8 @@ Every root of the delivery (`/e/data1/datasets/playground/mmlaion/guybrush/deliv
 | status | real: datasets | real: hours | sim: datasets | sim: hours | all hours |
 |---|---|---|---|---|---|
 | passing | 32 | 10,548 | 47 | 31,023 | 41,571 |
-| close | 17 | 10,353 | 0 | 0 | 10,353 |
-| failing | 15 | 1,100 | 0 | 0 | 1,100 |
+| close | 16 | 10,213 | 0 | 0 | 10,213 |
+| failing | 16 | 1,239 | 0 | 0 | 1,239 |
 | unvalidated | 358 | 2,616 | 31 | 197 | 2,814 |
 | blocked | 62 | 1,044 | 9 | 277 | 1,321 |
 | not attempted | 54 | 111 | 2 | 27 | 138 |
@@ -31,7 +31,7 @@ How a claim like "X of Y hours are ready" is made precise, for every passing or 
 Every verified figure is an extrapolation: n clicks on a few to a few dozen episodes stand for thousands of episodes. The n and sample of each are in the last column. Simulated datasets are validated by ground truth on sampled episodes, not by clicks.
 
 - **real, passing**: covered 7,976 h; verified by sample 5,955 h; thin sample 981 h; flagged 185 h; covered beyond validation 1,386 h; pending outside main 864 h
-- **real, close**: covered 10,009 h; verified by sample 7,994 h; thin sample 957 h; flagged 629 h; covered beyond validation 430 h; pending outside main 0 h
+- **real, close**: covered 9,870 h; verified by sample 7,854 h; thin sample 957 h; flagged 629 h; covered beyond validation 430 h; pending outside main 0 h
 - **sim, passing**: covered 31,023 h; verified by sample 30,206 h; thin sample 818 h; flagged 0 h; covered beyond validation 0 h; pending outside main 0 h
 
 | dataset | status | h | (a) covered h (some) | validated part h | (b) flagged h | verified by sample | thin sample | covered beyond | (c) validation |
@@ -61,7 +61,6 @@ Every verified figure is an extrapolation: n clicks on a few to a few dozen epis
 | robobrain-x0/r1lite | passing | 175 | 175 | 175: whole dataset | 0: — | 175 | 0 | 0 | held-out clicks, 2.8 % of 1280 (~14 px at 512; `robobrain-x0.md`); n 23, median 14.3 px; 2026-11-17; sample: 11 roots; galaxea-open-world cameras ported |
 | actionnet/actionnet | close | 156 | 156 | 156: whole dataset | 0: — | 156 | 0 | 0 | `verify/clicks/actionnet__actionnet.json`; n 10, median 18.7 px, p90 38.9; 2026-11-16; sample: 10 random episodes |
 | robocoin/lane01-leju-kuavo | close | 143 | 47 | 34: standing episodes with offsets | 0: — | 34 | 0 | 14 | fresh held-out after per-episode offsets; n 11, median 19.4 px; 2026-11-17; walking 96 h: base not calibrated |
-| lingyu/* | close | 139 | 139 | 139: whole dataset | 0: — | 139 | 0 | 0 | head 15.4 px (n 25), wrists 22.9 (n 19), overall 16.5 (`lingyu__ta2.md`); n 44, median 16.5 px; 2026-11-17; sample: 10 of 22 roots |
 | full-folding/full_folding | close | 131 | 131 | 131: whole dataset | 0: — | 0 | 131 | 0 | wrist pad ends 28.6 px at 1280 (2.2 %; `enactic__openarm.md`); median 11.4 px; 2026-11-17; sample: wrists only (**thin or not representative**); base camera re-placed per session, not calibrated: no episode has every camera |
 | robocoin/lane100-leju-kuavo-4 | passing | 129 | 103 | 82: standing episodes with per-episode offsets written (11,963 episodes) | 21: standing episodes whose offset halves disagree (> 2°): no offsets, dataset priors | 61 | 0 | 21 | fresh held-out clicks after the per-episode offsets ('Kuavo per-episode arm offsets rolled out', `docs/verification.md`); n 10, median 13 px; 2026-11-17; sample: random standing episodes with their own offsets; walking 26.7 h: base not calibrated (episodes fail) |
 | robocoin/lane02-agilex-cobot-magic | close | 114 | 104 (9.7) | 104: whole dataset | 0: — | 0 | 104 | 0 | held-out clicks on its 8 passing setups (report); n 25, median 19.9 px; 2026-11-17; sample: 8 setups (**thin or not representative**); 28.0 px over 28 setups |
@@ -208,7 +207,7 @@ Every verified figure is an extrapolation: n clicks on a few to a few dozen epis
 | molmobot/rby1-pick-10 | rainbow__rby1 | sim | 143 | 43,305 | head_camera wrist_camera_l wrist_camera_r | passing | simulation ground truth (cameras ≤ 0.04 cm); 2026-11-17 | 143 |
 | interndata-a1-sim/franka-b090d20bcf | franka__panda | sim | 142 | 47,177 | hand head | passing | simulation ground truth (head 0.00 cm, hand 0.43 cm); 2026-11-17 | 142 |
 | groot-x-embodiment-sim/r1-pro--3a20c4f8d6b2e140 | galaxea__r1_pro | sim | 141 | 1,626 | head left_wrist right_wrist | passing | shared setup with the 3 checked roots (rig 0.43 px on r1-pro--85fd); not checked itself; 2026-11-17 | 141 |
-| lingyu/* (22 roots in the subset) | lingyu__ta2 | real | 139 | 13,263 | left_color right_color head_camera | close | head 15.4 px (n 25), wrists 22.9 (n 19), overall 16.5 (`lingyu__ta2.md`); n 44, median 16.5 px; 2026-11-17 | 139 |
+| lingyu/* (22 roots in the subset) | lingyu__ta2 | real | 139 | 13,263 | left_color right_color head_camera | failing | fresh facing clicks on 16 roots (8c07479): head 24.9, wrists 23.5 px; earlier set head 15.4 (n 25), wrists 22.9 (n 19); n 27, median 24 px; 2026-11-17 | 139 |
 | full-folding/full_folding | enactic__openarm | real | 131 | 5,688 | left_wrist right_wrist base | close | wrist pad ends 28.6 px at 1280 (2.2 %; `enactic__openarm.md`); median 11.4 px; 2026-11-17 | 131 |
 | robocoin/lane100-leju-kuavo-4 | leju__kuavo-4 | real | 129 | 16,485 | cam_front_head_rgb cam_left_wrist_rgb cam_right_wrist_rgb | passing | fresh held-out clicks after the per-episode offsets ('Kuavo per-episode arm offsets rolled out', `docs/verification.md`); n 10, median 13 px; 2026-11-17 | 103 |
 | robocoin/lane101-ai2-alphabot-2 | ai2robotics__alphabot-2 | real | 128 | 20,671 | 4 cameras | unvalidated | partial: rig on 3 episodes 2.91 px median, 96 % inliers with by-eye mounts (held); head and chest end-effector | 128 |

@@ -2437,6 +2437,41 @@ on PrimeBot's units. xvla's constant offset is the clearest candidate.
 Archive: `/e/project1/reformo/blanchon1/archives/reaching-cross-2026-11-18.tar` (`feat.py`,
 `featall.sh`, `analyze.py`, `axis.py`, `features.jsonl`).
 
+**R1 Lite right head eye (2026-11-18).** The thin-pass top-up split the rw-rl r1lite clicks
+by camera: camera_top 12.5 px (n 13), camera_top_right 22.4 px (n 8). Checked in three ways.
+
+1. **Source.** No stereo calibration is delivered or published: `info.json` (delivery and
+   upstream `MINT-SJTU/RW-RL-Dataset` at 71790b3) lists the two head streams at 1280×720 with no
+   intrinsics, serial or camera_info; the README names the streams only. The description places
+   the right eye 6.5 cm along the left eye's optical +x, same orientation.
+2. **Automatic stereo fit** (`experiments/r1lite_stereo.py`: SIFT matches between the eyes at
+   the same frame, RANSAC essential matrix, 6 episodes × 3 frames per dataset). Pooled over the
+   five datasets: relative rotation 0.6°, baseline along +x within ~15°, focal ratio 0.99, median
+   vertical offset −0.1 px. Per dataset the rotation is 0.1-2.2° and the vertical offset −4.7 to
+   +3.2 px (spray, plug about −4.5 px): at most ~5 px, not consistent between datasets, and
+   poorly pinned on planar table scenes. Not written to the priors.
+3. **Fresh clicks, both eyes on the same frames.** 30 never-used episodes (seed 5118, 6 per
+   dataset), `--facing --views 2`, the right-eye target and a camera_top twin at the same frame
+   and arm; blind two-pass read, check pass, blind arm identity, own-arm score.
+
+| set | n | median | p90 | > 30 px |
+|---|---|---|---|---|
+| right eye, fresh | 16 | **14.8** | 22.2 | 0 % |
+| left eye, same frames | 11 | 16.0 | 24.3 | 0 % |
+| right eye, earlier (batches 2-3) | 8 | 22.4 | 32.2 | 25 % |
+| left eye, earlier | 13 | 12.5 | 15.0 | 0 % |
+| **all r1lite clicks, both eyes** | **48** | **14.8** | 25.5 | 4 % |
+
+- On 10 frames clicked in both eyes, the right-eye residual minus the left-eye one is
+  (+1.2, −4.0) px median: the eyes agree; the error is shared. Triangulating the paired clicks
+  puts the real tip 2.2 cm to the right of the drawn one (left-eye frame, median of 10; 1.7 cm
+  on the 4 earlier pairs), depth within 0.5 cm.
+- The earlier split was confounded by arm: most earlier camera_top_right targets were the right
+  arm reaching, most camera_top ones the left arm. Right-arm clicks are ~15-17 px in both eyes.
+- Verdict: the right eye's calibration is not the fault; the r1lite datasets pass at the bar,
+  borderline (14.8 px, n 48). The remaining error is the right arm (about 2 cm at the tip).
+
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

@@ -1261,8 +1261,98 @@ clicked setup. Per-setup medians against the held-out clicks (`g_*.log`, `g_*.sc
   arms on the real ones. lane02 8000 (flagged auto-7989, 116 px) has the arms close at
   mid-episode, and its error comes from clicks at the image edge. 5b28 17817 (passing
   auto-17757): the arm is in view only at the right edge, on the real one.
-- **Not done: a pooled DINO term** as a second signal (the HSR method). No `r4r mount` is on
-  main, and the HSR scripts would need the classifier rebuilt for Piper/Cobot Magic parts.
+- A pooled DINO term was tried next (below).
+
+### Joint fits, the Piper gripper and the firmware joint zero (2026-11-17)
+
+Scripts in the scratch folder: `joint.py`, `sel8.py`, `scatter8.py`, `jsum.py`, `s8sum.py`
+(fits); `gripcmp.py`, `gripscan.py` (wrist fingers); `eefl02.py`, `fwclass.py`, `fwwrite.py`
+(joint zero); `mauc.py`, `mapply.py` (DINO). All on the clicked setups (lane02 28, 5b28 19-21).
+
+**Joint fit per setup.** The CLI already fits one camera to all masked frames of all sampled
+episodes under a bounded loss. Three variants were tried on 12 episodes per setup, with halves
+of 6 for the leave-half-out agreement ΔAB:
+
+| | lane02 ΔAB median | within 2 cm & 1.5° | pooled clicks | 5b28 ΔAB | within | pooled clicks |
+|---|---|---|---|---|---|---|
+| 3 frames per episode (as now) | 3.7 cm / 3.4° | 2 | 26.2 px | 2.4 cm / 2.8° | 3 | 20.0 px |
+| 3 frames, frames trimmed by IoU (drop under max(q25, median − 0.15), refine; 2 rounds) | 5.7 cm / 5.5° | 2 | 24.3 px | 3.2 cm / 4.8° | 1 | 17.0 px |
+| 8 frames per episode (new SAM masks) | 2.7 cm / 2.8° | 6 | 23.6 px | 2.2 cm / 1.9° | 6 | 19.2 px |
+
+- **Trimming** loosens the halves (ΔAB grows on 21 of 28 and 18 of 19 setups) but the pooled camera gains 2-3 px.
+- **8 frames per episode** tighten the halves and gain 1-3 px. As a gate, though, ΔAB stays
+  weak (AUC 0.59 / 0.71).
+- **The per-episode scatter recomputed from 8 frames** is no smaller and no better as a gate:
+  AUC 0.82 vs 0.84 (lane02), 0.61 vs 0.66 (5b28). At 3 cm it passes 7 lane02 setups at
+  16.4 px and 9 5b28 setups at 17.4 px, each with one over 40 px: a looser gate, not a better one.
+- So the 2-5 cm scatter is not single-episode noise. Per episode, the silhouette leaves the
+  camera loose: depth trades with rotation when the arms cover a small part of the image.
+- Not adopted.
+
+**Piper gripper: the opening was drawn too small.** The wrist cameras see their own fingers
+(black). Per frame (4 per episode, spanning the recorded opening, 5-6 episodes per camera), a
+dark-pixel finger mask (grey < 50; SAM 3 found no gripper or finger at any prompt here) was
+compared with each drawn finger while its joint was scanned over 0-0.07 m:
+
+| wrist camera | slope of seen vs recorded opening (per finger) | mapped | IoU at the mapped opening, open frames: 0.035 → 0.047 |
+|---|---|---|---|
+| lane02 left | 0.065 × grip (0.7 scale) | 0.05 | 0.50 → 0.66 |
+| lane02 right | 0.064 × grip | 0.05 | 0.57 → 0.77 |
+| 5b28 left | 0.61 × grip (m) | 0.5 | 0.55 → 0.76 |
+| 5b28 right | 0.55 × grip | 0.5 | 0.69 → 0.61 |
+
+- Closed fingers agree within a few mm.
+- With only the finger joint scanned, IoU reaches 0.85-0.93: a focal or distance error
+  would scale the whole finger, not only the gap.
+- Three of four cameras show the real fingers opening ~1.35× the drawn ones (5b28 right:
+  1.1×), across two wrist focals (308 and 390 px). Kai0's Piper records openings up to 0.1 m.
+- The mapping is now 0 → 0.047 m per finger at the recorded maximum (0.7 on lane02, 0.07 m on
+  5b28), was 0.035 (the description's limit).
+- On the static camera's held-out clicks it is neutral (±2 px): the clicks take the nearer
+  of the two fingers.
+
+**Piper firmware joint zero (the xvla finding).** lane02 records each arm's end-effector
+position in its state (in the arm's base frame).
+- 21,992 of 32,516 arm-episodes follow firmware S-V1.6-3's zero (j2 +2.04°, j3 −2.04°):
+  FK of link6 is 10 mm off as delivered and 0.1 mm off with the offset.
+- 10,000 follow the old zero, and 524 neither: their arms are mixed within the episode.
+- Per episode and arm, the matching offset is now in the episodes table (`offset.left_joint2`
+  …; 11,655 left and 10,370 right firmware episodes of 16,258). The recorded eef then matches
+  FK to 0.1-0.3 mm (p90 0.4 mm) on 12 check episodes.
+- 5b28's `eef_pose` is a constant placeholder. Its held-out clicks with the silhouette cameras
+  (fitted under the old zero) improve with the firmware zero: 17.8 → 16.1 px (n 31; passing
+  setups 13.3 → 11.3). It is written at the dataset level (Piper; the ARX group keeps its own
+  `kinematics`).
+- lane02's clicks with its old cameras, before the refit: 27.0 → 27.7 px. The cameras had
+  absorbed the old zero, so the refit decides.
+
+**Refit with both fixes.** `r4r silhouette --write`, same masks (`fw_*.log`, `fw_*.score`;
+clicks with the episode's kinematics, `KIN=1` in `clk.py`):
+
+| dataset | setups | clicks median (scatter-gate run) | passing: setups, clicks median, ≤ 15 / > 40 px | flagged | AUC scatter / IoU |
+|---|---|---|---|---|---|
+| lane02 | 28 | 28.0 px (25.4) | 8, 19.9 px (n 25), 1 / 1 (was 2, 12.8 px) | 39.5 px | 0.78 / 0.62 |
+| 5b28 Piper | 17 | **16.8 px** (19.5) | 5, 15.2 px (n 11), 3 / 0 (was 5, 12.6 px) | 19.1 px | 0.62 / 0.64 |
+
+- 5b28 gains 2.7 px overall.
+- lane02 passes 4× more setups, but they are worse. The overall shift (+2.6 px) is within the
+  run-to-run spread of a setup's fit (up to 40 px between samples, above).
+- The kinematics are measured and written: the eef residual drops from 10 to 0.1 mm, and the
+  finger gap is seen in the wrist images. The cameras are rewritten to match them.
+- The passing share is still set by how loosely silhouettes pin a camera, not by the arm model.
+
+**Pooled DINO part offsets (`r4r mount`, report only).** Bodies `link6 link7 link8`, 24
+episodes per setup (click episodes held out).
+- lane02: 17 setups with the parts in view, 9 with halves within 1°.
+  - The rotation magnitude flags bad setups at AUC 0.68, against 0.95 for the scatter on the
+    same 17 setups. It adds nothing on top of the scatter gate.
+  - Applied as a correction it is mixed (28.0 → 30.7 px). It fixes auto-5201 (58.8 → 27.4)
+    and auto-1752 (43 → 13), but worsens auto-3886 (14.8 → 22.4) and auto-1475 (13 → 25).
+  - Its model-bias step assumes the cameras are right on average, which they are not here.
+- 5b28: only 1 setup had the parts in view: its front camera rarely shows them.
+- `r4r.rago.parts.setup_episodes` dropped every row of an episodes table whose `camera` column
+  is all null (5b28). Fixed: such rows hold for every camera.
+- Not adopted.
 
 ## Method
 

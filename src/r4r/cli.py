@@ -2027,6 +2027,9 @@ class Silhouette:
     # Fit from a second sample of episodes, disjoint from the first (agreement check; use
     # with `--report` and without `--write`)
     second_sample: bool = False
+    # Also start from each seed's mirror across the table (180 deg about the vertical through the
+    # robot's middle): for setups whose camera faces the robot from the other side
+    mirror: bool = False
     # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
     report: Path | None = None
     # Stop after this many setups (0: all)
@@ -2116,9 +2119,10 @@ class Silhouette:
                 (p, f) for _, p, f in distinct(placed, self.seeds)
             ]
             free = self.free_focal or focal_range is None
-            fit = silhouette.fit(
-                silhouette.stacked([x.frames for x in fitting], config), starts, free, config
-            )
+            views = silhouette.stacked([x.frames for x in fitting], config)
+            if self.mirror:
+                starts = silhouette.mirrored(starts, views.now.reshape(-1, 3).mean(0))
+            fit = silhouette.fit(views, starts, free, config)
             # Each episode alone, refined from the setup's camera: how far apart they land
             scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
             checked = scoring or fitting
@@ -2161,7 +2165,9 @@ class Silhouette:
                 **(
                     {"position_range": 1.0, "orientation_range_deg": 180.0}
                     if flagged
-                    else {"position_range": 0.02, "orientation_range_deg": 2.0}
+                    # A passing camera is the setup's: held for its episodes (fast route), not
+                    # re-solved per episode from the family's `scope: episode`
+                    else {"position_range": 0.02, "orientation_range_deg": 2.0, "scope": "dataset"}
                 ),
                 "fitted": {
                     "episodes": [e for e in numbers if e not in held],

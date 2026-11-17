@@ -400,6 +400,24 @@ def body_correction(turn: Tensor[[3]], move: Tensor[[3]], pivot: Tensor[[*XYZ]])
     return se3.from_rotation_translation(rotation, pivot + move.double() - rotation @ pivot)
 
 
+def mirrored(
+    seeds: Sequence[tuple[Tensor[[*Mat4x4]], float]], centre: Tensor[[*XYZ]]
+) -> list[tuple[Tensor[[*Mat4x4]], float]]:
+    """Each seed and its mirror across the table: the camera turned by 180 deg about the vertical
+    (world z) through `centre` (the robot's middle). A static camera re-placed between setups
+    may face the robot from the other side; a seed on the wrong side does not get there."""
+
+    turn = torch.eye(4, dtype=torch.float64)
+    turn[0, 0] = turn[1, 1] = -1.0
+    centre = centre.double()
+    shift = torch.eye(4, dtype=torch.float64)
+    shift[:3, 3] = centre
+    back = torch.eye(4, dtype=torch.float64)
+    back[:3, 3] = -centre
+    flip = shift @ turn @ back
+    return [s for pose, focal in seeds for s in ((pose, focal), (flip @ pose.double(), focal))]
+
+
 def starts(
     seeds: Sequence[tuple[Tensor[[*Mat4x4]], float]], config: SilhouetteConfig
 ) -> tuple[Tensor[[int, 3, 3]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]]:

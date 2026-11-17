@@ -465,8 +465,10 @@ Results on in-sync held-out clicks (median px, n):
   - far off: 8612 (drawn on the empty floor) and 9565 (no gripper where drawn);
   - unreadable: 7407.
 
-  Roughly 2 of 7 flagged G2 episodes are truly off, so about 10 % of G2 hours (wide uncertainty)
-  rather than 29 %. The flag ships as is.
+  **Corrected 2026-11-17 (later):** this one-frame read was misleading. Three of the five
+  episodes "on the real gripper" here (2595, 4095, 4988) are far off at their second target
+  frame. With two frames read, about 64 % of G2 flags are real, which puts ~18 % of G2 hours
+  off ("G2 sync flag: AUC" below).
 - *Sync share on G1.* A fresh random sample of 100 episodes (seed 20261117) flags 21 (21 %), 24 %
   of their frames. Pooled with the 30 above, 27 of 130 episodes are flagged (26 % of frames). On
   G1 the flag is mostly right: the 10 tips of flagged episodes above are at 54 px median, and 4 of
@@ -478,10 +480,81 @@ Results on in-sync held-out clicks (median px, n):
     outlines sit on both real grippers, a few px closer than the red ones.
   - `verify/g2-cohort-01_25366_correct.mp4`: in frames 40 and 280, the outlines nearly coincide
     and follow both real arms and grippers.
-- *Hours at ~15 px (overall median).* g2-cohort-01 (516 h, ~460 h without the truly-off share)
+- *Hours at ~15 px (overall median).* g2-cohort-01 (516 h, ~420 h without the truly-off share)
   passes as reconstructed. g1-cohort-04 (2,620 h, ~2,200 h in sync) passes once `r4r correct
   --camera top_head` has run over the whole dataset, which has not been done yet (~5 GPU-h
   occupancy, above). Its wrist views of the other arm stay at ~30 px.
+
+**G1 wrist views of the other arm (2026-11-17, night): the error is per episode; no fix.**
+Scripts are in `r4r-cache/verify/g1corr/hand/`. `g1_other.py` fits a model on calibration clicks
+and scores held-out clicks. `mkhand.py` and `setclicks.py` hold the new held-out targets.
+- *Clicks.*
+  - Held-out: the 12 other-arm wrist clicks above plus 21 new ones on 16 val episodes (`val_hand.json`),
+    visible tips only and never fitted. That is 33 clicks on 24 in-sync episodes.
+  - Calibration: the 28 other-arm tips of the hand-mount fit, on 11 episodes, re-reconstructed
+    with current priors.
+  - Own jaws: 5.0 px median (n 42).
+- *Model.* Each wrist camera is held at its reconstructed pose relative to its own TCP, and the
+  other arm's jaw tips are drawn through the description.
+
+| model fitted on calibration other-arm clicks | calibration | held-out (hand_left / hand_right) |
+|---|---|---|
+| none (current priors) | 10.7 | **20.3** (14.5 / 25.6) |
+| right arm root, 6 DoF | 9.8 | 22.4 |
+| left root, or both roots | 9.8 | 22.4 |
+| joint offsets 2/4/6 per arm (+1.5/+3.4/+1.1°, −0.4/−2.8/−1.0°) | 10.2 | 21.6 |
+| joint offsets 1-7 per arm | 9.4 | 22.2 |
+| hand mounts refitted on own jaws only (< 0.4°, < 4 mm) | 11.1 | 20.7 |
+| hand mounts refitted on own and other-arm clicks | 9.7 | 21.3 |
+| TCP length of the arm seen (−7 mm) | 11.0 | 20.6 |
+| state lag −15 / −8 / −4 / +4 / +8 / +15 frames | — | 22.9 / 25.0 / 22.6 / 20.4 / 24.9 / 28.5 |
+
+- *Not per unit.* The top_head records come in 136 calibration families, and 78 of them (≥ 500
+  episodes each) cover 94 % of episodes. Within one family the errors disagree:
+  - family 0 (11,783 episodes): calibration episodes 0 and 2 at 7-18 px, held-out 119164 at
+    26 / 72 px;
+  - family 2: 20000 at 6-9 px, 158531 at 46-48 px.
+
+  A per-setup fit (`r4r mount` by family) has nothing consistent to fit.
+- *Not the mount.* A wrist-camera rotation moves the own jaws by the same pixels as the other arm,
+  and a translation moves the near own jaws more. Refitting the mounts on own jaws only leaves
+  them where they are. The camera is right relative to its own gripper; `r4r mount` fits a camera
+  rotation and cannot help here.
+- *Not the description at the dataset level.* Arm roots, joint offsets and TCP length all
+  improve the calibration clicks and make the held-out ones worse. The calibration clicks look
+  better (10.7 px) only because the mounts were fitted on them.
+- *Cause.* The seen arm is displaced 1-3.5 cm relative to the camera's arm, differently in each
+  episode. In the torso frame, hand_left mostly shows −x and hand_right mostly +y, with no common
+  vector. The top_head error was per episode too, before `r4r correct`. Arm calibration per
+  session or measured-state errors under load are possible; nothing here separates them.
+- *Next step, not done.* Estimate a per-episode offset between the two arms from DINO part
+  offsets: the other arm in both wrist views plus both arms in top_head, as `r4r correct` does
+  for the head. The output needs a place for it, e.g. per-episode `kinematics` in the side file
+  or a per-episode station. The held-out set above is ready to validate it.
+
+**G2 sync flag: AUC (2026-11-17, night).** The check is
+`r4r-cache/verify/g1corr/sync2/sync_auc.py`. The labels cover 55 episodes, 15 of them off:
+- 22 flagged episodes, judged on the drawn gripper at their two top_head target frames: off when
+  either frame is more than ~30 px off. A one-frame read missed 4 of the 14 off episodes.
+- 33 clicked in-sync episodes: off when the median click error is over 30 px (1696 only).
+
+| score (low = off) | AUC, all 55 | AUC within the 22 flagged | flagged at < 0.35: off / ok |
+|---|---|---|---|
+| mean ρ over cameras (the shipped flag) | 0.94 | 0.79 | 14 / 8 |
+| mean ρ, threshold 0.15 instead | — | — | 12 / 2 |
+| min over cameras | 0.93 | 0.80 | 15 / 23 |
+| hands mean | 0.94 | 0.74 | 13 / 4 |
+| head cameras mean | 0.92 | 0.70 | 13 / 7 |
+| top_head alone | 0.86 | 0.63 | 13 / 11 |
+
+- The overall AUC is inflated: the clicked negatives were chosen in sync.
+- The shipped flag is right ~64 % of the time on G2. No single camera or other aggregate
+  separates better within the flagged episodes.
+- A stricter G2 threshold of mean ρ < 0.15 keeps 12 of 15 off episodes and drops 6 of 8 false
+  flags (precision 86 %). The threshold is not changed in code, since G1 has no labels at 0.15.
+  `sync_rho` is in `meta/r4r.json` (`checks.sync_rho`) for users to threshold per dataset.
+- Share of G2 hours off: ~64 % of the 29 % flagged, so ~18 %. The labels are thin (22 flagged
+  episodes).
 
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm

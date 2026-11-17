@@ -2598,6 +2598,40 @@ the zoom (two passes), check pass, arm identity (all identified clicks on the ta
   per-camera mount offset). The candidate next step is the wrist mount from own-tip clicks per camera
   (dataset level, not per root), checked on the far arm.
 
+**LingYu wrist mounts from own-tip clicks (2026-11-18).** One mount correction per wrist camera at
+dataset level (`experiments/lingyu_wrist_mount.py`), fitted to the 21 checked own-tip clicks of
+the s11/s12 sets; variants rotation / translation / both, focal held or free, chosen by
+leave-one-episode-out (LOEO) on the own clicks, checked on the far-arm clicks (never fitted).
+
+| variant (tip at the pad centre) | left_color LOEO own / far | right_color LOEO own / far |
+|---|---|---|
+| none | 24.3 / 24.3 | 25.8 / 11.1 |
+| focal only | 27.4 / 27.0 | 24.6 / 15.6 |
+| rotation (7°) | 19.0 / 22.9 | 7.7 / 23.2 |
+| translation (≈1.3 / 1.2 cm) | 17.1 / 15.5 | 12.4 / 11.4 |
+| rotation + translation | 11.4 / 59.8 | 6.9 / 134.5 |
+
+- **Focal.** Freeing it never helps consistently (factors 0.58-1.16 that trade with the mount
+  depth); the 214 vs 203 px pair stays as fitted, held.
+- **Rotation + translation** wins LOEO on the own tip but is degenerate (25-57°) and wrecks the far
+  arm. **Translation only, focal held** is the candidate: it helps the own tip and does not hurt the
+  far arm on the training sets.
+- **Fresh set** (s13: 24 never-used episodes, 12 roots, seed 13; blind two-pass read on full-frame
+  sheets, check pass, arm identity; 46 targets, 30 checked clicks):
+
+  | role | n | before | translation mount | better |
+  |---|---|---|---|---|
+  | own tip | 17 | 29.6 (p90 42.6) | **10.6** (p90 19.7) | 17 of 17 |
+  | far arm | 13 | 13.2 (p90 21.4) | **17.3** (p90 26.3) | 4 of 13 |
+
+  Fitting on own and far clicks together gives the same fresh result (own 10.7-11.8, far left_color
+  13.0 → 17.7).
+- **Not written.** The mount fixes the own tip but moves the far arm, the view the wrist cameras are
+  mostly used for, from the bar (13.2 px) to 17.3. The own-tip offset is therefore not (only) the
+  mount; the own jaws' drawn tip (jaw length/opening as seen at 10-20 cm) is the next suspect.
+  Far-arm n is 13 on the fresh set, short of 15. Wrists stay *close*: far arm at the bar (14.5 px on
+  n 15 and 13.2 on n 13), own tip ~25-30 px.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

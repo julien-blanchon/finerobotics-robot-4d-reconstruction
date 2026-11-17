@@ -1564,6 +1564,15 @@ class Reconstruct:
         )
 
 
+def _missing_videos(root: Path, episode: int) -> list[str]:
+    """The episode's video files that are not on disk (delivery subsets hold a few)."""
+
+    from r4r.data.lerobot import _root
+
+    videos = _root(root).tables.files(episode).videos
+    return [str(paths[0]) for paths in videos.values() if not Path(paths[0]).exists()]
+
+
 @dataclass(frozen=True, slots=True)
 class Show:
     """One episode as production gives it: solved by its route exactly as `r4r reconstruct`
@@ -1622,6 +1631,11 @@ class Show:
         skipped: list[dict[str, object]] = []
         routed = None
         for number in order[: self.tries]:
+            missing = self.random and _missing_videos(root, number)
+            if missing:  # subsets hold a few video files: a draw without its videos is replaced
+                skipped.append({"episode": number, "error": f"videos not local: {missing[:2]}"})
+                print(f"episode {number}: not shown: {skipped[-1]['error']}")
+                continue
             clock, usage = time.perf_counter(), resource.getrusage(resource.RUSAGE_SELF)
             try:
                 found = steps.route(number)

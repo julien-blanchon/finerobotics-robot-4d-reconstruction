@@ -5,11 +5,13 @@ arms) or where lighting and writing change more than the robot does. SAM 3 segme
 arm" in each frame without a camera prior. The model and `transformers` (≥ 5 for `Sam3Model`)
 are not r4r dependencies: this module runs in a separate environment on a GPU.
 
-    python -m r4r.rago.segment DATASET CAMERA SELECTION.json OUTDIR [--prompt "robot arm"]
+    python -m r4r.rago.segment DATASET CAMERA SELECTION.json OUTDIR [--prompt "robot arm"] [--soft]
 
 `SELECTION.json` (`r4r silhouette … --select`): setup → episode → frame indices. Writes
 `OUTDIR/<setup>.npz`: per episode `e<episode>` the masks bit-packed along the width
-`[F, H, ⌈W/8⌉]`, `e<episode>_frames` and `e<episode>_width`. One file per setup (scratch
+`[F, H, ⌈W/8⌉]`, `e<episode>_frames` and `e<episode>_width`; with `--soft` also
+`e<episode>_p`, the robot probability [F, H, W] uint8 (×255, the share of `SOFT` pixel
+thresholds the pixel passes). One file per setup (scratch
 inodes).
 
 Ref: SAM 3 (Meta, 2025), `facebook/sam3` on the Hugging Face hub
@@ -34,24 +36,35 @@ SCORE, PIXEL = 0.4, 0.5
 BATCH = 8
 
 
-def read(path: Path) -> dict[int, dict[int, np.ndarray]]:
-    """A setup's masks: episode → frame index → [H, W] uint8 (255 on the robot)."""
+# Pixel thresholds whose passing share is a soft mask's probability (`--soft`)
+SOFT = (0.1, 0.3, 0.5, 0.7, 0.9)
+
+
+def read(path: Path, soft: bool = False) -> dict[int, dict[int, np.ndarray]]:
+    """A setup's masks: episode → frame index → [H, W] uint8 (255 on the robot); `soft`: the
+    stored robot probability (×255) instead, where the file has it."""
 
     stored = np.load(path)
     out: dict[int, dict[int, np.ndarray]] = {}
     for key in stored.files:
         if not key[1:].isdigit():
             continue
+        frames = stored[f"{key}_frames"].tolist()
+        if soft and f"{key}_p" in stored.files:
+            out[int(key[1:])] = dict(zip(frames, stored[f"{key}_p"], strict=True))
+            continue
         width = int(stored[f"{key}_width"])
         bits = np.unpackbits(stored[key], axis=-1)[..., :width]
-        frames = stored[f"{key}_frames"].tolist()
         out[int(key[1:])] = {f: b * 255 for f, b in zip(frames, bits, strict=True)}
     return out
 
 
-def segmenter(prompt: str, device: str = "cuda") -> Callable[[np.ndarray], np.ndarray]:
+def segmenter(
+    prompt: str, device: str = "cuda", soft: bool = False
+) -> Callable[[np.ndarray], np.ndarray]:
     """A function from RGB frames [N, H, W, 3] uint8 to robot masks [N, H, W] bool: the union
-    of SAM 3's instances for `prompt` (bf16)."""
+    of SAM 3's instances for `prompt` (bf16); `soft`: [N, H, W] float, the share of the `SOFT`
+    pixel thresholds the union passes."""
 
     import torch
 
@@ -62,7 +75,8 @@ def segmenter(prompt: str, device: str = "cuda") -> Callable[[np.ndarray], np.nd
     processor = Sam3Processor.from_pretrained(MODEL)
 
     def masks(images: np.ndarray) -> np.ndarray:
-        out = np.zeros(images.shape[:3], bool)
+        levels = SOFT if soft else (PIXEL,)
+        out = np.zeros(images.shape[:3], np.float32)
         for start in range(0, len(images), BATCH):
             chunk = list(images[start : start + BATCH])
             inputs = processor(images=chunk, text=[prompt] * len(chunk), return_tensors="pt")
@@ -71,16 +85,19 @@ def segmenter(prompt: str, device: str = "cuda") -> Callable[[np.ndarray], np.nd
                 for k, v in inputs.items()
             }
             with torch.no_grad():
+                outputs = model(**inputs)
+            for level in levels:
                 found = processor.post_process_instance_segmentation(
-                    model(**inputs),
+                    outputs,
                     threshold=SCORE,
-                    mask_threshold=PIXEL,
+                    mask_threshold=level,
                     target_sizes=inputs["original_sizes"].tolist(),
                 )
-            for i, instances in enumerate(found):
-                if len(instances["masks"]):
-                    out[start + i] = instances["masks"].bool().any(0).cpu().numpy()
-        return out
+                for i, instances in enumerate(found):
+                    if len(instances["masks"]):
+                        out[start + i] += instances["masks"].bool().any(0).cpu().numpy()
+        out /= len(levels)
+        return out if soft else out > 0.5
 
     return masks
 
@@ -94,7 +111,8 @@ def main() -> None:
     dataset, camera, selection, outdir = args[:4]
     root, folder = dataset_root(dataset), Path(outdir)
     folder.mkdir(parents=True, exist_ok=True)
-    segment = segmenter(prompt)
+    soft = "--soft" in args
+    segment = segmenter(prompt, soft=soft)
     for setup, episodes in json.loads(Path(selection).read_text()).items():
         path = folder / f"{setup}.npz"
         if path.exists():
@@ -103,6 +121,9 @@ def main() -> None:
         for episode, frames in episodes.items():
             images = keyframes(root, int(episode), frames, [camera])[camera]
             masks = segment(images.permute(0, 2, 3, 1).numpy())
+            if soft:
+                arrays[f"e{episode}_p"] = np.round(masks * 255).astype(np.uint8)
+                masks = masks > 0.5
             arrays[f"e{episode}"] = np.packbits(masks, axis=-1)
             arrays[f"e{episode}_frames"] = np.array(frames)
             arrays[f"e{episode}_width"] = np.array(masks.shape[-1])

@@ -699,6 +699,12 @@ held-out clicks on the 8 kept from round 2: 9.1 px (n 15); fresh facing-frame cl
 episodes: 12.2 px (n 10, round-3 setups), 10.0 px (n 12, round-4 setups). 8 round-2 setups
 removed (scatter 3.2-10.9 cm).
 
+**Round 5 (2026-11-17).** Per-episode scatter in pixels and with the setup's right base held:
+no scatter form predicts arx5's clicks (AUC 0.44-0.49 on 32 clicked setups); fits with IoU >=
+0.5 sit at ~9 px whatever cut is added. Gate chosen on the second sample's agreement (4.2 px
+pixel scatter + agreement <= 8 px): 25 more setups, fresh facing clicks 7.9 px (n 14). arx5 third
+view: 41 setups, ~124 h.
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

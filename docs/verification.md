@@ -1010,6 +1010,48 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
 
+## Fisheye support audit (2026-11-17)
+
+**Models.** Two radially symmetric lenses (`r4r.geometry.camera`): pinhole with OpenCV radial
+k1-k3, and Kannala–Brandt k1-k4 (`fisheye`; all zero = equidistant). Every render path reads them:
+reconstruct, the light route, `checks/render.py` (and parts, candidates, perturb), overlays,
+`r4r show`/`preview`, clicks (`cv2.fisheye.projectPoints`), `r4r mount`. The exception was
+`r4r silhouette` (centred ideal pinhole): now fixed by warping a fisheye's masks into that
+pinhole (`rago/virtual.py`).
+
+| dataset | camera | lens in the priors | status |
+|---|---|---|---|
+| AgiBot G2 (g2-cohort-01..03, rw-rl g2) | head fisheyes | KB from upstream | recorded lens confirmed by `r4r lines` from zero: within 0.1-1.3 px up to 1.5 rad (equidistant: 6-19 px off) |
+| AgiBot G1 (g1-cohort-04, robocoin lane06) | head/back fisheyes | KB from upstream | confirmed: within 0-2.3 px up to 1.2 rad, 4.9 px at 1.5 |
+| ActionNet (GR1-T1) | head `top` | recorded fx, equidistant | `r4r lines` k1 0.030, k2 −0.008 written; clicks 19.9 → 20.1 px (n 14), lens not the error (`fourier__gr1t1.md`) |
+| airoa-moma-5k (HSR) | hand | KB refined by a rig: [−0.19, 0.14, 0.05, −0.05] | lines give [0.02, −0.04]: 7-10 px apart at 0.6-0.9 rad, and the rig's lens folds back past ~1.3 rad. Unresolved: needs hand-view clicks |
+| LingYu (ta2) | head; wrists | head equidistant held (fitted focal); wrists unknown KB | not measured here |
+| Full Folding | base (static, per episode) | fisheye, focal 260 guessed | still uncalibrated; the silhouette route now accepts its lens, the focal is still unknown |
+| FetchMan (G1 sim) | head | OpenCV fisheye from the simulator | exact |
+| abc-130k OAK stations, sharpadex, rw-rl-hil R1 Lite | wrists / tops | KB fitted (upstream rational models, rigs) | unchanged |
+
+**Silhouette warp, one OAK fisheye station** (abc-640 station 16 `top`, KB lens from upstream, the
+rig's camera written and ready on priors as the reference). `r4r silhouette` from that camera
+(6 fit + 2 held episodes, background-subtraction masks, focal free as in the priors), scored by
+the distance to the rig camera: **warped 9.6 cm / 1.3°, focal 284 px; pinhole as before
+15.9 cm / 4.3°, focal 255 px** (written 226 px). Both runs are flagged (IoU 0.48 / 0.52,
+scatter 1.3 cm / 2.0 cm): the free focal trades with the distance either way. The warp removes
+most of the rotation error; a fisheye station still needs its focal held and SAM masks.
+(`r4r-cache/verify/fisheye/silwarp.py`.)
+
+**Gaps left.**
+- No tangential or rational terms (OAK's 8-14 coefficient models are refitted as KB), no
+  unified/double-sphere model (none of the lenses here exceeds 180°).
+- The principal point is never fitted (recorded or the image centre); the silhouette fit still
+  centres it for plain pinholes.
+- The focal is not identifiable from straight lines once a coefficient is free (synthetic: 5 %
+  off at 3.5 σ; 24 % off with an unmodelled k2): `r4r lines` holds it.
+- No distortion fit from the robot silhouette over many frames; a static fisheye's lens comes
+  only from records, rigs with a moving camera, picks or straight lines.
+- The silhouette warp drops the field past 65° off-axis.
+- Pinholes with visible barrel distortion and no coefficients: DreamDojo GR1 ego, OpenArm
+  high-quality-folding, AgiBot X2W raw ZED wrists (candidates for `r4r lines`).
+
 ## Render-to-image keypoints pilot (2026-11-17): not adopted (lane02, arx5 per episode and per setup)
 DepthWorld DROID-3D calibration (arXiv 2610.08780, App. B.1) on robocoin lane02's cam_high_rgb,
 9 held-out click episodes in 8 silhouette-fitted setups (none in its setup's fit), 3 kept frames

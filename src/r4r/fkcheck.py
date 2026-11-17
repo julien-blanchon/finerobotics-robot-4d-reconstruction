@@ -179,7 +179,9 @@ def sample_arm(
         valid &= rec[:, used].abs().sum(1) > 0
         if not valid.any():
             continue
-        pose = frame_from_record(rec[valid].nan_to_num(), record)
+        # Position only: an identity rotation (never compared)
+        read = record if record.orientation else replace(record, rotation="fixed")
+        pose = frame_from_record(rec[valid].nan_to_num(), read)
         robot_of.append(robots[key])
         qpos.append(state[valid])
         target.append(pose)

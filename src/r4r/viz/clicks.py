@@ -216,12 +216,15 @@ def _targets(
     turn: int,
     views: int,
     facing: bool = False,
+    state: np.ndarray | None = None,
 ) -> list[dict]:
     """At most `views` scene targets (distinct cameras) and one wrist target of the episode
     (cameras and arms rotate with `turn`); `facing`: scene moments where the fingertips face
-    the camera (`_facing`)."""
+    the camera (`_facing`). `state` (the episode's joint state by frame index): moments with a
+    state of zeros (not recorded) and the episode's last frame are never picked."""
 
     frames = np.array(part.column("frame_index").to_pylist())
+    live = _live(frames, state)
     points = {a: p for a in arms if (p := _arm_points(part, a, opened)) is not None}
     # Calibrated in this episode: the dataset's flag, and finite intrinsics (a camera written
     # as NaN in this episode by `--uncalibrated nan`)
@@ -269,6 +272,7 @@ def _targets(
                 else:
                     inside &= z > OTHER_ARM
                     score = -np.hypot(mid[:, 0] - w / 2, mid[:, 1] - h / 2)
+                inside &= live
                 if not inside.any():
                     continue
                 score = np.where(inside, score, -np.inf)
@@ -299,6 +303,18 @@ def _targets(
             )
             taken += 1
     return out
+
+
+def _live(frames: np.ndarray, state: np.ndarray | None) -> np.ndarray:
+    """Per shard row (its `frames` index), whether its moment may be a target: not the
+    episode's last frame, and with a recorded state (not all zeros: ActionNet writes zeros
+    before and after tracking)."""
+
+    if state is None:
+        return np.ones(len(frames), dtype=bool)
+    inside = (frames >= 0) & (frames < len(state) - 1)
+    rows = np.clip(frames, 0, len(state) - 1)
+    return inside & (np.abs(state[rows]).sum(1) > 0)
 
 
 def _along(
@@ -365,13 +381,14 @@ def make(
     facing: bool = False,
 ) -> None:
     from r4r.cli import dataset_root
-    from r4r.data.lerobot import keyframes
+    from r4r.data.lerobot import keyframes, load_episode
 
     root = dataset_root(dataset)
     rng = np.random.default_rng(0)
     targets = []
     for turn, (episode, part, cams, arms, _) in enumerate(_episodes(shard)):
-        found = _targets(episode, part, cams, arms, opened, turn, views, facing)
+        state = load_episode(root, episode, stride=1, decode=()).state.numpy()
+        found = _targets(episode, part, cams, arms, opened, turn, views, facing, state)
         targets += found
         print(episode, [t["key"] for t in found] or "no target")
     sheets.mkdir(parents=True, exist_ok=True)

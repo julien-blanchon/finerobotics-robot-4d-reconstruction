@@ -25,7 +25,7 @@ leave out is a parameter of the robot description, with a **value** (best known 
 | static-camera pose | dataset or episode | ✅ PnP on moving-camera points or robot keypoints, or a recorded pose, + bundle |
 | arm-base placement (bimanual) | dataset or episode | ✅ free bodies, written back to the priors |
 | robot base pose | frame | ✅ free body per frame, started from recorded odometry (`base_odometry`); ⬜ legged odometry for humanoids |
-| lens distortion | dataset | ✅ prior + bundle refinement; ⬜ AnyCalib initialiser |
+| lens distortion | dataset | ✅ prior + bundle refinement; ✅ straight scene edges (`r4r lines`, no clicks); ⬜ AnyCalib initialiser |
 
 - Values and ranges live in `priors/<family>/<dataset>.json`.
 - `r4r export` writes them into the description (MJCF): every camera placed, every range as an
@@ -134,6 +134,15 @@ Every camera is radially symmetric (`r4r.geometry.camera`): a ray at `s` from th
   off-axis, with mount and focal.
 - A static camera that sees the scene in a narrow cone leaves its coefficients near the prior,
   its focal trading with its distance. Give a static fisheye its focal, or hold its lens.
+- **Without clicks or tracks: straight edges** (`r4r lines`, `rago/plumb.py`). A straight 3D
+  edge's rays lie on a plane through the camera centre; Canny edge chains over a few dozen frames
+  are straightened on the ray sphere by fitting k1, k2 with the focal held. On the AgiBot G1/G2
+  head fisheyes, started from zero, it lands within 0.1-2.3 px of the recorded lens up to 1.2 rad
+  off-axis (the equidistant model is 6-12 px off there). Lines barely fix the focal once a
+  coefficient is free: hold a recorded or fitted focal.
+- **Silhouette fits** (`r4r silhouette`) project through a centred ideal pinhole. A fisheye or
+  distorted camera's masks are warped once into that pinhole (same focal, principal point at the
+  centre, up to 65° off-axis: `rago/virtual.py`); the fitted pose is the real camera's.
 
 ## From a dataset to every episode
 

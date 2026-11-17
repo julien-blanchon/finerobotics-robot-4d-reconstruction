@@ -332,6 +332,15 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
   the click-labelled cameras, 17 of 17 found, 2 of 21 false. Held-out clicks with the new picks
   (each click's jaw projected through the kept or chosen pose on the record shards): 6.7 px
   median (2.1 %, n 33; earlier 9 episodes 6.7, new 12 episodes 6.8), as before.
+- *Full run* (started 2026-11-17 01:58 on jpbl-s02-01, 8 single-thread workers in tmux
+  `droid-full`, `droid-ext/full/fullrun.sh`; no Slurm). Measured on the first 16 blocks
+  (7,991 episodes, 43 h): 1.67 CPU-s per episode for the screen (median 0.37) and ~0.03 for the
+  fast-route reconstruction, i.e. ~45 CPU-hours in all; ~2,500 s wall per 500-episode block at
+  the ~35 % of a core each worker gets on the loaded node (load 200-500). So far: 69 % of
+  exterior cameras kept, 22 % replaced, 9 % NaN; both exteriors calibrated in 84 % of episodes
+  (projected 431 h of 512), at least one in 97 % (496 h), 32 % of episodes with a replaced
+  exterior and 16 % with one flagged NaN. Remaining at that point: 176 blocks, ~42 CPU-hours,
+  ~15 h wall at the same share. `droid-ext/full/progress.py` summarises the blocks written.
 - *Vertical-motion blind spot* (18496 exterior 1, 29119 exterior 1): not fixed. Tried:
   - the motion check on the gripper's bodies only: no separation (18496's wrong pick 4 px,
     its best candidate 13 px; 74644's right pick 48 px);

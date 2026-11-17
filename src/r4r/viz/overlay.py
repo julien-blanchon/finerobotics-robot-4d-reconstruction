@@ -61,7 +61,7 @@ class SavedSolution(Solution):
     median_error: float
 
 
-def surfaces(model: mujoco.MjModel) -> list[Surface]:
+def surfaces(model: mujoco.MjModel, limit: int | None = MAX_FACES) -> list[Surface]:
     """Per geom to draw: its body, its vertices in the body frame and its triangles. Per body,
     its visual geoms if it has any, else its other (collision) geoms: visual meshes can be
     missing for some links (unreadable files dropped) and present for others."""
@@ -81,8 +81,8 @@ def surfaces(model: mujoco.MjModel) -> list[Surface]:
         if mesh is None:
             continue
         vertices, faces = mesh
-        if len(faces) > MAX_FACES:
-            faces = faces[np.random.default_rng(0).choice(len(faces), MAX_FACES, replace=False)]
+        if limit is not None and len(faces) > limit:
+            faces = faces[np.random.default_rng(0).choice(len(faces), limit, replace=False)]
         rotation = np.zeros(9)
         mujoco.mju_quat2Mat(rotation, model.geom_quat[g])
         placed = vertices @ rotation.reshape(3, 3).T + model.geom_pos[g]

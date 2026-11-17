@@ -393,6 +393,11 @@ def _prepare_rig(
     names = tuple(c.name for c in streams)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in streams)
+    if len({tuple(sorted(e.priors.bodies.items())) for e in loaded}) > 1:
+        raise SystemExit(
+            "episodes have different root corrections (episodes table `root.<body>`): one "
+            "robot per rig (pick episodes that share them)"
+        )
     bodies = body_mounts(loaded[0].priors)
     robot = _robot(loaded[0].robot, mounts, bodies).to(device, torch.float64)
     groups = {e.priors.group for e in loaded}
@@ -430,12 +435,16 @@ def _prepare_rig(
         picked([p for p in clicks if p.episode == number], points, robot, names, stride)
         for number in numbers
     ]
-    fitted = loaded[0].priors.kinematics
-    offsets, delay = ({}, 0.0) if fitted is None else (fitted.offsets, fitted.time_offset / stride)
+    # Each episode's fitted kinematics: the priors' joint and time offsets, plus its own joint
+    # offsets (episodes table `offset.<joint>`, already added to its priors)
+    fitted = [e.priors.kinematics for e in loaded]
     episodes = [
         RigEpisode(
             corrected_qpos(
-                robot, qpos_from_state(robot, e.state.to(device), e.joints), offsets, delay
+                robot,
+                qpos_from_state(robot, e.state.to(device), e.joints),
+                {} if k is None else k.offsets,
+                0.0 if k is None else k.time_offset / stride,
             ),
             {c.name: c.frames for c in e.cameras if c.name in names},
             None if e.base_motion is None else e.base_motion.to(device),
@@ -447,7 +456,7 @@ def _prepare_rig(
             },
             None if found is None else found.to(intrinsics),
         )
-        for e, found in zip(loaded, keypoints, strict=True)
+        for e, found, k in zip(loaded, keypoints, fitted, strict=True)
     ]
     return _RigInputs(
         root=root,
@@ -582,9 +591,21 @@ def _write_rig(
 
     import torch
 
-    from r4r.data.priors import write_body, write_camera
+    from r4r.data.priors import load_episode_record, write_body, write_camera
     from r4r.geometry import se3
 
+    records = [load_episode_record(rig.root, e) for e in episodes]
+    own = [
+        e
+        for e, r in zip(episodes, records, strict=True)
+        if r is not None and (r.joint_offsets or r.body_corrections)
+    ]
+    if own:  # their priors include their own values: those would leak into the shared ones
+        raise SystemExit(
+            f"episodes {own} have their own joint offsets or root corrections (episodes table "
+            "`offset.<joint>`, `root.<body>`): rig --write would add them to the shared "
+            "priors; pick episodes without"
+        )
     robot, streams = rig.robot, rig.streams
     target = write_target(rig.loaded)
     for c, stream in enumerate(streams):
@@ -659,6 +680,7 @@ def _write_kinematics(fit: RigFit, rig: _RigInputs, stride: int, episodes: tuple
 
     from r4r.data.priors import priors_path
 
+    # (`_write_rig`, run first, refuses episodes with their own offsets or root corrections)
     spec = rig.loaded[0].priors.kinematics
     assert spec is not None
     offsets = dict(spec.offsets)
@@ -1372,6 +1394,7 @@ class Reconstruct:
         import torch
 
         from r4r.data.lerobot import simulated
+        from r4r.data.priors import load_episode_record
         from r4r.plan import episode_unknowns
         from r4r.rago.light import LightConfig
         from r4r.rago.stages import moved_kinematics
@@ -1385,6 +1408,11 @@ class Reconstruct:
             priors, rig.names, moving, set(episode.poses), set(episode.intrinsics)
         )
         summary: dict[str, object] = {"episode": number, "route": unknowns.route}
+        record = load_episode_record(rig.root, number)
+        if record is not None and record.joint_offsets:  # on top of the layout's `offset`
+            summary["joint_offsets"] = record.joint_offsets
+        if record is not None and record.body_corrections:
+            summary["root_corrections"] = {k: list(v) for k, v in record.body_corrections.items()}
         lacking = uncalibrated_cameras(unknowns, rig.names)
         if self.solve or (unknowns.route == "full" and self.uncalibrated == "solve"):
             return self._solved(number, summary | {"missing": list(unknowns.missing)})
@@ -2307,6 +2335,12 @@ class Check:
         print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
 
 
+def shard_index(path: Path) -> int:
+    """`k` of a `shard-k.parquet` written by `r4r reconstruct`."""
+
+    return int(path.stem.rsplit("-", 1)[1])
+
+
 @dataclass(frozen=True, slots=True)
 class Correct:
     """A per-episode rotation of one moving camera from the robot parts its images show
@@ -2326,11 +2360,17 @@ class Correct:
     episodes: tuple[int, ...] = ()
     # Episodes (spread over the shards) the classifier is trained on, when it is not cached
     train: int = 30
+    # Device of the DINO features
     device: str = "cuda"
     # Largest rotation applied (degrees)
     max_rotation: float = 6.0
     # Compute and report, without rewriting the shards
     dry_run: bool = False
+    # This worker's part, `i/n`: it corrects the shards k (`shard-k.parquet`) with k mod n = i.
+    # With n > 1 the classifier must be cached first (`--train-only`), so workers do not race
+    shard: str = "0/1"
+    # Train and cache the part classifier, then stop
+    train_only: bool = False
 
     def run(self) -> None:
         import json
@@ -2368,16 +2408,21 @@ class Correct:
             images = keyframes(root, scene.episode, wanted, [self.camera])[self.camera]
             return steps, parts.fine_features(images, config, self.device)
 
+        worker, workers = (int(v) for v in self.shard.split("/"))
         cached = target / f"parts-{self.camera}.pt"
-        if cached.exists():
+        if cached.exists() and not self.train_only:
             model = parts.PartModel.load(cached)
+        elif workers > 1 and not self.train_only:
+            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
         else:
             model = self._trained(shards, done, frames_of, names, config)
             model.save(cached)
             print(f"-> {cached}")
+            if self.train_only:
+                return
         wanted = set(self.episodes) or None
         totals = Counter()
-        for shard in shards:
+        for shard in (s for s in shards if shard_index(s) % workers == worker):
             todo = {
                 int(r["episode"])
                 for r in records[shard]

@@ -360,15 +360,46 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
   the click-labelled cameras, 17 of 17 found, 2 of 21 false. Held-out clicks with the new picks
   (each click's jaw projected through the kept or chosen pose on the record shards): 6.7 px
   median (2.1 %, n 33; earlier 9 episodes 6.7, new 12 episodes 6.8), as before.
-- *Full run* (started 2026-11-17 01:58 on jpbl-s02-01, 8 single-thread workers in tmux
-  `droid-full`, `droid-ext/full/fullrun.sh`; no Slurm). Measured on the first 16 blocks
-  (7,991 episodes, 43 h): 1.67 CPU-s per episode for the screen (median 0.37) and ~0.03 for the
-  fast-route reconstruction, i.e. ~45 CPU-hours in all; ~2,500 s wall per 500-episode block at
-  the ~35 % of a core each worker gets on the loaded node (load 200-500). So far: 69 % of
-  exterior cameras kept, 22 % replaced, 9 % NaN; both exteriors calibrated in 84 % of episodes
-  (projected 431 h of 512), at least one in 97 % (496 h), 32 % of episodes with a replaced
-  exterior and 16 % with one flagged NaN. Remaining at that point: 176 blocks, ~42 CPU-hours,
-  ~15 h wall at the same share. `droid-ext/full/progress.py` summarises the blocks written.
+- *Full run* (2026-11-17 01:58-15:54, jpbl-s02-01, 8 single-thread workers; no Slurm): all
+  192 blocks, 95,523 episodes screened, **45.0 CPU-h** (screen 44.2, fast-route
+  reconstruction 0.7; 1.69 CPU-s per episode). Applied to `priors/droid/droid.episodes.parquet`
+  (41,567 camera rows replaced, 17,653 NaN) and through the episode map to
+  `robointer-droid.episodes.parquet` (41,553 / 17,636). Exterior cameras: 69.1 % kept,
+  21.7 % replaced, 9.2 % NaN; episodes: 31.8 % with one replaced, 15.6 % with one NaN.
+  **Coverage: both exteriors calibrated in 84.4 % of episodes (432 h of 512), at least one in
+  97.1 % (497 h).**
+- *Held-out clicks on the committed tables* (`r4r-cache/onboarding/franka-real/droid-ext/main_rescore/`):
+  DROID 6.5 px (earlier 9 episodes, n 18) and 6.8 px (12 new, n 16; 4 clicks on NaN
+  cameras), **6.7 px together (2.1 % of 320, n 34)**; robointer-droid on the same episodes
+  through the map gives the same numbers. **RoboInter clicked directly** (10 fresh episodes, none
+  used by DROID's sample or click sets, `verify/clicks/robointer-droid__robointer-droid.json`):
+  **8.5 px median (2.7 %), p90 15.3, n 10**; one 47 px click (58184 exterior 2, a kept record
+  the screen read at under 15 px); 9 of 10 at 1.5-11.7 px.
+- *External references (validation only, nothing written into the priors;
+  `droid-ext/compare_refs.py`).* DROID-3D (DepthWorld; gated, read with the user's existing
+  access; reduced to `droid3d/droid3d_ext.parquet`) covers 71,006 episodes; PointWorld-DROID
+  (NVIDIA research licence; `pointworld/pointworld_ext.parquet`) 33,190 of ours. Per camera
+  against each (within 2 cm and 2°; within 5 cm and 5°; over 10 cm):
+
+  | camera class | DROID-3D | PointWorld |
+  |---|---|---|
+  | records before the repair, all | 34 % / 62 % / 24 % | 33 % / 61 % / 24 % |
+  | kept | 49 % / 89 % / 5.9 % (median 1.4 cm, 1.9°) | 47 % / 86 % / 6.7 % |
+  | replaced: the old record | 0.3 % / 1.7 % / 68 % (15.7 cm, 17.9°) | 0.2 % / 1.3 % / 66 % |
+  | replaced: our pick | 37 % / 78 % / 8.3 % (2.0 cm, 2.2°) | 33 % / 75 % / 9.2 % |
+  | written NaN: the old record | 1.4 % / 7.0 % / 52 % (10.5 cm) | 0.9 % / 4.2 % / 56 % |
+  | repaired table, all | 46 % / 86 % / 6.5 % | 44 % / 83 % / 7.3 % |
+
+  Both independent references put the replaced and NaN records far off and our picks near
+  theirs, so the classes line up with the large disagreements. The 2 cm / 2° share stays
+  near 50 % even for kept records: the references disagree with each other and with DROID's
+  records at that level (their own stated accuracy is ~5 mm / 0.4° for DROID-3D's ChArUco check).
+- *NaN rescue from PointWorld (validation only).* Of the 17,599 NaN cameras, 4,075 (23 %)
+  have a PointWorld pose; 3,581 of them pass the same motion gate (88 %, i.e. 20 % of all NaN
+  cameras; 0.2 CPU-s each). Held-out clicks on 10 random rescued cameras (episodes 47282 91345
+  6281 19973 65384 65091 95538 42406 81352 80206; 4 not clickable): **13.2 px median (4.1 %),
+  n 6**, two at 30-32 px. Not at the bar on this small set; not adopted. The licence question
+  is the user's.
 - *Vertical-motion blind spot* (18496 exterior 1, 29119 exterior 1): not fixed. Tried:
   - the motion check on the gripper's bodies only: no separation (18496's wrong pick 4 px,
     its best candidate 13 px; 74644's right pick 48 px);

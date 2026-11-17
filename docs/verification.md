@@ -774,9 +774,45 @@ Clicks are scored against either arm.
 **aloha focal.** There is no recorded source. Upstream OpenNeoData aloha videos are 640×480
 (the delivery resizes uniformly to 512×384, no aspect change), and the repository holds no
 calibration file. A shared-focal scan over four setups (380-700 px, every setup refitted)
-moves the summed silhouette loss by only 2.12-2.17, so silhouettes don't measure it. A rig
-on a setup that sees both arms is still to do: the GPU queue had 41 jobs ahead. aloha was not
-retried.
+moves the summed silhouette loss by only 2.12-2.17, so silhouettes don't measure it.
+
+A rig on setup auto-5383 (episodes 5383 5473 5518 5608, stride 10, focal free ±30 %, pose
+±10 cm / 10° about its silhouette camera, no picks; `rig/aloha_5383.log`) gives a focal of
+335 px:
+- median 1.18 px, 96 % inliers;
+- but the wrist focals drift to 291-311 px (250 held elsewhere), and its two groups disagree
+  on the right base by 12 cm / 5°.
+
+The free-pose rigs on sessions 1000-1002 gave 335-353 px with wrist focals equally off.
+
+### Setups rewritten with the scatter gate (2026-11-17)
+
+`r4r silhouette --write` (10 episodes, 2 held, the 3 cm scatter gate) was run again on every
+clicked setup. Per-setup medians against the held-out clicks (`g_*.log`, `g_*.score`;
+`gauc.py` for the AUC of each check, bad: median click > 25 px):
+
+| dataset | setups | clicks median (before: CLI run of 2026-11-16) | passing setups: clicks median, ≤ 15 / > 40 px | flagged setups' clicks | AUC scatter / IoU / precision |
+|---|---|---|---|---|---|
+| lane02 | 28 | 25.4 px, n 73 (30.2) | 2: **12.8 px** (n 7), 2 / 0 | 30.8 px | **0.87** / 0.54 / 0.66 |
+| 5b28 Piper (silhouette setups; 3 rig/station cameras restored) | 17 | 19.5 px, n 31 (20.7) | 5: **12.6 px** (n 13), 3 / 0 | 23.9 px | **0.85** / 0.70 / 0.27 |
+| aloha (focal 500) | 7 | 53.7 px, n 7 (59.4) | 0 | 53.7 px | 0.83 / 0.83 / 0.58 (4 bad of 7) |
+
+- **The gate passes few setups, and those are at the bar.** On lane02, the four setups at ≤ 3.1 cm
+  scatter are all at ≤ 15 px. Between 3.4 and 4 cm, 5-69 px are mixed.
+- On 5b28, auto-9027 (a station camera from auto-6505, not a silhouette fit) is at 52 px. When
+  refitted, it passed with two arms seen over only 0.11 of the diagonal. In the overlay
+  (episode 9100), the drawn gripper sits ~50 px up-left of the real one in the one moment the
+  arm is in view.
+- **aloha: the rig's focal doesn't help.** The same masks at 335 px give 77.0 px against 53.7
+  at 500 px (one click per setup). Every setup is flagged at either focal (scatter 2.4-14 cm, or
+  precision 0.66 on auto-5383), and 500 px is written. aloha stays unsolved. In its third
+  view the arms enter only at the corners (episode 5500), so the camera is weakly pinned.
+- **Overlays read** (`r4r preview`, 3-4 moments): lane02 3900 (passing auto-3886) has both
+  arms on the real ones. lane02 8000 (flagged auto-7989, 116 px) has the arms close at
+  mid-episode, and its error comes from clicks at the image edge. 5b28 17817 (passing
+  auto-17757): the arm is in view only at the right edge, on the real one.
+- **Not done: a pooled DINO term** as a second signal (the HSR method). No `r4r mount` is on
+  main, and the HSR scripts would need the classifier rebuilt for Piper/Cobot Magic parts.
 
 ## Method
 

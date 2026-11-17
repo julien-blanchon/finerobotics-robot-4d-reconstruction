@@ -1088,14 +1088,28 @@ def _write(
     station: str | None,
     group: str | None,
 ) -> Path:
+    import fcntl
+    import hashlib
+    import os
+    import tempfile
+
     path = priors_path(root)
-    raw = json.loads(path.read_text()) if path.exists() else {}
-    target = raw
-    if station is not None:
-        target = raw.setdefault("stations", {}).setdefault(station, {})
-    elif group is not None:
-        target = raw["groups"][group]
-    target.setdefault(kind, {}).setdefault(name, {}).update(values)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(raw, indent=2) + "\n")
+    # Several processes (one per batch of setups) may write one dataset's priors: lock the
+    # read-modify-write (node-local lock file) and replace the file atomically (readers never
+    # see half a file)
+    key = hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:16]
+    lock = Path(tempfile.gettempdir()) / f"r4r-priors-{key}.lock"
+    with lock.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        raw = json.loads(path.read_text()) if path.exists() else {}
+        target = raw
+        if station is not None:
+            target = raw.setdefault("stations", {}).setdefault(station, {})
+        elif group is not None:
+            target = raw["groups"][group]
+        target.setdefault(kind, {}).setdefault(name, {}).update(values)
+        partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        partial.write_text(json.dumps(raw, indent=2) + "\n")
+        partial.replace(path)
     return path

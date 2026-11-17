@@ -147,7 +147,10 @@ def sample_arm(
     loaded: list[Robot[int, int, int]] = []
     robot_of, qpos, target, kept = [], [], [], []
     for episode in episodes:
-        ep = load_episode(root, episode, stride=1, decode=())
+        try:
+            ep = load_episode(root, episode, stride=1, decode=())
+        except FileNotFoundError:  # a partial delivery: its data file is missing
+            continue
         mounts = body_mounts(ep.priors)
         key = (ep.robot, mounts)
         if key not in robots:
@@ -204,7 +207,7 @@ def make_arm(
     """An arm's samples: per episode its joint state (couplings applied), its robot (index into
     `robots`, full descriptions) and its recorded poses."""
 
-    cut = [_branch(r, record.body) for r in robots]
+    cut = [_branch(r, record.body, record.frame_body) for r in robots]
     joints = record.joints or _chain_joints(cut[0], record)
     slide = tuple(cut[0].joint_kind[cut[0].joint_names.index(j)] != HINGE for j in joints)
     rotation = bool(record.orientation) and record.rotation != "fixed"
@@ -219,18 +222,32 @@ def _robot(path: Path, mounts: tuple[BodyMount, ...]) -> Robot[int, int, int]:
     return load_robot(path, bodies=mounts)
 
 
-def _branch(robot: Robot[int, int, int], body: str) -> Robot[int, int, int]:
-    """The description cut to `body`'s branch (couplings already applied to the state)."""
+def _branch(robot: Robot[int, int, int], body: str, frame: str | None) -> Robot[int, int, int]:
+    """The description cut to `body`'s branch (couplings already applied to the state); whole
+    when the record's frame body is not on it (a shoulder base beside the arm's chain)."""
 
-    return branch(replace(robot, coupling=()), body)
+    uncoupled = replace(robot, coupling=())
+    cut = branch(uncoupled, body)
+    return cut if frame is None or frame in cut.body_names else uncoupled
 
 
 def _chain_joints(robot: Robot[int, int, int], record: IkArm) -> tuple[str, ...]:
-    """The joints between the record's frame body (default the root) and its body."""
+    """The joints that move `body` relative to the record's frame body (default the root)."""
 
-    start = 0 if record.frame_body is None else robot.body(record.frame_body)
+    def ancestors(body: int) -> set[int]:
+        out = {body}
+        while body:
+            body = robot.body_parent[body]
+            out.add(body)
+        return out
+
+    moving = ancestors(robot.body(record.body))
+    if record.frame_body is not None:
+        moving -= ancestors(robot.body(record.frame_body))
     return tuple(
-        name for name, body in zip(robot.joint_names, robot.joint_body, strict=True) if body > start
+        name
+        for name, body in zip(robot.joint_names, robot.joint_body, strict=True)
+        if body in moving
     )
 
 
@@ -902,7 +919,13 @@ def check_dataset(
     raw = _root(root).priors.ee_record if blocks is None else blocks
     if not raw:
         raise ValueError(f"{root}: no `ee_record` in the priors")
-    length = len(load_episode(root, episodes[0], stride=1, decode=()).state)
+    length = 0
+    for episode in episodes:  # the first episode whose data file is delivered
+        try:
+            length = len(load_episode(root, episode, stride=1, decode=()).state)
+            break
+        except FileNotFoundError:
+            continue
     stride = max(1, length // frames)
     out = {}
     scopes = frame_scopes(raw)

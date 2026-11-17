@@ -56,6 +56,7 @@ COLUMNS = {
     "shift_v": pa.float64(),
     "truth_px": pa.float64(),
     "seconds": pa.float64(),
+    "detail": pa.string(),  # a class or note (`sync_windows`: the episode's class)
 }
 
 # Dataset kinds for the robustness split (family/name -> tags); unknown datasets: "other"

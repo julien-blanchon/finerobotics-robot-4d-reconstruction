@@ -4,8 +4,9 @@ A reconstruction (`r4r reconstruct … --episodes …`, one shard) gives every c
 intrinsics and lens and every end effector's frame and opening in the episode frame. Per
 episode one moment per view is picked where an end effector is in the image: in a scene view
 (static, head) the frame where a gripper reaches farthest from where it started (`--facing`:
-where its fingertips point most towards the camera, so they are not hidden behind the gripper),
-in a wrist view
+where its fingertips point most towards the camera, so they are not hidden behind the gripper;
+`--fast`: where the gripper moves fastest, which exposes a time offset between the video and the
+joints), in a wrist view
 the frame where another arm is nearest the image centre. The raw frame is saved with a pixel
 grid (nothing drawn) for clicking the real point; the click is scored against the drawn points:
 
@@ -25,7 +26,7 @@ Projection uses OpenCV (`cv2.projectPoints`, `cv2.fisheye.projectPoints`) on the
 
     python -m r4r.viz.clicks sample DATASET N SEED [--exclude 1,2,3]
     python -m r4r.viz.clicks make SHARD DATASET CLICKS.json SHEETS_DIR [--open 0.08] [--views 1]
-        [--no-sheets] [--facing]
+        [--no-sheets] [--facing | --fast]
     python -m r4r.viz.clicks redraw SHARD CLICKS.json OUT.json [--open 0.08]
     python -m r4r.viz.clicks score CLICKS.json
 
@@ -207,6 +208,28 @@ def _facing(part: pa.Table, camera: str, tcp: np.ndarray, axis: np.ndarray | Non
     return np.where(reach > 0.05, facing, facing - 2.0)
 
 
+def _moment(
+    part: pa.Table, camera: str, tcp: np.ndarray, axis: np.ndarray | None, facing: bool, fast: bool
+) -> np.ndarray:
+    """Per frame, the scene-target score: speed (`fast`), facing (`facing`) or reach."""
+
+    if fast:
+        return _fast(tcp)
+    if facing:
+        return _facing(part, camera, tcp, axis)
+    return np.linalg.norm(tcp - tcp[0], axis=1)
+
+
+def _fast(tcp: np.ndarray) -> np.ndarray:
+    """Per frame, the gripper's speed (metres per frame, central difference over +-2 frames)."""
+
+    if len(tcp) < 5:
+        return np.zeros(len(tcp))
+    speed = np.zeros(len(tcp))
+    speed[2:-2] = np.linalg.norm(tcp[4:] - tcp[:-4], axis=1) / 4
+    return speed
+
+
 def _targets(
     episode: int,
     part: pa.Table,
@@ -216,6 +239,7 @@ def _targets(
     turn: int,
     views: int,
     facing: bool = False,
+    fast: bool = False,
     state: np.ndarray | None = None,
 ) -> list[dict]:
     """At most `views` scene targets (distinct cameras) and one wrist target of the episode
@@ -264,11 +288,7 @@ def _targets(
                 if kind == "scene":
                     inside &= z > 0.1
                     tcp = pts.mean(1)
-                    score = (
-                        _facing(part, camera, tcp, axis)
-                        if facing
-                        else np.linalg.norm(tcp - tcp[0], axis=1)
-                    )
+                    score = _moment(part, camera, tcp, axis, facing, fast)
                 else:
                     inside &= z > OTHER_ARM
                     score = -np.hypot(mid[:, 0] - w / 2, mid[:, 1] - h / 2)
@@ -379,6 +399,7 @@ def make(
     views: int,
     no_sheets: bool = False,
     facing: bool = False,
+    fast: bool = False,
 ) -> None:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import keyframes, load_episode
@@ -388,7 +409,7 @@ def make(
     targets = []
     for turn, (episode, part, cams, arms, _) in enumerate(_episodes(shard)):
         state = load_episode(root, episode, stride=1, decode=()).state.numpy()
-        found = _targets(episode, part, cams, arms, opened, turn, views, facing, state)
+        found = _targets(episode, part, cams, arms, opened, turn, views, facing, fast, state)
         targets += found
         print(episode, [t["key"] for t in found] or "no target")
     sheets.mkdir(parents=True, exist_ok=True)
@@ -525,6 +546,7 @@ if __name__ == "__main__":
             views,
             "--no-sheets" in args,
             "--facing" in args,
+            "--fast" in args,
         )
     elif args[0] == "redraw":
         redraw(Path(args[1]), Path(args[2]), Path(args[3]), float(option("--open", "0.08")))

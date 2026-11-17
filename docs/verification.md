@@ -1639,10 +1639,16 @@ reconstructed with main's priors; `r4r correct` with the cached classifier (trai
 arm in one hand view per episode; 20 targets skipped: tip hidden, out of view, or the arm not in
 the hand view), from 160 px crops centred near the drawn tips.
 
+**Unconfirmed (2026-11-17, evening).** These clicks were read off gridded crops by counting grid
+labels, and the readings are unreliable: overlaid on the full frames, several clicks sit 20-80 px
+from the real tip while the drawn tip is on it (73854, 52451-type misreads); a second fresh
+30-episode sample clicked the same way gave 31.7 px for the same reason. The table below is kept as
+a record only; G1 is re-scored with the blind two-step reader (below, when done).
+
 | clicks | without correction | with `r4r correct` |
 |---|---|---|
 | all, 40 on 24 episodes | 19.9 px (42 % ≤ 15) | 15.0 px (50 %) |
-| in sync, 36 on 20 episodes | 15.8 px (47 %) | **14.8 px** (56 %) |
+| in sync, 36 on 20 episodes | 15.8 px (47 %) | 14.8 px (56 %), unconfirmed |
 | in sync, top_head 19 | 20.7 px (42 %) | **14.9 px** (58 %), p90 31 → 20 |
 | in sync, hands 17 | 14.8 px (53 %) | unchanged |
 

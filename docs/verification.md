@@ -53,7 +53,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 
 | dataset | h | n (skipped) | median / p90 / max px | image | % width | TCP shift → median | verdict | pattern |
 |---|---|---|---|---|---|---|---|---|
-| airoa-moma-5k (HSR) | 5025 | 8 (1) | 36.9 / 70.8 / 108 → 21.7 / 37.6 / 39.8 (fingertips) → **15.8 / 34.2 / 34.4** (per-unit head mounts) | 512×384 | 3.1 | −2 cm → 27.4 (before) | ~pass (14.6 px on the 6 fingertip clicks; 2 clicks are off the fingertips). Second held-out set (2026-11-17, 27 visible-fingertip clicks on 17 robots): 18.4 → 17.4 px (hsrb 23.0 → 17.4, hsrc 15.5 → 19.8 worse); both sets 18.9 → **17.2** px (n 35) | the jaw model drew open fingers 4.7 cm too far (fixed: fingertips). One head mount per HSR unit (46 of 50 units, 4,617 h) from DINO hand offsets pooled over 24 episodes per unit (`priors/onboarding/toyota__hsr.md`, "Per-unit head mount from DINO"); 47 other fingertip clicks 21.0 → 13.4 px |
+| airoa-moma-5k (HSR) | 5025 | 8 (1) | 36.9 / 70.8 / 108 → 21.7 / 37.6 / 39.8 (fingertips) → **15.8 / 34.2 / 34.4** (per-unit head mounts) | 512×384 | 3.1 | −2 cm → 27.4 (before) | ~pass (14.6 px on the 6 fingertip clicks; 2 clicks are off the fingertips). Second held-out set (2026-11-17, 27 visible-fingertip clicks on 17 robots): 18.4 → 17.4 px (hsrb 23.0 → 17.4, hsrc 15.5 → 19.8 worse); both sets 18.9 → 17.2 px (n 35); with wrist_roll +0.62° and head focal 425.6 fitted on training clicks (2026-11-17): **15.6 px** (n 35, not yet ≤ 15) | the jaw model drew open fingers 4.7 cm too far (fixed: fingertips). One head mount per HSR unit (46 of 50 units, 4,617 h) from DINO hand offsets pooled over 24 episodes per unit (`priors/onboarding/toyota__hsr.md`, "Per-unit head mount from DINO"); 47 other fingertip clicks 21.0 → 13.4 px |
 | agibot-world g1-cohort-04 | 2620 | 23 (7) | 71.1 / 122 / 146 | 512×384 (fisheyes 512×410) | 13.9 | +10 cm (scan edge) → 27.6 | fail (20.4 px after the hand fix) | top_head 71 px, drawn 1.3-1.6× farther from the image centre than the real grippers (the gripper is longer than described, not the focal: +10 cm → 19 px); hands seeing the other arm 98 px; fisheyes 20-46 px; jaw points at the jaw roots (TCP short); lag ±45 frames ruled out. After the wrist-section and hand-mount fixes (2026-11-16, n 32 with 2 re-clicks and 9 added hand clicks): 20.4 px, 17.0 without the 2 episodes whose state does not match the video; still fails, mainly on the hand views of the other arm (below) |
 | abc-130k abc-640x480 | 1752 | 21 (19) | 17.4 / 42.0 / 54.0 | 512×384 | 3.4 | +1 cm → 17.5 | fail | top 16.4 px (n 14), wrists 26.9 (left 38). Per station (top / wrist): 2: 17; 8: 16; 9: 54; 18: 17; 19: 21, 16 / 17; 22: 7 / 14; 24: 10; 26: wrist 42; 27: 15 / 34; 29: 8 / 26; 30: 10 / 27; 31: 20; 35: 24 / 47; 37: 41 |
 | abc-130k abc-848x480 | 723 | 19 (11) | 17.0 / 49.4 / 54.8 | 512×290 | 3.3 | +3 cm → 15.7 | fail | top 14.1 px (n 12, holds); wrists 46.5 (left 47.8): the wrist mounts |
@@ -830,7 +830,7 @@ named in each row.
 
 | family | h | route | held-out median px at 512 (n) | verdict | record |
 |---|---|---|---|---|---|
-| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 5.8 (15; 4 of 15 over 25 px), cam_low ~13 (5), wrists ~16 (4) | near the bar, not ready (n small, long tails; every episode needs masks and a fit, ~90 CPU-s each, 12 % flagged; run plan in the record) | `trossen__ai_stationary.md` |
+| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 5.8 (15; 4 of 15 over 25 px), cam_low ~13 (5), wrists ~16 (4) | near the bar, not ready (n small, long tails; every episode needs masks and a fit, ~90 CPU-s each, 12 % flagged; run plan in the record). Stations (later): ~7 fixed placements recur over the whole dataset; one camera per station gives 6.9-7.5 px (n 16) with the same tail: fit cost per station, not per episode | `trossen__ai_stationary.md` |
 | PrimeBot (AgiBot X2W, 4 robot roots) | 531 | head mount + focal (910 held) from 24 one-time fingertip clicks | head **7.5 (28)**, p90 24.6 | **head ready**; wrists NaN (not calibrated) | `agibot__x2w.md` |
 | RoboBrain-X0 | 520 | R1 Lite: galaxea-open-world cameras ported (focals scaled), base odometry correction from one rig; AgileX: wrist mounts and focals at the medians of one-root rigs (camera ~4.5 cm off the gripper axis), front re-fitted per root on CPU | R1 Lite **2.8 % of width ≈ 14 (23, 11 roots)**; AGXCompany(2) 5.4 % (14); Agilex_2nd 6.4 % (6) | **R1 Lite ready (175 h)**; AgileX (345 h) not ready: front tilt and height change per session; Agilex_2nd: Piper firmware joint zero confirmed by its recorded link6 poses (10.0 → 0.1 mm; offsets written), its right-arm error lies along the approach axis (+8-10 cm), not the base (morning 2026-11-17) | `robobrain-x0.md` |
 | SharpaDex (495 roots) | 300 | vendor calibration per season, family priors (15 calibrations, 11 robots) | **5.2 (12)** on 5 new robots; 6.2 (10) earlier | **ready** (~14 h of robots without clicks) | `sharpa__sharpadex.md` |
@@ -860,6 +860,88 @@ need none. Held-out clicks on the RoboCOIN lanes do not move beyond noise (lane1
 7, with its cameras refitted; its 46 calibration clicks 28.9 → 29.0; lane21 42.8 → 44.0; lane104
 22.8 → 22.7): their errors are per-setup cameras. Table: `priors/onboarding/agilex__cobot_magic.md`,
 "Piper firmware joint zeros".
+
+#### Lane H continued (2026-11-17, morning): rdt-ft-data and so101 insert-spray
+
+Work files are in `r4r-cache/report-2026-11-17/lanes/`.
+
+**rdt-ft-data (30 h): per-setup cam_high not supported; still fails.**
+- *Recorded sources.* The upstream (`robotics-diffusion-transformer/rdt-ft-data`) is a split
+  `tar.gz` of HDF5 episodes holding `qpos`, images and actions only. There is no calibration.
+- *Baseline.* Re-scored on the current priors: 44.3 px (n 11), cam_high 34.2 px (n 8), wrist
+  views of the other arm 56-80 px (n 3). The click errors point in no common direction.
+- *Rooms.* There is no room label. k-means of cam_high frames (one per task, 272 tasks) mixes
+  scenes: this mobile robot's background changes with where it stands, not with the camera.
+  The tested setup proxy was the task instead (`station.cam_high` = task, 5-273 episodes).
+- *Per-task mount.* `r4r mount … cam_high --bodies link6 link7 link8` ran on the tasks of the
+  10 click episodes, with those episodes held out.
+  - 4 of 10 tasks have no episode with the arm in cam_high's view: it sees the grippers only at
+    its top edge.
+  - Only 1 of the other 6 has halves that agree within 1° (t081, a 0.2° rotation).
+  - The fitted rotations, 0.2-2.8°, are well below the ~5° the cam_high clicks would need at
+    f 360.
+
+  The error is not a per-room or per-task rotation of cam_high. The likelier causes are the
+  weakly pinned right arm base (7.6 cm / 14° group disagreement) and the arm kinematics: the
+  wrist views of the other arm are at 56-80 px. Nothing was written.
+- *Overlay.* `overlays/rdt-ft-data__rdt-ft-data__random-s0.png` (episode 4381): cam_high does
+  not see the arms, apart from small drawn fragments at its edges. The wrist views draw the own
+  gripper at the bottom centre over the real jaw.
+- *Next.* A 10-20 episode rig to pin the right base (as the 2026-11-16 note says), then click
+  the wrist views of the other arm again.
+
+**rw-rl so101 insert-spray (49 h): front camera calibrated, end effector added; fails held-out
+(54.5 px, n 5).**
+- *Recorded sources.* `MINT-SJTU/RW-RL-Dataset` has no calibration: `meta/` holds info, stats,
+  tasks and episodes only.
+- *Before.* `right_front` had no focal, so it was written uncalibrated (NaN) in every episode.
+  The right arm base was a 0.2 m placeholder. The priors had no end-effector block, so nothing
+  could be clicked.
+- *End effector.* A parallel-jaw block was added from the delivered meshes:
+  - fixed jaw tip on `gripper_link` at (−0.0102, −0.0002, −0.1032);
+  - moving jaw tip on its link at (−0.0099, −0.0808, 0.0189);
+  - TCP 0.1037 m out.
+
+  The overlay draws both own jaws on the real ones in both wrist views.
+- *Rig.* 8 episodes (40-740, stride 30), `lanes/so101/rig8.pt`, 2.00 px median, 95 % inliers,
+  15.7 min on a GH200, written with `writesave.py`.
+  - `right_front`: (−0.209, 0.035, 0.430) m, f 384.5 px, held with 2 cm / 2° ranges.
+  - Right base: (0.010, 0.239, 0.001) m, 0.8°. The groups disagree by 4.5 cm / 12°, which are
+    its ranges.
+- *Held-out clicks.* 10 random episodes (`clicks sample` seed 17, none in a rig). Only 5
+  right_front jaw tips are visible; the others are hidden or at the frame edge. Result: 54.5 px
+  median (9.8, 25, 54.5, 64.5, 69.5).
+  - The three far targets (top of the image, arms reaching) are drawn 55-70 px left of the real
+    tips, for both arms. The near target is at 9.8 px.
+  - A +6 cm TCP shift would take the median to 27 px.
+  - The left-wrist targets of the right arm are drawn where the camera's own jaws are, and the
+    right gripper is not in those frames, so they were not clicked.
+- *Overlay.* `overlays/rw-rl__so101-insert-spray-pump-bottle-neck__random-s0.png` (episode 81,
+  near rest): `right_front` draws both arms on the real ones, and the wrists draw the own jaws on
+  the real jaws.
+- *Reading.* Right at rest and off while reaching, as the 2026-11-16 note said. This points at
+  the arm kinematics (per-arm joint zero offsets of these hobby servos, possibly the TCP depth),
+  not the camera.
+- *Joint offsets (kept).* The same 8 episodes were re-rigged with a `kinematics` block (5° joint
+  prior, 2-frame time prior), `rig8k.pt`, 1.99 px, written. Joint offsets, left / right arm, with
+  the groups agreeing:
+  - shoulder_lift −11.3 / −12.9°;
+  - wrist_flex +7.3 / +6.3°;
+  - wrist_roll −8.7 / −8.2°;
+  - elbow_flex −2.8 / −3.6°;
+  - time offset +0.1 frame.
+
+  The right base groups now agree within 2.3 cm / 1.5° (was 4.5 cm / 12°), and `right_front`
+  moved to (−0.192, 0.080, 0.412) m.
+- *Held-out after* (the 5 clicks plus 1 from a second sample, seed 18):
+  - the median goes from ~40 to 32 px (4.1, 16.5, 23.9, 40.8, 47.2, 52.4);
+  - the far targets go from 55-70 to 41-52 px;
+  - the near ones are within 4-24 px.
+
+  It still fails. The far targets keep a common offset (drawn ~46 px left), possibly a residual
+  `right_front` yaw, not pinned by 3 clicks. More visible far clicks are the next step; most
+  right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
+  overlay of episode 81 after the change is unchanged at rest.
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

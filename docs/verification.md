@@ -2331,6 +2331,45 @@ identity; the nearer arm is a diagnostic only.
 - agilex-real's two dropped clicks are the two worst (32.7, 37.5 px nearest): with them unknown the
   own-arm median is 8.6 px on 7, but the tail is not resolved. Kept as passing, thin sample.
 
+**Thin passes topped up (2026-11-18).** A third batch of never-used episodes (seed 2118, plus
+3118 for r1lite) under the same protocol: `--facing` scene targets, a blind full-frame read
+(pass 1 and 2), a check pass, a blind arm-identity pass, own-arm score (`facing_score.py`). Pooled
+with the second batch:
+
+| dataset | new: targets / read / checked (ok, moved) | new own arm: n / median | pooled own arm: n / median / p90 / > 30 px | verdict |
+|---|---|---|---|---|
+| realsource-world (head) | 14 / 9 / 9 (6, 3) | 9 / 9.1 | 18 / **10.2** / 65.5 / 17 % | **passes** |
+| robomind agilex-real (camera_front) | 15 / 10 / 9 (9, 0) | 9 / 13.0 | 16 / **12.7** / 31.5 / 19 % | **passes** |
+| rw-rl r1lite, pooled | 27 / 14 / 14 (13, 1) | 14 / 15.0 | 21 / **13.5** / 28.4 / 10 % | **close** (per camera below) |
+| — camera_top (left head eye) | | | 13 / **12.5** | passes |
+| — camera_top_right (right head eye) | | | 8 / **22.4** (4 of 8 > 25 px) | fails |
+
+- realsource: 3 of 18 clicks are 59-116 px off (episodes 2835, 19635 and one of the second batch);
+  the rest are 3-18 px. The tail is per episode, not per station.
+- agilex-real: the third batch alone is 13.0 px (n 9), close to the second's 8.6 (n 7); every click
+  identified, two read on the other arm than the target's.
+- r1lite: no draw has given a readable click from shelf-restock-from-cart (5 episodes tried). The
+  right head eye was clicked on the right arm only; its 18-35 px errors point at its pose, not the
+  arm.
+
+**g2-cohort-02: other moments (2026-11-18).** top_head rarely shows an unoccluded facing tip, so
+10 never-used episodes were drawn with a new target mode, `clicks make --fast` (the frame where
+the gripper moves fastest, which also exposes a time offset), on all three head views and the
+hand views (`--views 3`), 40 targets. Validation kind `fast`.
+
+| view | read / checked | own arm (px) |
+|---|---|---|
+| top_head, fastest frame | 4 / 4 | 10.5, 18.3, 20.3, **89.5** (median 19.3) |
+| top_head, facing (second batch) | 5 / 5 | 3.9, 9.9, 17.0, 22.4, 39.8 (median 17.0) |
+| hand views (other arm) | 2 / 2 | 43.6, 45.3 (44.5 on n 2 earlier) |
+| head fisheyes | 1 / 1, arm unknown | dropped (64.0 nearest) |
+
+- top_head pooled over facing and fastest frames: **18.3 px** (n 9, p90 49.7): close, not passing.
+  The 89.5 px click is the fastest frame of a mobile supermarket episode (2077).
+- The hand views fail at ~44 px on every click so far (n 4).
+- The head fisheyes at speed were unreadable (31 of 40 targets null in pass 1 or 2, mostly
+  fisheyes and blurred hand views).
+
 
 ## Method
 

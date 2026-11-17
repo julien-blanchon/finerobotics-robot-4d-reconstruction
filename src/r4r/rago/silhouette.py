@@ -461,21 +461,85 @@ def starts(
     )
 
 
+# Starts descended together through the coarse scales (memory: starts × frames × points)
+CHUNK = 64
+
+
+def grid(
+    centre: Tensor[[*XYZ]], focal: float, count: int, seed: int = 0
+) -> list[tuple[Tensor[[*Mat4x4]], float]]:
+    """`count` seedless starts: cameras 0.5-3 m from the robot's middle `centre`, all around it
+    and 10-80 deg above it (world z up), each looking at a point within 15 cm of the centre
+    (the robot in view), no roll. For a setup with no usable seed (one arm in view, a mirrored
+    placement, a camera re-placed every recording)."""
+
+    rng = np.random.default_rng(seed)
+    out = []
+    centre = centre.double()
+    for _ in range(count):
+        distance = rng.uniform(0.5, 3.0)
+        azimuth = rng.uniform(0, 2 * math.pi)
+        elevation = math.radians(rng.uniform(10, 80))
+        offset = torch.tensor(
+            [
+                math.cos(elevation) * math.cos(azimuth),
+                math.cos(elevation) * math.sin(azimuth),
+                math.sin(elevation),
+            ],
+            dtype=torch.float64,
+        )
+        position = centre + distance * offset
+        target = centre + torch.from_numpy(rng.uniform(-0.15, 0.15, 3))
+        z = (target - position) / torch.linalg.norm(target - position)
+        x = torch.linalg.cross(z, torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64))
+        x = x / torch.linalg.norm(x)
+        y = torch.linalg.cross(z, x)
+        out.append((se3.from_rotation_translation(torch.stack([x, y, z], 1), position), focal))
+    return out
+
+
 def fit(
     data: Views,
     seeds: Sequence[tuple[Tensor[[*Mat4x4]], float]],
     free_focal: bool,
     config: SilhouetteConfig,
+    perturb: bool = True,
 ) -> SilhouetteFit:
-    """The camera from every start at once through the coarse scales, then the `keep` best
-    through the fine ones (module doc, step 5)."""
+    """The camera from every start at once through the coarse scales (in chunks of `CHUNK`
+    starts), then the `keep` best through the fine ones (module doc, step 5). `perturb`: each
+    seed also turned and moved (`starts`); off for dense seedless starts (`grid`)."""
 
-    rotation, centre, focal, seed = starts(seeds, config)
+    if perturb:
+        rotation, centre, focal, seed = starts(seeds, config)
+    else:
+        rotation = torch.stack([p[:3, :3] for p, _ in seeds])
+        centre = torch.stack([p[:3, 3] for p, _ in seeds])
+        focal = torch.tensor([f for _, f in seeds], dtype=torch.float64)
+        seed = torch.arange(len(seeds))
     rotation, centre, focal = rotation.to(data.now), centre.to(data.now), focal.to(data.now)
     anchor = (rotation[seed], centre[seed])  # each start's unperturbed seed
     coarse, fine = config.sigmas[: config.coarse], config.sigmas[config.coarse :]
-    rotation, centre, focal, losses, body = _descend(
-        data, rotation, centre, focal, anchor, coarse, free_focal, config
+    parts = [
+        _descend(
+            data,
+            rotation[i : i + CHUNK],
+            centre[i : i + CHUNK],
+            focal[i : i + CHUNK],
+            (anchor[0][i : i + CHUNK], anchor[1][i : i + CHUNK]),
+            coarse,
+            free_focal,
+            config,
+        )
+        for i in range(0, len(rotation), CHUNK)
+    ]
+    rotation = torch.cat([p[0] for p in parts])
+    centre = torch.cat([p[1] for p in parts])
+    focal = torch.cat([p[2] for p in parts])
+    losses = torch.cat([p[3] for p in parts])
+    body = (
+        None
+        if parts[0][4] is None
+        else (torch.cat([p[4][0] for p in parts]), torch.cat([p[4][1] for p in parts]))
     )
     best = torch.argsort(losses)[: config.keep]
     rotation, centre, focal, losses, body = _descend(

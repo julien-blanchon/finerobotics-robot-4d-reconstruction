@@ -6,6 +6,7 @@ Datasets are named by their delivery root, absolute or relative to `DELIVERY`
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections import Counter
 from dataclasses import dataclass
@@ -2038,6 +2039,9 @@ class Silhouette:
     scatter_px: float = 0.0
     # Use the masks' robot probability (`segment --soft`): mask pixels sampled in proportion
     soft_masks: bool = False
+    # Seedless: this many starts all around the robot (0.5-3 m, robot in view) instead of the
+    # priors' and neighbour setups' cameras (0: seeds as usual)
+    grid: int = 0
     # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
     report: Path | None = None
     # Stop after this many setups (0: all)
@@ -2134,9 +2138,15 @@ class Silhouette:
             ]
             free = self.free_focal or focal_range is None
             views = silhouette.stacked([x.frames for x in fitting], config)
-            if self.mirror:
-                starts = silhouette.mirrored(starts, views.now.reshape(-1, 3).mean(0))
-            fit = silhouette.fit(views, starts, free, config)
+            starts = _silhouette_starts(starts, views, focal, self.grid, self.mirror)
+            fit = silhouette.fit(
+                views,
+                starts,
+                free,
+                # Seedless starts: no departure prior (it would hold each start near itself)
+                dataclasses.replace(config, prior_weight=0.0) if self.grid else config,
+                perturb=not self.grid,
+            )
             # Each episode alone, refined from the setup's camera: how far apart they land
             scatter, scatter_px, scatter_tips = silhouette.scatters(
                 [x.frames for x in fitting], fit, config
@@ -2319,6 +2329,18 @@ class Mount:
 
             torch.save(stored, self.cache)
         print(message)
+
+
+def _silhouette_starts(seeds: list, views: object, focal: float, grid: int, mirror: bool) -> list:
+    """The starts of a setup's silhouette fit: `grid` seedless starts around the robot's
+    middle, else the seeds (and their mirrors across the table with `mirror`)."""
+
+    from r4r.rago import silhouette
+
+    middle = views.now.reshape(-1, 3).mean(0)  # type: ignore[attr-defined]
+    if grid:
+        return silhouette.grid(middle, focal, grid)
+    return silhouette.mirrored(seeds, middle) if mirror else seeds
 
 
 def _setup_sample(episodes: list[int], count: int, second: bool) -> list[int]:

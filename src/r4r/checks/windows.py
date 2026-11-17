@@ -27,6 +27,7 @@ were `in sync`; every one of 20 unflagged episodes was `in sync` (docs/verificat
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -78,12 +79,15 @@ def signals(
         part = steps[k : k + config.chunk]
         decoded = keyframes(root, scene.episode, [int(scene.frames[t]) for t in part], names)
         for n in names:
-            greys[n] += [_grey(decoded[n][i].permute(1, 2, 0).numpy(), config.width) for i in range(len(part))]
+            greys[n] += [
+                _grey(decoded[n][i].permute(1, 2, 0).numpy(), config.width)
+                for i in range(len(part))
+            ]
     out = {}
     for n in names:
         g = np.stack(greys[n])
         view = scene.views[n]
-        pairs = zip(steps[:-1], steps[1:], strict=True)
+        pairs = itertools.pairwise(steps)
         predicted = np.array([camera_motion(view, int(a), int(b)) for a, b in pairs])
         out[n] = (np.mean(np.abs(g[1:] - g[:-1]), axis=(1, 2)), predicted)
     return out
@@ -112,7 +116,11 @@ def windows(found: dict[str, tuple[np.ndarray, np.ndarray]], config: WindowConfi
             for j, d in enumerate(shifts):
                 q = p[idx + d]
                 keep = q > config.speed
-                if keep.sum() >= config.min_fast and np.ptp(m[idx][keep]) > 0 and np.ptp(q[keep]) > 0:
+                if (
+                    keep.sum() >= config.min_fast
+                    and np.ptp(m[idx][keep]) > 0
+                    and np.ptp(q[keep]) > 0
+                ):
                     curve[j] = np.corrcoef(np.log(m[idx][keep] + 1e-3), np.log(q[keep]))[0, 1]
             if np.isfinite(curve).any():
                 curves.append(curve)
@@ -165,7 +173,13 @@ def check(scene: Scene, root: Path, fps: float, config: WindowConfig | None = No
     rows = windows(signals(scene, root, fps, config), config)
     kind, common, informative = classify(rows, config)
     return {
-        "dataset": scene.dataset, "episode": scene.episode, "camera": "", "role": "wrist",
-        "method": "sync_windows", "detail": kind, "score": common, "confidence": float(informative),
+        "dataset": scene.dataset,
+        "episode": scene.episode,
+        "camera": "",
+        "role": "wrist",
+        "method": "sync_windows",
+        "detail": kind,
+        "score": common,
+        "confidence": float(informative),
         "seconds": time.process_time() - began,
     }

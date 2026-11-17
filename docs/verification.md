@@ -768,20 +768,28 @@ untouched overlays (`r4r show --random --seed 0`): `report-2026-11-17/overlays/<
 
 | dataset | h | n (skipped) | median / p90 px | % width | verdict | finding |
 |---|---|---|---|---|---|---|
-| deco50/body35 | 45 | 9 (1) | 31.1 / 51.1 | 6.1 | fails (was "ready") | the error follows the neck: click − drawn dv is −60 px at head pitch 0.36-0.39 and +10 to +26 px at 0.66-0.72 (~290 px/rad at f 280). Video-only check of the neck (phase correlation of the wall half of `color_0`): recorded yaw moves the image as modelled (episode 3168, yaw −0.43 rad: 115 px at f 280, gain ~1); pitch steps of 0.08-0.11 rad within that episode move it by 0-1 px instead of ~25, while a 0.39 → 0.96 step in episode 91 visibly tilts the view by ~120 px (~0.75 of the modelled 160). So the recorded pitch does not map linearly onto the camera (dead band, lag, or a different axis); the rig episodes span pitch 0.34-0.85 and absorbed a mean. Overlay: hands drawn ~15-25 px (at 256) below the real ones |
-| deco50/core28 | 5 | 10 (0) | 33.3 / 64.6 | 6.5 | fails (was "ready") | same pattern; one 146 px click is probably the other arm (the "left" target's hand appears on either side of the image) |
+| deco50/body35 | 45 | 9 (1) | 31.1 / 51.1 → 20.4 / 43.4 (pitch play) | 6.1 → 4.0 | fails (was "ready") | the error follows the neck: click − drawn dv is −60 px at head pitch 0.36-0.39 and +10 to +26 px at 0.66-0.72 (~290 px/rad at f 280). Video-only check of the neck (phase correlation of the wall half of `color_0`): recorded yaw moves the image as modelled (episode 3168, yaw −0.43 rad: 115 px at f 280, gain ~1); pitch steps of 0.08-0.11 rad within that episode move it by 0-1 px instead of ~25, while a 0.39 → 0.96 step in episode 91 visibly tilts the view by ~120 px (~0.75 of the modelled 160). So the recorded pitch does not map linearly onto the camera (dead band, lag, or a different axis); the rig episodes span pitch 0.34-0.85 and absorbed a mean. Overlay: hands drawn ~15-25 px (at 256) below the real ones |
+| deco50/core28 | 5 | 10 (0) | 33.3 / 64.6 → 29.8 / 80.6 (pitch play) | 6.5 → 5.8 | fails (was "ready") | same pattern; one 146 px click is probably the other arm (the "left" target's hand appears on either side of the image) |
 | community-v3 unitree-z1-single | 9 | 9 (1) | 27.4 / 40.3 | 5.3 | fails | top camera solved per episode (light route, 17 s per episode); 5 of 9 jaws 14-17 px, 4 at 27-44 px with no common direction. Overlay (episode 601): arm on the real one at two of four moments, offset at the start and end |
-| trex/trex (Dexmate Vega) | 51 | — | — | — | not scored | `clicks make` finds no target: the priors have no end-effector block (`observation.ee.*`), so nothing to score dex fingertips against. Overlay (episode 3759): head view draws both arms along the real ones, hands near the real hands; wrist views covered by the drawn hand at every moment |
-| petaldex/petaldex (Marvin + Wuji) | 11 | — | — | — | not scored | as trex (no end-effector block). Overlay (episode 482): head view hands on the real hands at the four moments; right wrist view drawn hand over the real fingers |
+| trex/trex (Dexmate Vega) | 51 | 10 head (8 wrist skipped) | 15.0 / 21.5 → **8.2 / 11.9** | 2.9 → **1.6** | **passes (head view)** | ee block added (fingertips at `<side>_<finger>_fingertip`). Drawn hands sat above and left of the real ones; the motion and edge checks on 20 episodes outside every click set agreed (median shift (13, 18) and (13, 13) px), so the head mount was turned +4.4° about x and −3.8° about y from them alone: their shift dropped to (−5, 4) / (−3, 2) px, and the held-out clicks to 8.2 px. Wrist views not validated: their targets show only the own hand. `verify/clicks/trex__trex.json`. Overlay (episode 3759, before the turn): arms along the real ones |
+| petaldex/petaldex (Marvin + Wuji) | 11 | 5 (8) | 5.5 / 10.1 | 2.4 (224×224) | at the bar, low n | after the ee block (fingertips at the description's `<side>_finger<i>_tip_link`): head-view left-hand clicks 3.6-11.4 px. The right hand is dark on the dark mat at every target (not clickable), the 3 wrist targets show only the own hand. `verify/clicks/petaldex__petaldex.json`. Overlay (episode 482): head view hands on the real hands at the four moments |
 | aist-bimanip/schema-01 | 46 | — | — | — | not scored | no camera calibrated in the priors (focals unknown, cam_high only a start, right base not placed): every episode fails `reconstruct`, `show --random` found nothing to draw after 20 draws |
 
-No fix was applied: the cheapest candidate is deco50's pitch mapping (state 27 onto
-`head_pitch_joint`: a `from`/`to` gain and offset, or a lag), to be fitted from the video's own
-motion over episodes that span the pitch range; it did not fit in the night. **Hours passing from lane H: 0** (deco50 50 h and z1 9 h fail; trex 51 h and petaldex 11 h
-cannot be scored until an end-effector block (fingertip preset) is written for their hands;
-schema-01 is not calibrated). Not reached tonight, by hours: rdt-ft-data (30 h, 44 px: cam_high per
-room), robocoin lane21 (22 h, 43/57 px), humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px),
-robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
+**deco50 head pitch (2026-11-17, second pass).** Fitted from the video alone: 4,259 frame pairs
+up to 4 s apart in 10 body35 episodes spanning pitch 0.46-0.52 rad each (no click episode), same
+recorded yaw, vertical shift of the upper image by phase correlation. The camera moves by
+−f·Δc with c the recorded pitch through a play (backlash) of width b: on the 376 pairs with
+|Δpitch| ≥ 0.05, the residual is 20 px with no play (gain 1), 6.9 px at b = 0.16 and 3-5 px at
+b = 0.18-0.30 (mean |error| lowest at 0.20); a plain gain or a lag fits worse. Priors: joint maps
+take a `play` (`r4r.rago.robot.backlash`), deco50's `head_pitch_joint` has `play: 0.2`.
+Held-out clicks: body35 31.1 → **20.4 px** (n 9, 4.0 %), core28 33.3 → **29.8 px** (n 10; its
+color_1 15.4, color_0 65 px with the 146 px other-arm click). Both still fail. A constant mount
+tilt from the motion check (image only, 20 other episodes: body35 −8.8°, core28 +2°) moved
+body35 to 19.8 px and core28 to 36.7 px; not kept. **Hours passing from lane H: 51 h** (trex,
+head view, 8.2 px = 1.6 % after the image-only mount turn; wrists unvalidated). petaldex (11 h)
+is at the bar with 5 clicks (5.5 px = 2.4 % of 224). Not reached tonight, by hours:
+rdt-ft-data (30 h, 44 px: cam_high per room), robocoin lane21 (22 h, 43/57 px),
+humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px), robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

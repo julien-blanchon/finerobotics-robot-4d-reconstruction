@@ -2031,6 +2031,8 @@ class Silhouette:
     # offset fitted per setup with the camera (a gripper's distance from the flange: an adapter
     # or a camera housing mounted or not): written under the setup's `bodies`
     free_tool: str = ""
+    # Bound of the `free_tool` offset (m, either way)
+    max_tool: float = 0.08
     # Fit from a second sample of episodes, disjoint from the first (agreement check; use
     # with `--report` and without `--write`)
     second_sample: bool = False
@@ -2090,7 +2092,10 @@ class Silhouette:
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
         config = silhouette.SilhouetteConfig(
-            exclude=self.exclude, free_body=self.free_body, free_tool=self.free_tool
+            exclude=self.exclude,
+            free_body=self.free_body,
+            free_tool=self.free_tool,
+            max_tool=self.max_tool,
         )
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:

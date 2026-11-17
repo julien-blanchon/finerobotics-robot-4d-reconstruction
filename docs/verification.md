@@ -260,6 +260,18 @@ error. ur5e's transferred picks sit on the base and shoulder, far from the gripp
 wrists (arx5, arx5-single), end effectors and state on every episode, the third view NaN
 outside ur5e's stack-cups-reversely-A.
 
+**Silhouettes on OpenNeoData (2026-11-17, openneo3 takeover).** `r4r silhouette` with SAM 3
+masks, same held-out clicks (`priors/onboarding/arx__x5.md`, `ur__ur5e.md`, sections 2026-11-17):
+
+| dataset | setups | passing (IoU >= 0.5) | clicks on passing setups | all clicks | verdict |
+|---|---|---|---|---|---|
+| arx5, focal free | 18 | 13 | 16.2 px (n 19, p90 27) | 16.4 px (n 24) | at the line, not written |
+| arx5, focal 500 held | 18 | 13 | 19.3 px (n 19) | 17.2 px (n 24) | not written |
+| ur5e, from picks seeds, focal 362 | 8 | 0 (IoU 0.27-0.48) | — | 42.9 px (n 9), 40.6 px (n 6) | fail: real gripper unlike the drawn one |
+
+No hours added: arx5 third view NaN outside its 8 rig setups (24 px), ur5e outside
+stack-cups-reversely-A, arx5-single everywhere.
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

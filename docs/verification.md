@@ -2347,6 +2347,57 @@ identity; the nearer arm is a diagnostic only.
 - **Still open:** the reaching arm stays at about 30 px (n 9), and units 000, 001 and 004 are not
   corrected. Unit 001's error changes between its data files.
 
+## The reaching error across datasets (2026-11-18): no common cause
+
+**Data.** 244 clicks from 13 click sets of the two facing re-check rounds, each scored on its own
+reconstruction shard. The second round's clicks are checked (`r4r.viz.reader`); of the first
+round's, PrimeBot, G2 and SharpaDex passed the audit.
+- Failing: PrimeBot (n 27), xvla (13), dreamdojo whole-body (12), lane103 (8).
+- Passing: SharpaDex (72), G2 cohort-01 (24), trex (20), galaxea (18), language-table (15),
+  realsource (11), agilex-real (10), g2-cohort-02 (7), r1lite (7).
+- Kuavo lane100 is left out: its facing tool draws the palm, not the fingertips.
+
+**Per click** (`feat.py`, px at 512): the error vector (drawn nearest tip − click) and pose
+features:
+- image radius; camera-frame depth of the TCP;
+- TCP speed and peak joint speed; horizontal reach and height of the TCP (a gravity-lever proxy);
+- the approach axis's angle to the line of sight;
+- the error along and across the gripper's projected approach axis.
+
+**What each candidate predicts, and what the clicks show:**
+
+| candidate | predicts | found | verdict |
+|---|---|---|---|
+| lens distortion (none of these cameras has a model) | a radial error that grows with image radius | radial component about 0 at every radius on the failing sets (−2.3 / +1.6 / +0.3 px over radius bins, n 60); error vs radius has opposite signs between datasets (+0.6 dreamdojo and lane103, −0.35 PrimeBot, −0.59 xvla) | ruled out as a common cause |
+| timing at high speed | error grows with TCP or joint speed | Spearman +0.13 / +0.13 (failing, pooled), signs mixed per dataset; not significant in the fixed-effects fit; PrimeBot's windowed sync is clean | ruled out |
+| gravity deflection | error grows with the lever (reach) | Spearman +0.14 pooled, from −0.34 (dreamdojo) to +0.46 (xvla); not significant | not common (xvla only) |
+| hand or tool length | error along the projected approach axis, a consistent shift in cm | along-axis TCP shift +1.2 (PrimeBot), −1.2 (xvla), +1.2 (dreamdojo), −0.2 cm (lane103); across-axis error dominates on xvla (6 % of the squared error along the axis) and PrimeBot (33 %) | ruled out |
+| motor-side joint state, wrist angles | error tied to joint configuration, not one direction | not separable here: the same direction recurs within a dataset (below) | open |
+
+**What does correlate.**
+- *Depth:* in the fixed-effects regression (failing n 60, R² 0.15), closer points have larger
+  errors (−5.2 px per SD). Any fixed 3D error grows in pixels as the point nears the camera, so
+  this is a magnifier, not a cause.
+- *Pointing angle:* the error is larger when the gripper points away from the camera (−4.8 px per
+  SD).
+- **Within a dataset the error has one direction.** Mean error vector, facing / other arm:
+  - xvla: (−15, −20) / (−12, −11) px;
+  - lane103: (−7, −11);
+  - dreamdojo: (−9, −3).
+
+  The other arm carries the same offset on xvla, so its "reaching" error is mostly a constant
+  camera or left-arm-base offset that reaching frames (close and large in the image) magnify.
+  PrimeBot's offset varies with the unit instead (above).
+
+**Conclusion.** There is no single common cause. Distortion, timing, tool length and gravity lever
+are ruled out as a shared explanation. The failures are per-dataset geometric offsets (a camera or
+arm-base pose), made larger by closeness when the arm reaches toward the camera. The next step is
+per dataset: a camera or arm-base fit from checked clicks with leave-one-episode-out. That worked
+on PrimeBot's units. xvla's constant offset is the clearest candidate.
+
+Archive: `/e/project1/reformo/blanchon1/archives/reaching-cross-2026-11-18.tar` (`feat.py`,
+`featall.sh`, `analyze.py`, `axis.py`, `features.jsonl`).
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

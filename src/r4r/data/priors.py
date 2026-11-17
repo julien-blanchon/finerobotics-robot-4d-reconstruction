@@ -50,7 +50,10 @@ without both ranges is only a start (free; a warning says so). `scope` says how 
 may change within its ranges: once for the dataset, per episode (e.g. a static camera re-placed
 between episodes) or per frame.
 `bodies` are elements of the description whose offset from their parent is not exactly known (a
-second arm's base, a mobile base). `focal` is the camera's focal length in pixels at the video
+second arm's base, a mobile base). An episode-scope body may carry `agreement` `[m, deg]`: the
+light route then also solves it on the even and on the odd bursts alone and holds it at its
+prior where the two disagree by more (`reconstruction.keyframe_episode`). `focal` is the
+camera's focal length in pixels at the video
 resolution, a property of the lens: fixed across episodes unless `focal_range` (relative) says
 how far it may vary; `aspect` (fy / fx, default 1) for non-square pixels; `principal` (cx, cy)
 an off-centre principal point (with a held `focal`; default the image centre).
@@ -97,6 +100,9 @@ slides (only `joints`, if given) and a
 video/joint time offset on top of `state_shift`; `offsets` (joint name → rad or m) and
 `time_offset` (frames) are the values `r4r rig --write` fitted, applied to the joint positions of
 every command (`r4r.rago.kinematics.corrected_qpos`).
+
+`light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
+episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
 
 `ee` defines each arm's end effector (`r4r.effectors`, docs/output-spec.md): `{"right":
 {"preset": "franka_hand", "body": "panda_hand", "position": [0, 0, 0.1034], "orientation": [1,
@@ -302,6 +308,9 @@ class BodyPrior:
     # offset, in the body's own frame): position (m) and orientation (wxyz). None: not fitted.
     position: tuple[float, float, float] | None = None
     orientation: tuple[float, float, float, float] | None = None
+    # Episode scope: the largest even/odd-burst disagreement (m, deg) at which the light route's
+    # per-episode value is kept (None: always kept)
+    agreement: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +441,9 @@ class DatasetPriors:
     ee: dict[str, EffectorPrior] = field(default_factory=dict)
     # `joint_absolute`: the action is an absolute joint target in the state's columns
     action: Literal["joint_absolute"] | None = None
+    # Bursts of frames per episode in the light route (`rago.light.LightConfig.bursts`; None: its
+    # default)
+    light_bursts: int | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -707,6 +719,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         world_anchor=raw.get("world_anchor"),
         ee=_effectors(raw.get("ee", {}), str(path)),
         action=raw.get("action"),
+        light_bursts=int(raw["light_bursts"]) if raw.get("light_bursts") else None,
         raw=raw,
         notes=raw.get("notes", ""),
     )
@@ -974,6 +987,7 @@ def _bodies(raw: Mapping[str, JsonObject], where: str) -> dict[str, BodyPrior]:
             b.get("scope", "dataset"),
             tuple(b["position"]) if b.get("position") else None,
             tuple(b["orientation"]) if b.get("orientation") else None,
+            (float(b["agreement"][0]), float(b["agreement"][1])) if b.get("agreement") else None,
         )
         for name, b in raw.items()
     }

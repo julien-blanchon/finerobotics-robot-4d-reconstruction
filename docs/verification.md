@@ -2572,27 +2572,6 @@ by camera: camera_top 12.5 px (n 13), camera_top_right 22.4 px (n 8). Checked in
   (about 2 cm at the tip).
 
 
-**Per-dataset fits from checked own-arm clicks (2026-11-18).** Camera and/or arm bases, model by
-leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`; details in the records):
-
-| dataset | calibration clicks | LOEO choice | fresh n | fresh: none → choice | decision |
-|---|---|---|---|---|---|
-| dreamdojo whole-body (ego) | 30 (23 episodes) | both bases | 26 | 15.9 → 14.7 | not written (7 % gain) |
-| robocoin lane103 (cam_head) | 14 (10 right) | right base | 18 | 34.1 → 26.3 | not written (23 % gain, far above the bar) |
-
-- dreamdojo is at about 15.9 px on checked own-arm clicks.
-- lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on
-  14 clicks cannot select it.
-
-**xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
-redrawn:
-- **Left arm:** 43.8 px reaching (n 4, mean (−26, −31) px), 33.2 px in the other-arm role (n 4,
-  (−20, −15)).
-- **Right arm:** 15.6 px (n 3) and 4.7 px (n 2).
-
-The constant offset remains on the left arm only, in both roles: a left-arm or left-base error, not a
-reaching effect. The fix moved the right side. Clicks of the first round, not re-checked.
-
 **LingYu wrists, own and far arm (2026-11-18).** Handed over: 30 targets on 15 fresh episodes of
 8 roots (`r4r-tmp-lyw/s11`), each wrist target paired with the camera's own gripper at the same
 frame; 32 more on 16 new episodes (seed 12). Read blind on sheets with the full wrist frame beside

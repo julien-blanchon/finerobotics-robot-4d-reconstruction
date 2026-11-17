@@ -753,6 +753,36 @@ above: about 1,100 h. Later on 2026-11-17: robomind ur5e-real (36 h; only its mo
 held sessions are usable) and xvla-soft-fold (26 h). Kuavo lane100 holds only on the 19 episodes
 with their own offsets; lane104 does not hold.
 
+### Lane H: small real datasets (2026-11-17)
+
+Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other
+lanes of the night (HSR, AgiBot, ABC/YAM, OpenNeoData, robocoin lane02/5b28/aloha, xvla, Kuavo,
+lane104, DROID, FineART/Kai0/Full Folding/RoboBrain-X0/PrimeBot/G1 children's table). By hours,
+the "ready" ones without a held-out score came first: deco50/body35 (45 h), aist-bimanip
+schema-01 (46 h, partial), community-v3 unitree-z1-single (9 h), deco50/core28 (5 h). Per
+dataset: 10 episodes by `clicks sample` (seed 17), `r4r reconstruct --uncalibrated nan`, sheets
+by `clicks make`, one visible fingertip or jaw tip clicked per target (hidden or ambiguous
+skipped), `clicks score`. Work files: `r4r-cache/onboarding/laneH/<tag>/`; click sets
+`verify/clicks/deco50__body35.json`, `deco50__core28.json`, `community-v3__unitree-z1-single.json`;
+untouched overlays (`r4r show --random --seed 0`): `report-2026-11-17/overlays/<tag>.png`.
+
+| dataset | h | n (skipped) | median / p90 px | % width | verdict | finding |
+|---|---|---|---|---|---|---|
+| deco50/body35 | 45 | 9 (1) | 31.1 / 51.1 | 6.1 | fails (was "ready") | the error follows the neck: click − drawn dv is −60 px at head pitch 0.36-0.39 and +10 to +26 px at 0.66-0.72 (~290 px/rad at f 280). Video-only check of the neck (phase correlation of the wall half of `color_0`): recorded yaw moves the image as modelled (episode 3168, yaw −0.43 rad: 115 px at f 280, gain ~1); pitch steps of 0.08-0.11 rad within that episode move it by 0-1 px instead of ~25, while a 0.39 → 0.96 step in episode 91 visibly tilts the view by ~120 px (~0.75 of the modelled 160). So the recorded pitch does not map linearly onto the camera (dead band, lag, or a different axis); the rig episodes span pitch 0.34-0.85 and absorbed a mean. Overlay: hands drawn ~15-25 px (at 256) below the real ones |
+| deco50/core28 | 5 | 10 (0) | 33.3 / 64.6 | 6.5 | fails (was "ready") | same pattern; one 146 px click is probably the other arm (the "left" target's hand appears on either side of the image) |
+| community-v3 unitree-z1-single | 9 | 9 (1) | 27.4 / 40.3 | 5.3 | fails | top camera solved per episode (light route, 17 s per episode); 5 of 9 jaws 14-17 px, 4 at 27-44 px with no common direction. Overlay (episode 601): arm on the real one at two of four moments, offset at the start and end |
+| trex/trex (Dexmate Vega) | 51 | — | — | — | not scored | `clicks make` finds no target: the priors have no end-effector block (`observation.ee.*`), so nothing to score dex fingertips against. Overlay (episode 3759): head view draws both arms along the real ones, hands near the real hands; wrist views covered by the drawn hand at every moment |
+| petaldex/petaldex (Marvin + Wuji) | 11 | — | — | — | not scored | as trex (no end-effector block). Overlay (episode 482): head view hands on the real hands at the four moments; right wrist view drawn hand over the real fingers |
+| aist-bimanip/schema-01 | 46 | — | — | — | not scored | no camera calibrated in the priors (focals unknown, cam_high only a start, right base not placed): every episode fails `reconstruct`, `show --random` found nothing to draw after 20 draws |
+
+No fix was applied: the cheapest candidate is deco50's pitch mapping (state 27 onto
+`head_pitch_joint`: a `from`/`to` gain and offset, or a lag), to be fitted from the video's own
+motion over episodes that span the pitch range; it did not fit in the night. **Hours passing from lane H: 0** (deco50 50 h and z1 9 h fail; trex 51 h and petaldex 11 h
+cannot be scored until an end-effector block (fingertip preset) is written for their hands;
+schema-01 is not calibrated). Not reached tonight, by hours: rdt-ft-data (30 h, 44 px: cam_high per
+room), robocoin lane21 (22 h, 43/57 px), humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px),
+robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

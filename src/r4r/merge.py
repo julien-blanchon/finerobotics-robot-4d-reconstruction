@@ -400,6 +400,7 @@ def _write_side_file(
             "track_share": r.get("inliers"),
             "flagged": bool(r.get("flagged", False)),
             "cameras": r.get("cameras"),
+            "corrections": r.get("corrections"),
             "checks": checks.get(source),
         }
 

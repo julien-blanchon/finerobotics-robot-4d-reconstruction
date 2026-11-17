@@ -483,6 +483,23 @@ independently of the solve (CPU, ~0.2–2 s per episode; `src/r4r/checks/`). It 
 
 Numbers and what failed: [verification](verification.md#automatic-per-episode-checks-2026-11-16).
 
+### Per-episode camera rotation: `r4r correct`
+
+`r4r correct <dataset> out/ --camera <name>` is for a moving camera whose orientation changes by a
+few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head). It runs after
+`r4r reconstruct` (`src/r4r/checks/parts.py`):
+- A DINO part classifier is trained once on `--train` episodes from the reconstruction's own
+  drawn bodies and cached beside the shards.
+- Per episode, it fits a rotation that puts the drawn parts on the parts the classifier finds
+  in 12 frames.
+- The rotation is applied only if it is at most 6° and comes from enough parts. The result is
+  written into the shard and `meta/r4r.json` (`corrections`).
+- Validate it on held-out clicks before using it on a dataset. On G1 top_head it took 25
+  in-sync held-out episodes from 13.8 to 9.6 px (visible-tip clicks). On G2 it made top_head
+  slightly worse (8.7 → 9.9 px on 32 episodes), so it is not run there
+  ([verification](verification.md#per-episode-top_head-correction-and-statevideo-mismatch-on-agibot-g1--g2-2026-11-16),
+  "Re-check on visible fingertips only").
+
 ## Lessons so far
 
 - Joint states can be commanded rather than measured (xrobotwin): FK is off while the arm moves.

@@ -2520,6 +2520,13 @@ leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`
 - lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on
   14 clicks cannot select it.
 
+**Follow-up (2026-11-18).**
+- **lane103**, with 35 calibration clicks (11 left / 24 right): LOEO picks both arm bases, and the
+  fresh set goes 34.1 → 16.4 px (n 18, p90 84). **Written**; still just above the bar.
+- **xvla**, both arm bases from 29 clicks over the sessions, per-session cam_high held: fresh
+  6.0 → 3.3 px (n 21, near rest). **Written.** The lifting left arm (the 13 reaching clicks) only goes
+  27.2 → 25.4: it is not a base error, and stays open.
+
 **xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
 redrawn:
 - **Left arm:** 43.8 px reaching (n 4, mean (−26, −31) px), 33.2 px in the other-arm role (n 4,

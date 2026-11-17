@@ -28,7 +28,9 @@ class JointMap:
     Maps a column range onto the joint range (e.g. a gripper command in [0, 1] onto finger
     travel in metres); without a range, `q = sign · x`. `clip = (lo, hi)` then holds `q` within
     `[lo, hi]` (e.g. a gripper motor that keeps closing past finger contact on a spring: the
-    fingers stop at contact).
+    fingers stop at contact). `play` (backlash, in joint units): the joint follows the mapped
+    value only once it is more than `play / 2` away, starting at the episode's first value (a
+    recorded neck command whose small changes leave the camera still: deco50).
     """
 
     name: str
@@ -37,6 +39,7 @@ class JointMap:
     source: tuple[float, float] | None = None
     target: tuple[float, float] | None = None
     clip: tuple[float, float] | None = None
+    play: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -81,9 +81,13 @@ def _dex3_tips(side: str, sign: float) -> dict[str, RobotPoint]:
     −1 left: the hands mirror in y and z)."""
 
     return {
-        "thumb": RobotPoint(f"^{side}_hand_thumb_2_link$", (-0.0038, sign * 0.0519, -sign * 0.0022)),
+        "thumb": RobotPoint(
+            f"^{side}_hand_thumb_2_link$", (-0.0038, sign * 0.0519, -sign * 0.0022)
+        ),
         "index": RobotPoint(f"^{side}_hand_index_1_link$", (0.0519, -sign * 0.0038, sign * 0.0022)),
-        "middle": RobotPoint(f"^{side}_hand_middle_1_link$", (0.0519, -sign * 0.0038, sign * 0.0022)),
+        "middle": RobotPoint(
+            f"^{side}_hand_middle_1_link$", (0.0519, -sign * 0.0038, sign * 0.0022)
+        ),
     }
 
 

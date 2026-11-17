@@ -672,6 +672,19 @@ and scores held-out clicks. `mkhand.py` and `setclicks.py` hold the new held-out
 - Share of G2 hours off: ~64 % of the 29 % flagged, so ~18 %. The labels are thin (22 flagged
   episodes).
 
+**Round 2 (2026-11-17, openneo3).** arx5 with the third-view focal held at 491 px (no recorded
+intrinsics; the tightest rig and a D435-class stream) and the right arm base refit per setup
+(`r4r silhouette --free-body right_base_link`), written only where the fit check passes and a
+second fit on disjoint episodes agrees (`--second-sample`, <= 8 px over the workspace):
+
+| dataset | setups written | episodes (h) | held-out clicks on them | fresh clicks, unused setups | other arm in wrist views |
+|---|---|---|---|---|---|
+| arx5 | 16 | 3,554 (~73 h) | 9.6 px (n 15) | 17.7 px (n 5; tips mostly hidden in this view) | 37.9 px (n 7): not fixed |
+| ur5e | 0 | — | `--exclude gripper` 34.4 / 23.7 px; adapter + housing, gripper 10 cm out: 32-43 px | — | — |
+
+arx5's third view is ready on those 16 setups (a thin fresh check); its wrist views' other arm
+is not. ur5e stays at stack-cups-reversely-A (~1 h).
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;
@@ -740,7 +753,7 @@ a rig, fit or click set, clicked blind on gridded crops with nothing drawn.
 | realsource-world | 341 | 14.8 px, n 15 (p90 120) | **14.0 px, n 27** (p90 51; scene 14.4) | The two 181-218 px "wrong hand records" were misclicks. 1,819 per-episode records are > 5 cm / 20° from their camera's median and were replaced by their station's good records. The right arm base is placed per station from the upstream head hand-eye to both arm bases (1-5° off the description). 10 fresh episodes were added (21.7 → 14.7 px on them). |
 | xvla-soft-fold | 26 | 22.1 px, n 13 | **11.7 px, n 17** (p90 29.5; cam_high 13.7, n 14) | 5 old clicks had the tips buried in the cloth they pinch (skipped: 14.3 px on the 8 left); 9 fresh clicks; pooled 17.5 px. No upstream calibration exists (HF card: a raised cam_high mount only). The recorded `eef_quaternion` is 10.2 mm off FK of link6 on both arms; j2 +2.04°, j3 −2.04° bring it to 0.1 mm (Piper firmware S-V1.6-3 joint-zero convention). Written as `kinematics.offsets`: 17.5 → 11.7 px. |
 | robocoin Kuavo lane01 / lane100 | 273 | 19.7 / 15.7 px (visible tips, n 22 / 13) | **18.7 / 13.7 px** on 19 held-out episodes with their own offsets | New per-episode columns in the episodes table: `offset.<joint>` (joint offsets added to `kinematics.offsets`) and `root.<body>` (a free body's pose per episode, for G1). Per episode, joints 1-2 of both arms (head fixed) fitted to that episode's pooled DINO forearm/hand maps, applied when its even and odd frames agree within 2° (19 of 27). lane100 passes, lane01 does not (its worst clicks 53-83 px are not moved). ~3 CPU-min + 0.5 GPU-s per episode; not run on the other 25,500 standing episodes. Earlier (lane / half fits): no gain. |
-| robocoin lane104 | 55 | 40.4 px, n 68 (16.2 on the first 10) | 22.9 px, n 67 | The head camera differs per setup (the 16 vs 44 px gap is real: centre-of-image and spread-out frames). 75 setups from `r4r stations` (small runs folded into their repo), 53 fitted by `r4r silhouette` with the shared fit bias (−6.2, −1.0, +3.5)° removed, no clicks in the fits; 22 setups still on the dataset camera. Not at the bar. Details: `priors/onboarding/agilex__cobot_magic.md`, "lane104 per-setup head cameras". |
+| robocoin lane104 | 55 | 40.4 px, n 68 (16.2 on the first 10) | 22.9 px, n 67; 22.7 after the remaining setups and the Piper joint zeros | The head camera differs per setup (the 16 vs 44 px gap is real: centre-of-image and spread-out frames). 75 setups from `r4r stations` (small runs folded into their repo), 53 fitted by `r4r silhouette` with the shared fit bias (−6.2, −1.0, +3.5)° removed, no clicks in the fits; 22 setups still on the dataset camera. Not at the bar. Details: `priors/onboarding/agilex__cobot_magic.md`, "lane104 per-setup head cameras". |
 | HABIT | 164 | partial | not scored | Of 10 fresh episodes, the front_view targets mostly show the person and no gripper (handover tasks). Not clicked. |
 
 How the records were checked (`rsfix.py`): records within a station spread 1-4 cm / 1-12°. Two
@@ -752,6 +765,82 @@ The same check applies to any dataset whose per-episode records come in families
 above: about 1,100 h. Later on 2026-11-17: robomind ur5e-real (36 h; only its moving episodes in
 held sessions are usable) and xvla-soft-fold (26 h). Kuavo lane100 holds only on the 19 episodes
 with their own offsets; lane104 does not hold.
+
+### Lane H: small real datasets (2026-11-17)
+
+Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other
+lanes of the night (HSR, AgiBot, ABC/YAM, OpenNeoData, robocoin lane02/5b28/aloha, xvla, Kuavo,
+lane104, DROID, FineART/Kai0/Full Folding/RoboBrain-X0/PrimeBot/G1 children's table). By hours,
+the "ready" ones without a held-out score came first: deco50/body35 (45 h), aist-bimanip
+schema-01 (46 h, partial), community-v3 unitree-z1-single (9 h), deco50/core28 (5 h). Per
+dataset: 10 episodes by `clicks sample` (seed 17), `r4r reconstruct --uncalibrated nan`, sheets
+by `clicks make`, one visible fingertip or jaw tip clicked per target (hidden or ambiguous
+skipped), `clicks score`. Work files: `r4r-cache/onboarding/laneH/<tag>/`; click sets
+`verify/clicks/deco50__body35.json`, `deco50__core28.json`, `community-v3__unitree-z1-single.json`;
+untouched overlays (`r4r show --random --seed 0`): `report-2026-11-17/overlays/<tag>.png`.
+
+| dataset | h | n (skipped) | median / p90 px | % width | verdict | finding |
+|---|---|---|---|---|---|---|
+| deco50/body35 | 45 | 9 (1) | 31.1 / 51.1 → 20.4 / 43.4 (pitch play) | 6.1 → 4.0 | fails (was "ready") | the error follows the neck: click − drawn dv is −60 px at head pitch 0.36-0.39 and +10 to +26 px at 0.66-0.72 (~290 px/rad at f 280). Video-only check of the neck (phase correlation of the wall half of `color_0`): recorded yaw moves the image as modelled (episode 3168, yaw −0.43 rad: 115 px at f 280, gain ~1); pitch steps of 0.08-0.11 rad within that episode move it by 0-1 px instead of ~25, while a 0.39 → 0.96 step in episode 91 visibly tilts the view by ~120 px (~0.75 of the modelled 160). So the recorded pitch does not map linearly onto the camera (dead band, lag, or a different axis); the rig episodes span pitch 0.34-0.85 and absorbed a mean. Overlay: hands drawn ~15-25 px (at 256) below the real ones |
+| deco50/core28 | 5 | 10 (0) | 33.3 / 64.6 → 29.8 / 80.6 (pitch play) | 6.5 → 5.8 | fails (was "ready") | same pattern; one 146 px click is probably the other arm (the "left" target's hand appears on either side of the image) |
+| community-v3 unitree-z1-single | 9 | 9 (1) | 27.4 / 40.3 | 5.3 | fails | top camera solved per episode (light route, 17 s per episode); 5 of 9 jaws 14-17 px, 4 at 27-44 px with no common direction. Overlay (episode 601): arm on the real one at two of four moments, offset at the start and end |
+| trex/trex (Dexmate Vega) | 51 | 10 head (8 wrist skipped) | 15.0 / 21.5 → **8.2 / 11.9** | 2.9 → **1.6** | **passes (head view)** | ee block added (fingertips at `<side>_<finger>_fingertip`). Drawn hands sat above and left of the real ones; the motion and edge checks on 20 episodes outside every click set agreed (median shift (13, 18) and (13, 13) px), so the head mount was turned +4.4° about x and −3.8° about y from them alone: their shift dropped to (−5, 4) / (−3, 2) px, and the held-out clicks to 8.2 px. Wrist views not validated: their targets show only the own hand. `verify/clicks/trex__trex.json`. Overlay (episode 3759, before the turn): arms along the real ones |
+| petaldex/petaldex (Marvin + Wuji) | 11 | 5 (8) | 5.5 / 10.1 | 2.4 (224×224) | at the bar, low n | after the ee block (fingertips at the description's `<side>_finger<i>_tip_link`): head-view left-hand clicks 3.6-11.4 px. The right hand is dark on the dark mat at every target (not clickable), the 3 wrist targets show only the own hand. `verify/clicks/petaldex__petaldex.json`. The image-only checks on 20 other episodes give no consistent mount correction (motion (−2, 7) px on 5 usable episodes, edge (−8, −6) px), so none was applied. Overlay (episode 482): head view hands on the real hands at the four moments |
+| aist-bimanip/schema-01 | 46 | — | — | — | not scored | no camera calibrated in the priors (focals unknown, cam_high only a start, right base not placed): every episode fails `reconstruct`, `show --random` found nothing to draw after 20 draws |
+
+**deco50 head pitch (2026-11-17, second pass).** Fitted from the video alone: 4,259 frame pairs
+up to 4 s apart in 10 body35 episodes spanning pitch 0.46-0.52 rad each (no click episode), same
+recorded yaw, vertical shift of the upper image by phase correlation. The camera moves by
+−f·Δc with c the recorded pitch through a play (backlash) of width b: on the 376 pairs with
+|Δpitch| ≥ 0.05, the residual is 20 px with no play (gain 1), 6.9 px at b = 0.16 and 3-5 px at
+b = 0.18-0.30 (mean |error| lowest at 0.20); a plain gain or a lag fits worse. Priors: joint maps
+take a `play` (`r4r.rago.robot.backlash`), deco50's `head_pitch_joint` has `play: 0.2`.
+Held-out clicks: body35 31.1 → **20.4 px** (n 9, 4.0 %), core28 33.3 → **29.8 px** (n 10; its
+color_1 15.4, color_0 65 px with the 146 px other-arm click). Both still fail. A constant mount
+tilt from the motion check (image only, 20 other episodes: body35 −8.8°, core28 +2°) moved
+body35 to 19.8 px and core28 to 36.7 px; not kept. **Hours passing from lane H: 51 h** (trex,
+head view, 8.2 px = 1.6 % after the image-only mount turn; wrists unvalidated). petaldex (11 h)
+is at the bar with 5 clicks (5.5 px = 2.4 % of 224). Not reached tonight, by hours:
+rdt-ft-data (30 h, 44 px: cam_high per room), robocoin lane21 (22 h, 43/57 px),
+humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px), robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
+
+### New families (night of 2026-11-17)
+Families downloaded as subsets on 2026-11-16, largest first. Held-out clicks are on episodes no
+fit or rig used, visible fingertips only, scored at 512 px width. Records: the onboarding file
+named in each row.
+
+| family | h | route | held-out median px at 512 (n) | verdict | record |
+|---|---|---|---|---|---|
+| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 5.8 (15; 4 of 15 over 25 px), cam_low ~13 (5), wrists ~16 (4) | near the bar, not ready (n small, long tails; every episode needs masks and a fit, ~90 CPU-s each, 12 % flagged; run plan in the record) | `trossen__ai_stationary.md` |
+| PrimeBot (AgiBot X2W, 4 robot roots) | 531 | head mount + focal (910 held) from 24 one-time fingertip clicks | head **7.5 (28)**, p90 24.6 | **head ready**; wrists NaN (not calibrated) | `agibot__x2w.md` |
+| RoboBrain-X0 | 520 | R1 Lite: galaxea-open-world cameras ported (focals scaled), base odometry correction from one rig; AgileX: wrist mounts and focals at the medians of one-root rigs (camera ~4.5 cm off the gripper axis), front re-fitted per root on CPU | R1 Lite **2.8 % of width ≈ 14 (23, 11 roots)**; AGXCompany(2) 5.4 % (14); Agilex_2nd 6.4 % (6) | **R1 Lite ready (175 h)**; AgileX (345 h) not ready: front tilt and height change per session; Agilex_2nd: Piper firmware joint zero confirmed by its recorded link6 poses (10.0 → 0.1 mm; offsets written), its right-arm error lies along the approach axis (+8-10 cm), not the base (morning 2026-11-17) | `robobrain-x0.md` |
+| SharpaDex (495 roots) | 300 | vendor calibration per season, family priors (15 calibrations, 11 robots) | **5.2 (12)** on 5 new robots; 6.2 (10) earlier | **ready** (~14 h of robots without clicks) | `sharpa__sharpadex.md` |
+| Kai0 (7 roots) | 181 | top_head per video file (setup) from silhouettes on 36 sample setups; right base from 15 clicks; Piper TCP +3 cm (kai0 priors only) | A/B 17.3 (10, independent); task C 17.4 (9, bimodal) | near the bar, not ready (~2,600 setups, 36 fitted) | `kai0.md` |
+| LingYu (22 roots) | 139 | one `ta2.json` for every root (family priors) | head 15.4 (25), wrists 22.9 (19) | head at the bar; wrists fail (fisheye distortion fitted once per camera model: k1 ≈ 0, lens ruled out) | `lingyu__ta2.md` |
+| Full Folding (OpenArm) | 131 | — | — | not advanced (wrist fingers drawn too large; fisheye base camera without setup key, focal or start) | `enactic__openarm.md` |
+| G1 Children's Table | 58 | head eyes from the hiw-500 refit (same BitRobot head), flange ee; 8 episodes' videos fetched | not clicked (the flange is not identifiable in these views) | priors updated, not validated | `unitree__g1.md` |
+
+**Hours at the bar tonight:** SharpaDex 300 h (every camera), RoboBrain-X0 R1 Lite 175 h (every
+camera), PrimeBot 531 h (head only; wrists NaN): ~1,000 h. Near the bar, not ready: FineART
+(cam_high on the 26 local episodes only), Kai0 (36 of ~2,600 setups), LingYu head.
+
+**Lessons.**
+- A near-symmetric bimanual robot seen from above fits its rest pose under a camera turned
+  180° as well as under the right one (FineART rig1). Moving frames tell them apart: render the
+  masks against the drawn robot before trusting any static-camera start.
+- Descriptions that model the workcell (tabletop, frame) break silhouette fits from above:
+  draw only the robot.
+- Old clicks taken against a wrong drawing can carry the wrong arm label; score them against
+  either arm (FineART 27880: 82.6 px labelled, 1.2 px to the other arm).
+
+**Piper firmware joint zeros (2026-11-17, later).** The recorded end-effector poses of every
+RoboCOIN Piper lane (05, 07, 08, 14, 21, 103, 104, 112) and interndata-m1 agilex-dual-arm match
+FK of link6 to 0.1-0.3 mm only with j2 +2.04°, j3 −2.04° (Piper firmware S-V1.6-3), as on
+xvla-soft-fold; written as `kinematics.offsets`. The ARX datasets (agilex-real, agilex-81e5)
+need none. Held-out clicks on the RoboCOIN lanes do not move beyond noise (lane103 12.5 → 15.0, n
+7, with its cameras refitted; its 46 calibration clicks 28.9 → 29.0; lane21 42.8 → 44.0; lane104
+22.8 → 22.7): their errors are per-setup cameras. Table: `priors/onboarding/agilex__cobot_magic.md`,
+"Piper firmware joint zeros".
 
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 

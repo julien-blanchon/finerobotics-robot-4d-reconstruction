@@ -145,6 +145,7 @@ import functools
 import json
 import logging
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -569,6 +570,7 @@ def _conditions(match: JsonObject | list[JsonObject]) -> list[JsonObject]:
 FAMILY_FILE = "family.json"
 TYPE_KEYS = frozenset({"match", "priors"})
 TYPE_MATCH_KEYS = frozenset({"info", "in"})
+TYPE_NAME_KEYS = frozenset({"name"})
 
 
 def priors_path(root: Path) -> Path:
@@ -589,6 +591,8 @@ def _typed_path(root: Path) -> Path | None:
     `family.json` lists types in order, `{"types": [{"match": {"info": "robot_type", "in":
     ["a", "b"]}, "priors": "a.json"}]}`: a root has the first type where the `info` key of its
     `meta/info.json` takes one of the `in` values; `priors` is relative to the family's folder.
+    A match `{"name": REGEX}` instead searches the root's folder name (SharpaDex: one calibration
+    per robot and date range, named in the season, while every `robot_type` is `robot`).
     """
 
     family = PRIORS / root.parent.parent.name / FAMILY_FILE
@@ -598,7 +602,11 @@ def _typed_path(root: Path) -> Path | None:
     info_path = root / "meta" / "info.json"
     info = json.loads(info_path.read_text()) if info_path.exists() else {}
     for match, name in types:
-        if info.get(match["info"]) in match["in"]:
+        if "name" in match:
+            hit = re.search(match["name"], root.name) is not None
+        else:
+            hit = info.get(match["info"]) in match["in"]
+        if hit:
             return family.parent / name
     return None
 
@@ -614,9 +622,11 @@ def _family_types(path: Path, modified: int) -> tuple[tuple[JsonObject, str], ..
     for i, block in enumerate(raw.get("types", [])):
         where = f"{path}: types[{i}]"
         _checked(block, TYPE_KEYS, where)
-        match = _checked(block.get("match", {}), TYPE_MATCH_KEYS, f"{where}.match")
-        if set(match) != TYPE_MATCH_KEYS or "priors" not in block:
-            raise ValueError(f"{where} needs `priors` and a `match` with `info` and `in`")
+        match = block.get("match", {})
+        if set(match) not in (TYPE_MATCH_KEYS, TYPE_NAME_KEYS) or "priors" not in block:
+            raise ValueError(
+                f"{where} needs `priors` and a `match` with `info` and `in`, or `name`"
+            )
         out.append((match, block["priors"]))
     return tuple(out)
 
@@ -653,6 +663,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
             tuple(j["from"]) if j.get("from") else None,
             tuple(j["to"]) if j.get("to") else None,
             tuple(j["clip"]) if j.get("clip") else None,
+            float(j["play"]) if j.get("play") else None,
         )
         for j in (_checked(j, JOINT_KEYS, f"{path}: joints") for j in raw.get("joints", []))
     )
@@ -715,7 +726,7 @@ def _keys(cls: type) -> frozenset[str]:
 
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
-JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip"})
+JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play"})
 STATION_KEYS = frozenset({"cameras", "bodies", "kinematics"})
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(
@@ -1188,14 +1199,28 @@ def _write(
     station: str | None,
     group: str | None,
 ) -> Path:
+    import fcntl
+    import hashlib
+    import os
+    import tempfile
+
     path = priors_path(root)
-    raw = json.loads(path.read_text()) if path.exists() else {}
-    target = raw
-    if station is not None:
-        target = raw.setdefault("stations", {}).setdefault(station, {})
-    elif group is not None:
-        target = raw["groups"][group]
-    target.setdefault(kind, {}).setdefault(name, {}).update(values)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(raw, indent=2) + "\n")
+    # Several processes (one per batch of setups) may write one dataset's priors: lock the
+    # read-modify-write (node-local lock file) and replace the file atomically (readers never
+    # see half a file)
+    key = hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:16]
+    lock = Path(tempfile.gettempdir()) / f"r4r-priors-{key}.lock"
+    with lock.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        raw = json.loads(path.read_text()) if path.exists() else {}
+        target = raw
+        if station is not None:
+            target = raw.setdefault("stations", {}).setdefault(station, {})
+        elif group is not None:
+            target = raw["groups"][group]
+        target.setdefault(kind, {}).setdefault(name, {}).update(values)
+        partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        partial.write_text(json.dumps(raw, indent=2) + "\n")
+        partial.replace(path)
     return path

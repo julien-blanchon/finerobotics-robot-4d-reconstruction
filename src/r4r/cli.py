@@ -1564,6 +1564,15 @@ class Reconstruct:
         )
 
 
+def _missing_videos(root: Path, episode: int) -> list[str]:
+    """The episode's video files that are not on disk (delivery subsets hold a few)."""
+
+    from r4r.data.lerobot import _root
+
+    videos = _root(root).tables.files(episode).videos
+    return [str(paths[0]) for paths in videos.values() if not Path(paths[0]).exists()]
+
+
 @dataclass(frozen=True, slots=True)
 class Show:
     """One episode as production gives it: solved by its route exactly as `r4r reconstruct`
@@ -1602,7 +1611,7 @@ class Show:
         from r4r.data.lerobot import episode_count
         from r4r.data.priors import PRIORS, priors_path
         from r4r.reconstruction import limit_threads
-        from r4r.viz.episode import USED_SOURCES, pick_order, used_episodes
+        from r4r.viz.episode import USED_SOURCES, missing_data, pick_order, used_episodes
 
         if (self.episode is None) == (not self.random):
             raise SystemExit("give --episode N or --random [--seed S]")
@@ -1612,8 +1621,12 @@ class Show:
         if self.random:
             sources = (*USED_SOURCES, PRIORS / "onboarding")
             used = used_episodes(self.dataset, [priors_path(root)], sources)
-            order = pick_order(episode_count(root), self.seed, used)
+            # A partial delivery: draw among the episodes whose data file is present
+            missing = missing_data(root)
+            order = pick_order(episode_count(root), self.seed, used | missing)
             record |= {"mode": "random", "seed": self.seed, "used_excluded": len(used)}
+            if missing:
+                record["missing_data_excluded"] = len(missing)
         else:
             assert self.episode is not None
             order = [self.episode]
@@ -1622,6 +1635,11 @@ class Show:
         skipped: list[dict[str, object]] = []
         routed = None
         for number in order[: self.tries]:
+            missing = self.random and _missing_videos(root, number)
+            if missing:  # subsets hold a few video files: a draw without its videos is replaced
+                skipped.append({"episode": number, "error": f"videos not local: {missing[:2]}"})
+                print(f"episode {number}: not shown: {skipped[-1]['error']}")
+                continue
             clock, usage = time.perf_counter(), resource.getrusage(resource.RUSAGE_SELF)
             try:
                 found = steps.route(number)
@@ -2000,6 +2018,17 @@ class Silhouette:
     seeds: int = 3
     # Fit the focal too (default: only when the priors give none)
     free_focal: bool = False
+    # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
+    # gripper whose real shape differs from the drawn one
+    exclude: str = ""
+    # A body whose subtree is refit per setup with the camera (a second arm's base, e.g.
+    # 'right_base_link'): written under the setup's `bodies`
+    free_body: str = ""
+    # Fit from a second sample of episodes, disjoint from the first (agreement check; use
+    # with `--report` and without `--write`)
+    second_sample: bool = False
+    # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
+    report: Path | None = None
     # Stop after this many setups (0: all)
     limit: int = 0
     # Fit again the setups a previous run flagged
@@ -2022,7 +2051,7 @@ class Silhouette:
         from r4r.data.priors import episode_table_path
         from r4r.plan import MIN_SETUP
         from r4r.rago import segment, silhouette
-        from r4r.rago.station import distinct, samples
+        from r4r.rago.station import distinct
 
         root = dataset_root(self.dataset)
         priors = _root(root).priors
@@ -2050,11 +2079,11 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig()
+        config = silhouette.SilhouetteConfig(exclude=self.exclude, free_body=self.free_body)
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()
-            numbers = samples(sorted(runs[name]), self.samples + self.held)
+            numbers = _setup_sample(runs[name], self.samples + self.held, self.second_sample)
             held = numbers[1::3][: self.held] if len(numbers) > self.samples else []
             if self.select is not None:
                 chosen[name] = {
@@ -2094,10 +2123,20 @@ class Silhouette:
             scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
             checked = scoring or fitting
             found = silhouette.scored(
-                [x.frames for x in checked], fit.pose, fit.focal, checked[0].geoms, config
+                [x.frames for x in checked],
+                fit.pose,
+                fit.focal,
+                checked[0].geoms,
+                config,
+                fit.body,
             )
             arms, spread = silhouette.arms_seen(
-                [x.frames for x in fitting + scoring], fitting[0].arm, fit.pose, fit.focal, config
+                [x.frames for x in fitting + scoring],
+                fitting[0].arm,
+                fit.pose,
+                fit.focal,
+                config,
+                fit.body,
             )
             flagged = (
                 found.precision < config.pass_precision
@@ -2136,8 +2175,12 @@ class Silhouette:
                     "flagged": flagged,
                 },
             }
+            block: JsonObject = {"cameras": {self.camera: values}}
+            if not flagged and (body := _fitted_body(fit, fitting[0], self.free_body)):
+                block["bodies"] = body
             if self.write:
-                _write_station(root, name, {"cameras": {self.camera: values}})
+                _write_station(root, name, block)
+            _append_report(self.report, {"setup": name, **block})
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
@@ -2246,6 +2289,58 @@ class Mount:
 
             torch.save(stored, self.cache)
         print(message)
+
+
+def _setup_sample(episodes: list[int], count: int, second: bool) -> list[int]:
+    """`count` episodes spread over a setup; with `second`, as many from the rest (disjoint)."""
+
+    from r4r.rago.station import samples
+
+    numbers = samples(sorted(episodes), count)
+    return samples(sorted(set(episodes) - set(numbers)), count) if second else numbers
+
+
+def _append_report(path: Path | None, record: JsonObject) -> None:
+    """One JSON line per fitted setup (none without a path)."""
+
+    import json
+
+    if path is not None:
+        with path.open("a") as out:
+            out.write(json.dumps(record) + "\n")
+
+
+def _fitted_body(fit: object, first: object, name: str) -> JsonObject | None:
+    """The `bodies` block of a silhouette fit's `free_body` correction: the priors correction
+    `C' = C @ W⁻¹ @ B @ W` (`parent_from_body = offset @ C`, `W` the body's world pose, `B` the
+    fitted world correction), or None without one."""
+
+    import math
+
+    import torch
+
+    from r4r.geometry import se3
+
+    body, world, prior = fit.body, first.free_world, first.free_prior  # type: ignore[attr-defined]
+    if body is None or world is None or prior is None:
+        return None
+    world = world.double()
+    corrected = prior @ torch.linalg.inv(world) @ body @ world
+    moved = float(torch.linalg.norm(body[:3, 3]))
+    turned = math.degrees(float(se3.so3_log(body[:3, :3]).norm()))
+    print(f"  {name}: moved {moved * 100:.1f} cm, turned {turned:.1f} deg")
+    return {
+        name: {
+            **pose_fields(corrected),
+            "position_range": 0.01,
+            "orientation_range_deg": 1.0,
+            "fitted": {
+                "from": "r4r silhouette --free-body",
+                "moved_cm": round(moved * 100, 2),
+                "turned_deg": round(turned, 2),
+            },
+        }
+    }
 
 
 def _placed(block: JsonObject, camera: str) -> bool:
@@ -2410,16 +2505,11 @@ class Correct:
 
         worker, workers = (int(v) for v in self.shard.split("/"))
         cached = target / f"parts-{self.camera}.pt"
-        if cached.exists() and not self.train_only:
-            model = parts.PartModel.load(cached)
-        elif workers > 1 and not self.train_only:
-            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
-        else:
-            model = self._trained(shards, done, frames_of, names, config)
-            model.save(cached)
-            print(f"-> {cached}")
-            if self.train_only:
-                return
+        model = self._model(
+            cached, workers, lambda: self._trained(shards, done, frames_of, names, config)
+        )
+        if model is None:
+            return
         wanted = set(self.episodes) or None
         totals = Counter()
         for shard in (s for s in shards if shard_index(s) % workers == worker):
@@ -2443,6 +2533,22 @@ class Correct:
             if not self.dry_run:
                 self._rewritten(shard, held[shard], records[shard], found_by, matrices)
         print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _model(
+        self, cached: Path, workers: int, train: Callable[[], PartModel]
+    ) -> PartModel | None:
+        """The cached part classifier, or a newly trained one (None after `--train-only`)."""
+
+        from r4r.checks import parts
+
+        if cached.exists() and not self.train_only:
+            return parts.PartModel.load(cached)
+        if workers > 1 and not self.train_only:
+            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
+        model = train()
+        model.save(cached)
+        print(f"-> {cached}")
+        return None if self.train_only else model
 
     def _rewritten(
         self,

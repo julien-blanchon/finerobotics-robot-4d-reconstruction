@@ -2335,6 +2335,12 @@ class Check:
         print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
 
 
+def shard_index(path: Path) -> int:
+    """`k` of a `shard-k.parquet` written by `r4r reconstruct`."""
+
+    return int(path.stem.rsplit("-", 1)[1])
+
+
 @dataclass(frozen=True, slots=True)
 class Correct:
     """A per-episode rotation of one moving camera from the robot parts its images show
@@ -2354,11 +2360,17 @@ class Correct:
     episodes: tuple[int, ...] = ()
     # Episodes (spread over the shards) the classifier is trained on, when it is not cached
     train: int = 30
+    # Device of the DINO features
     device: str = "cuda"
     # Largest rotation applied (degrees)
     max_rotation: float = 6.0
     # Compute and report, without rewriting the shards
     dry_run: bool = False
+    # This worker's part, `i/n`: it corrects the shards k (`shard-k.parquet`) with k mod n = i.
+    # With n > 1 the classifier must be cached first (`--train-only`), so workers do not race
+    shard: str = "0/1"
+    # Train and cache the part classifier, then stop
+    train_only: bool = False
 
     def run(self) -> None:
         import json
@@ -2396,16 +2408,21 @@ class Correct:
             images = keyframes(root, scene.episode, wanted, [self.camera])[self.camera]
             return steps, parts.fine_features(images, config, self.device)
 
+        worker, workers = (int(v) for v in self.shard.split("/"))
         cached = target / f"parts-{self.camera}.pt"
-        if cached.exists():
+        if cached.exists() and not self.train_only:
             model = parts.PartModel.load(cached)
+        elif workers > 1 and not self.train_only:
+            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
         else:
             model = self._trained(shards, done, frames_of, names, config)
             model.save(cached)
             print(f"-> {cached}")
+            if self.train_only:
+                return
         wanted = set(self.episodes) or None
         totals = Counter()
-        for shard in shards:
+        for shard in (s for s in shards if shard_index(s) % workers == worker):
             todo = {
                 int(r["episode"])
                 for r in records[shard]

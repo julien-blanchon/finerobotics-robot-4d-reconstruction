@@ -1046,7 +1046,7 @@ points by the pinhole difference from the setup camera.
   0.25, 24 % above 0.5) against 6 grey and 4 vendor (1,746 / 1,452 in all against 20,819).
   The ARX arms are dark blue-black; the vendor model is light grey.
 - **Scatter** (episode camera to setup camera, median over 12): silhouette alone 4.9 cm, with
-  keypoints **2.3 cm** (7 of 12 under 2.5 cm, 6 under 2 cm; 9.2 and 8.1 cm worst). Above the 2 cm
+  keypoints **2.3 cm** (6 of 12 under 2.5 cm, 5 under 2 cm; 9.2 and 8.1 cm worst). Above the 2 cm
   bar.
 - **Clicks** (median, n 12): setup camera **9.0 px**, silhouette alone 19.4, with keypoints
   10.9 px. The keypoints halve the silhouette refit's error but do not beat the held setup

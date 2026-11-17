@@ -685,6 +685,12 @@ second fit on disjoint episodes agrees (`--second-sample`, <= 8 px over the work
 arx5's third view is ready on those 16 setups (a thin fresh check); its wrist views' other arm
 is not. ur5e stays at stack-cups-reversely-A (~1 h).
 
+**Rounds 3-4 (2026-11-17).** arx5 under main's scatter gate (<= 3 cm) with mirrored starts and
+two-sample agreement, written setups held (fast route): 16 setups (2,860 episodes, ~59 h);
+held-out clicks on the 8 kept from round 2: 9.1 px (n 15); fresh facing-frame clicks on unused
+episodes: 12.2 px (n 10, round-3 setups), 10.0 px (n 12, round-4 setups). 8 round-2 setups
+removed (scatter 3.2-10.9 cm).
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

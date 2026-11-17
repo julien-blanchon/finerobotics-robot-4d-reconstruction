@@ -72,6 +72,7 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | ✅ ground truth (sims, recorded poses) | cm / deg | `docs/verification.md` |
 | ✅ held-out clicks (`python -m r4r.viz.clicks sample / sheet / score / redraw`) | px error of drawn fingertips | the bar: median ≤ ~15 px at 512 px on ~10 held-out episodes; ±5-10 px click noise; `redraw` re-scores old clicks on a new reconstruction |
 | ✅ overlay videos | visual check | read several episodes; they overstated accuracy when read alone |
+| ✅ `r4r show DATASET out.mp4 --episode N` / `--random --seed S` | one episode as production gives it (reconstruct's route, `--uncalibrated nan`), drawn over every camera; random draws skip episodes that rigs, fits, picks or click sets used (from the priors and the scratch records) | the draw, its route and its wall/CPU seconds go to `shows.jsonl` beside the output |
 | ⬜ RoMa-transferred validation clicks | click once on a validated frame, carry the points to other episodes of the setup | cheaper validation per setup; needs a transfer-failure check |
 | 🧪 automatic scores (motion agreement, edge alignment, mask IoU, DINO robot features) | per-episode error estimate without clicks | to be calibrated against the click sets before use |
 

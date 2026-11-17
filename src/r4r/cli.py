@@ -1247,6 +1247,23 @@ class Focal:
 
 
 @dataclass(frozen=True, slots=True)
+class _Routed:
+    """One episode after its route (`Reconstruct.route`): camera poses `[C, T]` and body poses
+    `[T, B]` in the world frame, the corrected joints, intrinsics and lens, the summary, and the
+    cameras (indices) left uncalibrated (written as NaN)."""
+
+    rig: _RigInputs
+    number: int
+    qpos: Tensor[[int, int]]
+    poses: Tensor[[int, int, *Mat4x4]]
+    world: Tensor[[int, int, *Mat4x4]]
+    intrinsics: Tensor[[int, *Mat3x3]]
+    lens: Lens | None
+    summary: dict[str, object]
+    uncalibrated: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Reconstruct:
     """Every episode with the dataset's frozen priors (after `r4r rig --write`), by the path its
     unknowns allow (`r4r.plan`): fast (every value held or recorded: the priors and forward
@@ -1342,6 +1359,12 @@ class Reconstruct:
         """One episode's frame table, summary and the dataset's layout (JSON), by its route
         (class doc)."""
 
+        return self._written(self.route(number))
+
+    def route(self, number: int) -> _Routed:
+        """One episode solved by its route (class doc): cameras, bodies and joints per frame,
+        before they are written as a table (`r4r show` draws them)."""
+
         import torch
 
         from r4r.data.lerobot import simulated
@@ -1410,22 +1433,11 @@ class Reconstruct:
             for n in rig.names
         }
         missing = tuple(c for c, n in enumerate(rig.names) if n in lacking)
-        return self._written(
+        return _Routed(
             rig, number, episode.qpos, poses, world, rig.intrinsics, rig.lens, summary, missing
         )
 
-    def _written(
-        self,
-        rig: _RigInputs,
-        number: int,
-        qpos: Tensor[[int, int]],
-        poses: Tensor[[int, int, *Mat4x4]],
-        world: Tensor[[int, int, *Mat4x4]],
-        intrinsics: Tensor[[int, *Mat3x3]],
-        lens: Lens | None,
-        summary: dict[str, object],
-        uncalibrated: tuple[int, ...] = (),
-    ) -> tuple[pa.Table, dict[str, object], str]:
+    def _written(self, routed: _Routed) -> tuple[pa.Table, dict[str, object], str]:
         """The episode's frame table in the spec's columns (`r4r.output`); `uncalibrated`
         cameras (indices) are written as NaN."""
 
@@ -1434,6 +1446,12 @@ class Reconstruct:
         from r4r.output import frame_table
         from r4r.reconstruction import dataset_layout, episode_output
 
+        rig, number, qpos, poses, world = (
+            routed.rig, routed.number, routed.qpos, routed.poses, routed.world
+        )  # fmt: skip
+        intrinsics, lens, summary, uncalibrated = (
+            routed.intrinsics, routed.lens, routed.summary, routed.uncalibrated
+        )  # fmt: skip
         loaded = rig.loaded[0]
         layout = dataset_layout(rig.root, rig.robot, loaded.priors, rig.streams, loaded.joints)
         values = episode_output(
@@ -1452,9 +1470,7 @@ class Reconstruct:
         values = replace(values, uncalibrated=uncalibrated)
         return frame_table(layout, values), summary, layout.to_json()
 
-    def _solved(
-        self, number: int, summary: dict[str, object]
-    ) -> tuple[pa.Table, dict[str, object], str]:
+    def _solved(self, number: int, summary: dict[str, object]) -> _Routed:
         """The full path: the whole rig on this episode (free values within their ranges)."""
 
         import time
@@ -1511,9 +1527,176 @@ class Reconstruct:
         }
         cpu = replace(rig, robot=robot)
         # One episode: its own intrinsics
-        return self._written(
+        return _Routed(
             cpu, number, qpos, poses, world, fit.episode_intrinsics[0], fit.lens, summary
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Show:
+    """One episode as production gives it: solved by its route exactly as `r4r reconstruct`
+    does (fast, light or full; `--uncalibrated nan` by default, so nothing is solved on the
+    GPU), then the description's meshes drawn over every camera, in a short video (`.mp4`, at
+    most `--seconds` long and `--width` pixels wide, sped up for long episodes) or a still grid
+    of a few moments (`.png`).
+
+    `--random`: an episode drawn with `--seed` among those no calibration or validation used
+    (rigs, fits, picks, station fits, click sets: `r4r.viz.episode.used_episodes`); one that
+    cannot be shown (a camera or the robot not calibrated) is replaced by the next draw, and
+    the replaced draws are recorded. Every run appends what it showed and the route's cost
+    (wall, CPU seconds) to `--log` (default `shows.jsonl` beside the output)."""
+
+    dataset: tyro.conf.Positional[str]
+    output: tyro.conf.Positional[Path]
+    episode: int | None = None
+    # Draw the episode at random among those no calibration or click set used
+    random: bool = False
+    seed: int = 0
+    seconds: float = 20.0
+    width: int = 512
+    # Moments of a still (`.png`)
+    moments: int = 4
+    uncalibrated: Literal["solve", "nan"] = "nan"
+    check: Literal["auto", "on", "off"] = "auto"
+    # Draws tried before giving up (`--random`)
+    tries: int = 20
+    log: Path | None = None
+
+    def run(self) -> None:
+        import json
+        import resource
+        import time
+
+        from r4r.data.lerobot import episode_count
+        from r4r.data.priors import PRIORS, priors_path
+        from r4r.reconstruction import limit_threads
+        from r4r.viz.episode import USED_SOURCES, pick_order, used_episodes
+
+        if (self.episode is None) == (not self.random):
+            raise SystemExit("give --episode N or --random [--seed S]")
+        limit_threads()
+        root = dataset_root(self.dataset)
+        record: dict[str, object] = {"dataset": self.dataset, "output": str(self.output)}
+        if self.random:
+            sources = (*USED_SOURCES, PRIORS / "onboarding")
+            used = used_episodes(self.dataset, [priors_path(root)], sources)
+            order = pick_order(episode_count(root), self.seed, used)
+            record |= {"mode": "random", "seed": self.seed, "used_excluded": len(used)}
+        else:
+            assert self.episode is not None
+            order = [self.episode]
+            record["mode"] = "given"
+        steps = Reconstruct(self.dataset, check=self.check, uncalibrated=self.uncalibrated)
+        skipped: list[dict[str, object]] = []
+        routed = None
+        for number in order[: self.tries]:
+            clock, usage = time.perf_counter(), resource.getrusage(resource.RUSAGE_SELF)
+            try:
+                found = steps.route(number)
+            except Exception as error:  # a draw that cannot be shown: the next one
+                skipped.append({"episode": number, "error": f"{type(error).__name__}: {error}"})
+                print(f"episode {number}: not shown: {skipped[-1]['error']}")
+                continue
+            after = resource.getrusage(resource.RUSAGE_SELF)
+            cpu = after.ru_utime - usage.ru_utime + after.ru_stime - usage.ru_stime
+            wall = time.perf_counter() - clock
+            if self.random and found.uncalibrated:
+                names = [found.rig.names[c] for c in found.uncalibrated]
+                skipped.append({"episode": number, "error": f"not calibrated: {names}"})
+                print(f"episode {number}: not shown: cameras {names} not calibrated")
+                continue
+            routed = found
+            record |= {"route_wall_s": round(wall, 3), "route_cpu_s": round(cpu, 3)}
+            break
+        if routed is None:
+            raise SystemExit(f"no episode shown after {len(skipped)} tries: {skipped[-3:]}")
+        record |= {"episode": routed.number, "skipped": skipped, "summary": routed.summary}
+        start = time.perf_counter()
+        record |= self._render(routed)
+        record["render_s"] = round(time.perf_counter() - start, 1)
+        record["time"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        log = self.log or self.output.parent / "shows.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as file:
+            file.write(json.dumps(record, default=str) + "\n")
+        print(
+            f"episode {routed.number}: route {routed.summary.get('route')} "
+            f"({record['route_wall_s']} s wall, {record['route_cpu_s']} s CPU), "
+            f"{len(skipped)} draws replaced; logged in {log}"
+        )
+
+    def _render(self, routed: _Routed) -> dict[str, object]:
+        """Draw `routed` into the output; returns what was drawn (frames, rate, step)."""
+
+        import cv2
+        import numpy as np
+
+        from r4r.data.lerobot import load_episode
+        from r4r.rago.robot import CameraMount, body_mounts, compile_model
+        from r4r.viz.episode import grid_frames, schedule
+        from r4r.viz.overlay import write_video
+
+        rig, names = routed.rig, routed.rig.names
+        loaded = rig.loaded[0]
+        steps = routed.poses.shape[1]
+        still = self.output.suffix.lower() == ".png"
+        if still:
+            times = np.linspace(0, steps - 1, self.moments).round().astype(int).tolist()
+            every, rate = 1, 1.0
+            episode = load_episode(rig.root, routed.number, decode=names)
+            videos = {c.name: c.frames[times].permute(0, 2, 3, 1).numpy() for c in episode.cameras}
+        else:
+            every, rate = schedule(steps, loaded.fps, self.seconds)
+            episode = load_episode(rig.root, routed.number, stride=every, decode=names)
+            videos = {c.name: c.frames.permute(0, 2, 3, 1).numpy() for c in episode.cameras}
+            shown = min(len(v) for v in videos.values())
+            times = list(range(0, steps, every))[:shown]
+        cameras = routed.poses.detach().cpu().double().numpy().copy()
+        cameras[list(routed.uncalibrated)] = np.nan
+        lens = routed.lens
+        lenses = [
+            None
+            if lens is None
+            else (lens.distortion[c].detach().cpu().double().numpy(), bool(lens.fisheye[c]))
+            for c in range(len(names))
+        ]
+        mounts = tuple(
+            CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in rig.streams
+        )
+        model = compile_model(loaded.robot, None, mounts, body_mounts(loaded.priors), visual=True)
+        summary = routed.summary
+        sources = summary.get("cameras", {})
+        assert isinstance(sources, dict)
+        short = {"held calibration": "held", "light solve": "light", "recorded": "rec"}
+        speed = f"  x{every * loaded.fps / rate:.1f} speed" if every > 1 else ""
+        label = (
+            f"{self.dataset}  ep {routed.number}  route {summary.get('route')}"
+            + ("  (fit check flagged)" if summary.get("flagged") else "")
+            + "\n"
+            + " ".join(f"{n}:{short.get(str(v), v)}" for n, v in sources.items())
+            + speed
+        )
+        frames = grid_frames(
+            names,
+            videos,
+            routed.world.detach().cpu().double().numpy(),
+            cameras,
+            routed.intrinsics.detach().cpu().double().numpy(),
+            lenses,
+            model,
+            times,
+            self.width,
+            label,
+            {n: str(v) for n, v in sources.items()},
+        )
+        if still:
+            image = np.vstack(list(frames))
+            cv2.imwrite(str(self.output), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+            print(f"wrote {self.output} ({image.shape[1]}x{image.shape[0]})")
+            return {"frames": len(times)}
+        count = write_video(frames, self.output, rate)
+        print(f"wrote {self.output} ({count} frames, {rate:.1f} fps, every {every})")
+        return {"frames": count, "every": every, "fps": round(rate, 2)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -2249,6 +2432,7 @@ type Command = (
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]
     | Annotated[Check, tyro.conf.subcommand("check")]
+    | Annotated[Show, tyro.conf.subcommand("show")]
 )
 
 

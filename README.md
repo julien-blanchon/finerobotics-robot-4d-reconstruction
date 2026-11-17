@@ -148,6 +148,7 @@ Python 3.13. A dataset is named by its root: an absolute path, or a path relativ
 | `stations` | Find setups (runs of episodes with one camera placement) from thumbnails. |
 | `station` | Calibrate each new setup's static camera from its neighbour setup. |
 | `overlay` | Draw the robot with a saved solution over every camera (PNG / MP4). |
+| `show` | One episode through its production route, drawn over every camera (MP4 ≤ 20 s, ≤ 512 px wide, or PNG); `--random --seed` draws one no calibration or click set used. |
 | `export` | Write the description (MJCF) with every known camera and range. |
 | `focal` | Draft a focal length with ARROW when none is recorded (GPU). |
 | `ik` | Joint states from recorded end-effector poses (priors `ik`), into a side table. |

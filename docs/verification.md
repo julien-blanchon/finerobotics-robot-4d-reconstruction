@@ -793,6 +793,13 @@ its gains change with the burst count (abc-848 visible 17.0 → 11.9 with 6 burs
 (`light_bursts: 12`: 17.9 → 12.0 px on its 10 clicks), but not on a fresh set (13 visible-tip
 clicks on 15 unused episodes: 19.0 px with 12 bursts vs 16.6 with 6): reverted, 6 bursts kept.
 
+**YAM pooled DINO wrist mounts under the CAD gripper (2026-11-17, afternoon).** `r4r mount` per
+station on both wrists (the other arm's gripper and claws, crank stations drawn with the i2rt
+crank_4310 meshes) passes its 1° even/odd gate on about half to two thirds of the stations, with
+rotations mostly 0.2-1.5°. abc-848 visible held-out wrists 19.8 → 14.8 px but fresh `--facing`
+wrist clicks 10.7 → 11.6 (n 15); abc-640 unchanged (held-out 17.8, fresh 13.7; n 9 each). Not
+written, not applied to molmoact2. Details in `priors/onboarding/i2rt__yam.md`.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

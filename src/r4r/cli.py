@@ -2032,6 +2032,8 @@ class Silhouette:
     # offset fitted per setup with the camera (a gripper's distance from the flange: an adapter
     # or a camera housing mounted or not): written under the setup's `bodies`
     free_tool: str = ""
+    # Bound of the `free_tool` offset (m, either way)
+    max_tool: float = 0.08
     # Fit from a second sample of episodes, disjoint from the first (agreement check; use
     # with `--report` and without `--write`)
     second_sample: bool = False
@@ -2103,6 +2105,7 @@ class Silhouette:
             free_body=self.free_body,
             free_tool=self.free_tool,
             pass_scatter_px=self.scatter_px,
+            max_tool=self.max_tool,
         )
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:

@@ -2731,3 +2731,8 @@ set (52 random episodes, blind reader + check, 15 tips): 8.2 px; both fresh sets
 90 % 8.3-12.7): airoa-moma-5k passes with its current priors. A per-unit silhouette refinement of
 the head mount (SAM 3 masks, in the head frame) only finds a shared mesh-vs-mask bias (raw 15.2 px
 fresh, bias removed 10.6): not written. Details in `priors/onboarding/toyota__hsr.md`.
+
+**HSR uncovered units (2026-11-18).** hsrc33 and hsrd28 take their `r4r mount` stations (halves
+0.34° / 0.53°; fresh checked clicks 11.4 → 9.1 px and 23.9 → 21.9 px, n 9 each); hsrd019 fails
+the gate and stays at the dataset mount (95 h, not validated). airoa-moma-5k passing on 49 of 50
+units (4,930 h): 9.7 px on 35 fresh checked clicks.

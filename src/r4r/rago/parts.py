@@ -514,7 +514,8 @@ def setup_episodes(
 ) -> tuple[dict[str, list[int]], str]:
     """Each setup's episodes (sorted) from the episodes table's column `by` (default
     `station.<camera>` when the table has it, else `station`), without `holdout`, and the
-    column used. Rows of other cameras are skipped when the table has a `camera` column."""
+    column used. Rows of other cameras are skipped when the table has a `camera` column (rows
+    with none hold for every camera)."""
 
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
@@ -530,7 +531,10 @@ def setup_episodes(
         path, columns=["episode", column, *(["camera"] if "camera" in names else [])]
     )
     if "camera" in names:
-        table = table.filter(pc.equal(table["camera"], camera))
+        # A row without a camera holds for every camera (robomind2 agilex-5b28: all null)
+        table = table.filter(
+            pc.or_kleene(pc.equal(table["camera"], camera), pc.is_null(table["camera"]))
+        )
     runs: dict[str, set[int]] = {}
     skip = holdout or set()
     for episode, name in zip(table["episode"].to_pylist(), table[column].to_pylist(), strict=True):

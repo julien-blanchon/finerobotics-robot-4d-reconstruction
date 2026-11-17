@@ -2033,6 +2033,9 @@ class Silhouette:
     # Also start from each seed's mirror across the table (180 deg about the vertical through the
     # robot's middle): for setups whose camera faces the robot from the other side
     mirror: bool = False
+    # Gate the per-episode scatter in pixels (the drawn robot's median displacement between an
+    # episode's own camera and the setup's) instead of the 3 cm centre distance: far cameras
+    scatter_px: float = 0.0
     # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
     report: Path | None = None
     # Stop after this many setups (0: all)
@@ -2085,7 +2088,9 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig(exclude=self.exclude, free_body=self.free_body)
+        config = silhouette.SilhouetteConfig(
+            exclude=self.exclude, free_body=self.free_body, pass_scatter_px=self.scatter_px
+        )
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()
@@ -2127,7 +2132,7 @@ class Silhouette:
                 starts = silhouette.mirrored(starts, views.now.reshape(-1, 3).mean(0))
             fit = silhouette.fit(views, starts, free, config)
             # Each episode alone, refined from the setup's camera: how far apart they land
-            scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
+            scatter, scatter_px = silhouette.scatters([x.frames for x in fitting], fit, config)
             checked = scoring or fitting
             found = silhouette.scored(
                 [x.frames for x in checked],
@@ -2149,14 +2154,18 @@ class Silhouette:
                 found.precision < config.pass_precision
                 or found.iou < config.pass_iou
                 or (arms < 2 and spread < config.pass_spread)
-                or scatter > config.pass_scatter
+                or (
+                    scatter_px > config.pass_scatter_px
+                    if config.pass_scatter_px > 0
+                    else scatter > config.pass_scatter
+                )
             )
             took = time.perf_counter() - start
             print(
                 f"{name} ({len(runs[name])} episodes): precision {found.precision:.2f}, "
                 f"IoU {found.iou:.2f} on {found.frames} {'held-out' if scoring else 'fitted'} "
                 f"frames, {arms} arm(s) seen over {spread:.2f} of the diagonal, episodes "
-                f"{100 * scatter:.1f} cm from the setup's camera, "
+                f"{100 * scatter:.1f} cm / {scatter_px:.1f} px from the setup's camera, "
                 f"focal {fit.focal:.0f} px, {took:.0f} s"
                 + (" FLAGGED: read its overlay" if flagged else "")
             )
@@ -2181,6 +2190,7 @@ class Silhouette:
                     "arms": arms,
                     "spread": round(spread, 3),
                     "scatter_cm": round(100 * scatter, 2),
+                    "scatter_px": round(scatter_px, 2),
                     "flagged": flagged,
                 },
             }

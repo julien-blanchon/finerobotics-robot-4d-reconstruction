@@ -118,6 +118,10 @@ class SilhouetteConfig:
     # of the setup's: clicks against it gave AUC 0.85 (lane02) / 0.65 (5b28), against 0.43
     # for IoU, 0.54-0.72 for two disjoint halves' agreement
     pass_scatter: float = 0.03
+    # The same limit in pixels (when > 0, used instead of `pass_scatter`): the median
+    # displacement of the drawn robot between each episode's camera and the setup's. For far
+    # cameras, whose single-episode refits move mostly along the view axis (little in the image)
+    pass_scatter_px: float = 0.0
     # Bodies (regex on names) left out of the model-to-mask term: their points still explain
     # mask pixels (a gripper whose real shape differs from the drawn one)
     exclude: str = ""
@@ -493,11 +497,21 @@ def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> Silho
     rotation, centre = pose[None, :3, :3], pose[None, :3, 3]
     focal = torch.tensor([start.focal]).to(data.now)
     fine = config.sigmas[config.coarse :]
-    rotation, centre, focal, losses, _ = _descend(
-        data, rotation, centre, focal, (rotation, centre), fine, False, config
+    # A fitted `free_body` correction is the start too (from zero, the camera would absorb it)
+    body0 = None
+    if start.body is not None and data.pivot is not None:
+        turn = se3.so3_log(start.body[:3, :3].double())
+        pivot = data.pivot.double()
+        move = start.body[:3, 3].double() - pivot + start.body[:3, :3].double() @ pivot
+        body0 = (turn[None].to(data.now), move[None].to(data.now))
+    rotation, centre, focal, losses, body = _descend(
+        data, rotation, centre, focal, (rotation, centre), fine, False, config, body0
     )
     pose = se3.from_rotation_translation(rotation[0], centre[0]).double()
-    return SilhouetteFit(pose, float(focal[0]), float(losses[0]), start.start)
+    correction = None
+    if body is not None and data.pivot is not None:
+        correction = body_correction(body[0][0], body[1][0], data.pivot)
+    return SilhouetteFit(pose, float(focal[0]), float(losses[0]), start.start, correction)
 
 
 def scatter(
@@ -507,11 +521,43 @@ def scatter(
     alone from it). A setup whose episodes show one placement and pin it lands them close; a
     setup that mixes placements, or whose frames leave the camera loose, spreads them."""
 
-    moved = [
-        agreement(refine(stacked([episode], config), fit, config).pose, fit.pose)[0]
-        for episode in episodes
-    ]
-    return float(np.median(moved)) if moved else math.inf
+    return scatters(episodes, fit, config)[0]
+
+
+def scatters(
+    episodes: Sequence[EpisodeFrames], fit: SilhouetteFit, config: SilhouetteConfig
+) -> tuple[float, float]:
+    """`scatter` in metres and in pixels: per episode, its own camera (refined alone from the
+    setup's) against the setup's, as the centre distance and as the median displacement of the
+    episode's drawn robot (surface points, `free_body` corrected) between the two images."""
+
+    metres, pixels = [], []
+    for episode in episodes:
+        data = stacked([episode], config)
+        own = refine(data, fit, config)
+        metres.append(agreement(own.pose, fit.pose)[0])
+        points = with_body(episode, fit.body).now.reshape(1, -1, 3)
+        height, width = episode.masks[0].shape[:2]
+        uv, front = [], []
+        for pose in (fit.pose, own.pose):
+            camera = pose.to(points)
+            p, f = project(
+                camera[None, :3, :3],
+                camera[None, :3, 3],
+                torch.tensor([fit.focal]).to(points),
+                (height, width),
+                points,
+            )
+            uv.append(p[0, 0])
+            front.append(f[0, 0])
+        both = front[0] & front[1]
+        inside = both & (uv[0][:, 0] >= 0) & (uv[0][:, 0] < width)
+        inside &= (uv[0][:, 1] >= 0) & (uv[0][:, 1] < height)
+        if bool(inside.any()):
+            pixels.append(float(torch.linalg.norm(uv[1] - uv[0], dim=-1)[inside].median()))
+    if not metres:
+        return math.inf, math.inf
+    return float(np.median(metres)), float(np.median(pixels)) if pixels else math.inf
 
 
 def agreement(a: Tensor[[*Mat4x4]], b: Tensor[[*Mat4x4]]) -> tuple[float, float]:

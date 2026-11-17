@@ -554,7 +554,7 @@ named in each row.
 
 | family | h | route | held-out median px at 512 (n) | verdict | record |
 |---|---|---|---|---|---|
-| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 14.4 (7), cam_low ~13 (5), wrists ~16 (4); p90 ~50 | near the bar, not ready (n small, long tails; every episode needs masks and a fit) | `trossen__ai_stationary.md` |
+| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 11.8 (10), cam_low ~13 (5), wrists ~16 (4); p90 ~55 | near the bar, not ready (n small, long tails; every episode needs masks and a fit) | `trossen__ai_stationary.md` |
 | PrimeBot (AgiBot X2W, 4 robot roots) | 531 | head mount + focal (910 held) from 24 one-time fingertip clicks | head **7.5 (28)**, p90 24.6 | **head ready**; wrists NaN (not calibrated) | `agibot__x2w.md` |
 | RoboBrain-X0 | 520 | see the record | see the record | see the record | `robobrain-x0.md` |
 | SharpaDex (495 roots) | 300 | vendor calibration per season, family priors (15 calibrations, 11 robots) | **5.2 (12)** on 5 new robots; 6.2 (10) earlier | **ready** (~14 h of robots without clicks) | `sharpa__sharpadex.md` |

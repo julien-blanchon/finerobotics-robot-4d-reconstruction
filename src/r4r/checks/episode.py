@@ -44,6 +44,9 @@ class CheckConfig:
     # click-set and simulated episodes (several of them real mismatches), 62 % / 88 % of the
     # same episodes with the state 1 s / 3 s late (docs/verification.md)
     sync_flag: float = 0.35
+    # A flagged episode the windowed second stage (`r4r check --sync-windows`,
+    # `r4r.checks.windows`) finds in sync over at least this many windows is not flagged
+    sync_windows_min: int = 8
 
 
 def moments(steps: int, count: int, gap: int) -> list[int]:
@@ -63,13 +66,20 @@ def estimate(edge: edges.ShiftResult, moved: edges.ShiftResult, config: CheckCon
 
 
 def episode_sync(rows: list[dict], config: CheckConfig) -> tuple[float, bool]:
-    """An episode's mean sync `ρ` over its cameras and whether it is flagged."""
+    """An episode's mean sync `ρ` over its cameras and whether it is flagged: `ρ` below
+    `sync_flag`, unless a `sync_windows` row finds it in sync over enough windows."""
 
     values = [1.0 - r["score"] for r in rows if r["method"] == "sync" and np.isfinite(r["score"])]
     if not values:
         return float("nan"), False
     rho = float(np.mean(values))
-    return rho, rho < config.sync_flag
+    cleared = any(
+        r["method"] == "sync_windows"
+        and r.get("detail") == "in sync"
+        and r["confidence"] >= config.sync_windows_min
+        for r in rows
+    )
+    return rho, rho < config.sync_flag and not cleared
 
 
 def check_episode(scene: Scene, root: Path, fps: float, config: CheckConfig) -> list[dict]:

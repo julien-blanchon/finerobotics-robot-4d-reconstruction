@@ -500,6 +500,31 @@ class DatasetPriors:
             summed[joint] = summed.get(joint, 0.0) + float(value)
         return replace(self, kinematics=replace(kinematics, offsets=summed))
 
+    def with_body_corrections(self, corrections: Mapping[str, tuple[float, ...]]) -> DatasetPriors:
+        """These priors with an episode's own root corrections (`EpisodeRecord.body_corrections`:
+        body → x, y, z, qw, qx, qy, qz) applied after each body's fitted correction (in the
+        body's own frame, like `bodies.<body>.position/orientation`). Each body must be a free
+        body of the priors (`bodies`)."""
+
+        if not corrections:
+            return self
+        from dataclasses import replace
+
+        bodies = dict(self.bodies)
+        for name, values in corrections.items():
+            if name not in bodies:
+                raise ValueError(
+                    f"per-episode root correction of {name}: not a free body of the priors "
+                    f"(bodies: {sorted(bodies)})"
+                )
+            body = bodies[name]
+            position, orientation = _composed(
+                (body.position or (0.0, 0.0, 0.0), body.orientation or (1.0, 0.0, 0.0, 0.0)),
+                (tuple(values[:3]), tuple(values[3:7])),
+            )
+            bodies[name] = replace(body, position=position, orientation=orientation)
+        return replace(self, bodies=bodies)
+
     def for_station(
         self, station: str | None, camera_stations: Mapping[str, str] | None = None
     ) -> DatasetPriors:
@@ -987,6 +1012,9 @@ class EpisodeRecord:
     # This episode's joint offsets (`offset.<joint>` columns, rad or m), added to the priors'
     # `kinematics.offsets` by every command (e.g. a per-episode arm zero fitted automatically)
     joint_offsets: dict[str, float] = field(default_factory=dict)
+    # This episode's root corrections (`root.<body>` columns: x, y, z, qw, qx, qy, qz) of free
+    # bodies of the priors (e.g. an arm base), applied after the body's fitted correction
+    body_corrections: dict[str, tuple[float, ...]] = field(default_factory=dict)
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1002,8 +1030,10 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
     The table has one row per (episode, camera): `episode, camera`, then `fx, fy, cx, cy`,
     an optional `station`, optional per-camera setup keys `station.<camera>` (episode-level,
     like `station`), optional joint offsets `offset.<joint>` (episode-level, rad or m, added to
-    `kinematics.offsets`) and optional pose columns `x, y, z, qw, qx, qy, qz`; null values mean
-    unknown (a row may carry only a pose, or only intrinsics).
+    `kinematics.offsets`), optional root corrections `root.<body>` (episode-level, 7 values
+    x, y, z, qw, qx, qy, qz of a free body, after its fitted correction) and optional pose
+    columns `x, y, z, qw, qx, qy, qz`; null values mean unknown (a row may carry only a pose,
+    or only intrinsics).
     """
 
     path = episode_table_path(root)
@@ -1033,11 +1063,49 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         },
         camera_stations(rows),
         episode_joint_offsets(rows),
+        episode_body_corrections(rows),
     )
 
 
 STATION_PREFIX = "station."
 OFFSET_PREFIX = "offset."
+ROOT_PREFIX = "root."
+
+
+def episode_body_corrections(rows: list[JsonObject]) -> dict[str, tuple[float, ...]]:
+    """Per-episode root corrections of one episode's table rows (`root.<body>` columns, 7 values
+    x, y, z, qw, qx, qy, qz; the first non-null value of each): body → its correction."""
+
+    out: dict[str, tuple[float, ...]] = {}
+    for row in rows:
+        for key, value in row.items():
+            if key.startswith(ROOT_PREFIX) and value is not None:
+                if len(value) != 7:
+                    raise ValueError(f"{key}: 7 values x, y, z, qw, qx, qy, qz, got {value}")
+                out.setdefault(key.removeprefix(ROOT_PREFIX), tuple(float(v) for v in value))
+    return out
+
+
+def _composed(
+    a: tuple[tuple[float, ...], tuple[float, ...]], b: tuple[tuple[float, ...], tuple[float, ...]]
+) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
+    """The pose `a · b` of two (position, wxyz) poses."""
+
+    import numpy as np
+
+    def rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+        u, w = q[1:], q[0]
+        return v + 2.0 * np.cross(u, np.cross(u, v) + w * v)
+
+    (pa, qa), (pb, qb) = ((np.array(p, float), np.array(q, float)) for p, q in (a, b))
+    qa, qb = qa / np.linalg.norm(qa), qb / np.linalg.norm(qb)
+    w = qa[0] * qb[0] - qa[1:] @ qb[1:]
+    xyz = qa[0] * qb[1:] + qb[0] * qa[1:] + np.cross(qa[1:], qb[1:])
+    position = pa + rotate(qa, pb)
+    return (
+        (float(position[0]), float(position[1]), float(position[2])),
+        (float(w), float(xyz[0]), float(xyz[1]), float(xyz[2])),
+    )
 
 
 def episode_joint_offsets(rows: list[JsonObject]) -> dict[str, float]:

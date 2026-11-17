@@ -393,6 +393,11 @@ def _prepare_rig(
     names = tuple(c.name for c in streams)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in streams)
+    if len({tuple(sorted(e.priors.bodies.items())) for e in loaded}) > 1:
+        raise SystemExit(
+            "episodes have different root corrections (episodes table `root.<body>`): one "
+            "robot per rig (pick episodes that share them)"
+        )
     bodies = body_mounts(loaded[0].priors)
     robot = _robot(loaded[0].robot, mounts, bodies).to(device, torch.float64)
     groups = {e.priors.group for e in loaded}
@@ -586,9 +591,21 @@ def _write_rig(
 
     import torch
 
-    from r4r.data.priors import write_body, write_camera
+    from r4r.data.priors import load_episode_record, write_body, write_camera
     from r4r.geometry import se3
 
+    records = [load_episode_record(rig.root, e) for e in episodes]
+    own = [
+        e
+        for e, r in zip(episodes, records, strict=True)
+        if r is not None and (r.joint_offsets or r.body_corrections)
+    ]
+    if own:  # their priors include their own values: those would leak into the shared ones
+        raise SystemExit(
+            f"episodes {own} have their own joint offsets or root corrections (episodes table "
+            "`offset.<joint>`, `root.<body>`): rig --write would add them to the shared "
+            "priors; pick episodes without"
+        )
     robot, streams = rig.robot, rig.streams
     target = write_target(rig.loaded)
     for c, stream in enumerate(streams):
@@ -661,14 +678,9 @@ def _write_kinematics(fit: RigFit, rig: _RigInputs, stride: int, episodes: tuple
 
     import json
 
-    from r4r.data.priors import load_episode_record, priors_path
+    from r4r.data.priors import priors_path
 
-    own = [e for e in episodes if (r := load_episode_record(rig.root, e)) and r.joint_offsets]
-    if own:  # their priors' offsets include their own: they would leak into the shared value
-        raise SystemExit(
-            f"episodes {own} have their own joint offsets (`offset.<joint>`): rig --write "
-            "would add them to the shared kinematics; pick episodes without"
-        )
+    # (`_write_rig`, run first, refuses episodes with their own offsets or root corrections)
     spec = rig.loaded[0].priors.kinematics
     assert spec is not None
     offsets = dict(spec.offsets)
@@ -1399,6 +1411,8 @@ class Reconstruct:
         record = load_episode_record(rig.root, number)
         if record is not None and record.joint_offsets:  # on top of the layout's `offset`
             summary["joint_offsets"] = record.joint_offsets
+        if record is not None and record.body_corrections:
+            summary["root_corrections"] = {k: list(v) for k, v in record.body_corrections.items()}
         lacking = uncalibrated_cameras(unknowns, rig.names)
         if self.solve or (unknowns.route == "full" and self.uncalibrated == "solve"):
             return self._solved(number, summary | {"missing": list(unknowns.missing)})

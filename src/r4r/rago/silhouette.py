@@ -563,9 +563,12 @@ def fit(
     )
 
 
-def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> SilhouetteFit:
+def refine(
+    data: Views, start: SilhouetteFit, config: SilhouetteConfig, hold_body: bool = False
+) -> SilhouetteFit:
     """The fine scales only, from one camera (`start`): the pooled camera of a setup from
-    a half's fit, or one episode's camera."""
+    a half's fit, or one episode's camera. `hold_body`: the start's `free_body` correction
+    stays as it is (an episode's own camera under the setup's second-arm base)."""
 
     pose = start.pose.to(data.now)
     rotation, centre = pose[None, :3, :3], pose[None, :3, 3]
@@ -579,7 +582,7 @@ def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> Silho
         move = start.body[:3, 3].double() - pivot + start.body[:3, :3].double() @ pivot
         body0 = (turn[None].to(data.now), move[None].to(data.now))
     rotation, centre, focal, losses, body = _descend(
-        data, rotation, centre, focal, (rotation, centre), fine, False, config, body0
+        data, rotation, centre, focal, (rotation, centre), fine, False, config, body0, hold_body
     )
     pose = se3.from_rotation_translation(rotation[0], centre[0]).double()
     correction = None
@@ -609,7 +612,8 @@ def scatters(
     metres, pixels, tips = [], [], []
     for episode in episodes:
         data = stacked([episode], config)
-        own = refine(data, fit, config)
+        # The setup's second-arm base held: refitting it per episode lets the camera wander
+        own = refine(data, fit, config, hold_body=True)
         metres.append(agreement(own.pose, fit.pose)[0])
         points = with_body(episode, fit.body).now.reshape(1, -1, 3)
         height, width = episode.masks[0].shape[:2]
@@ -661,6 +665,7 @@ def _descend(
     free_focal: bool,
     config: SilhouetteConfig,
     body0: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None = None,
+    hold_body: bool = False,
 ) -> tuple[
     Tensor[[int, 3, 3]],
     Tensor[[int, *XYZ]],
@@ -669,7 +674,8 @@ def _descend(
     tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None,
 ]:
     """Adam on every camera's pose (and log focal, and the `free_body` correction from
-    `body0`) through `sigmas`: the cameras, their losses at the last scale and the corrections.
+    `body0`, unless `hold_body`) through `sigmas`: the cameras, their losses at the last scale
+    and the corrections.
 
     The pose moves in the camera frame about a pivot `p` on the optical axis at the robot's
     median depth: `X_c = E (X_c0 − p) + p + t`, `E = exp(ω)`, i.e. `R = R0 Eᵀ`,
@@ -698,10 +704,11 @@ def _descend(
     if data.free is not None and data.pivot is not None:
         start = body0 or (torch.zeros_like(centre0), torch.zeros_like(centre0))
         body = (
-            start[0].detach().clone().requires_grad_(True),
-            start[1].detach().clone().requires_grad_(True),
+            start[0].detach().clone().requires_grad_(not hold_body),
+            start[1].detach().clone().requires_grad_(not hold_body),
         )
-        groups.append({"params": list(body), "lr": config.lr_body})
+        if not hold_body:
+            groups.append({"params": list(body), "lr": config.lr_body})
     optimiser = torch.optim.Adam(groups)
 
     def body_prior() -> Tensor:

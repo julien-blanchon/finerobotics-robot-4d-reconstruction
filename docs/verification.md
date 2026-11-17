@@ -741,6 +741,25 @@ fingertip level with the other gripper 0.25-0.4 m away (1 cm ≈ 10 px). Not wri
 right base y swept 0-0.30 m: the written 0.197 m holds (top 25 px), the two wrist clicks stay
 ~100 px off in every variant. Details: `priors/onboarding/i2rt__yam.md` (2026-11-17, night).
 
+**Gripper model (2026-11-17, early morning).** The ABC D405 setups carry i2rt's crank_4310
+gripper, not the delivered linear fingers (i2rt `robot_models/station/yam_station_crank_4310_d405`):
+its TCP is 4.5 cm off the flange axis and its claws travel 0.0396 m per finger. Checked per setup by
+drawing the CAD jaws (CAD mount and fingers, recorded opening) on the wrist frames: crank on 26
+abc-640 setups and 14 abc-848 setups, linear on the rest and on molmoact2. Written as `ee` and
+finger travel (station overrides where the setup differs). Held-out clicks, with main's held top
+poses: abc-848 all 31 clicks 21.0 → 15.4 px (wrists 28.2 → 18.7, top 11.2 → 13.8); abc-640 all 28
+18.2 → 19.4 (top 13.8 → 12.1, original wrist clicks 20.2 → 41.9, extra wrist clicks 33.3 → 19.4).
+The CAD wrist mounts fit the own jaws but are not written for ABC: the station fits were made
+around the old mounts, and swapping the mounts alone worsened abc-640's wrists; a re-rig with the
+CAD mounts held is next. molmoact2: linear gripper, CAD linear mount, wrist focal 242.6 px from 10
+one-time own-tip clicks, then a rig with those held (top focal 387.6 px, right base, joint offsets):
+35.6 → 17.9 px (n 10). abc-848 was then re-rigged (15 of 16 stations) with the CAD crank wrist
+mounts, gripper and right base (0.61 m) held: the rigs agree with themselves better than the
+old-model rigs (residual 1.10 → 0.87 px, right-base group disagreement 2.1 → 0.6 cm, joint-offset
+group difference 0.62° → 0.39°) and the held-out clicks go 21.0 → 17.0 px over all 31 (top 11.2 →
+10.7, wrists 28.2 → 21.1); written. abc-640 keeps the gripper model on its old mounts until the
+same re-rig. None of the three is at ~15 px in every camera.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

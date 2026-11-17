@@ -783,6 +783,68 @@ schema-01 is not calibrated). Not reached tonight, by hours: rdt-ft-data (30 h, 
 room), robocoin lane21 (22 h, 43/57 px), humanoid-everyday g1 / h1 (16 / 15 h, 43 / 23 px),
 robomind2 dual-ur5 (32 h, partial), rw-rl so101 insert-spray (49 h, partial).
 
+#### Lane H continued (2026-11-17, morning): rdt-ft-data and so101 insert-spray
+
+Work files are in `r4r-cache/report-2026-11-17/lanes/`.
+
+**rdt-ft-data (30 h): per-setup cam_high not supported; still fails.**
+- *Recorded sources.* The upstream (`robotics-diffusion-transformer/rdt-ft-data`) is a split
+  `tar.gz` of HDF5 episodes holding `qpos`, images and actions only. There is no calibration.
+- *Baseline.* Re-scored on the current priors: 44.3 px (n 11), cam_high 34.2 px (n 8), wrist
+  views of the other arm 56-80 px (n 3). The click errors point in no common direction.
+- *Rooms.* There is no room label. k-means of cam_high frames (one per task, 272 tasks) mixes
+  scenes: this mobile robot's background changes with where it stands, not with the camera.
+  The tested setup proxy was the task instead (`station.cam_high` = task, 5-273 episodes).
+- *Per-task mount.* `r4r mount … cam_high --bodies link6 link7 link8` ran on the tasks of the
+  10 click episodes, with those episodes held out.
+  - 4 of 10 tasks have no episode with the arm in cam_high's view: it sees the grippers only at
+    its top edge.
+  - Only 1 of the other 6 has halves that agree within 1° (t081, a 0.2° rotation).
+  - The fitted rotations, 0.2-2.8°, are well below the ~5° the cam_high clicks would need at
+    f 360.
+
+  The error is not a per-room or per-task rotation of cam_high. The likelier causes are the
+  weakly pinned right arm base (7.6 cm / 14° group disagreement) and the arm kinematics: the
+  wrist views of the other arm are at 56-80 px. Nothing was written.
+- *Overlay.* `overlays/rdt-ft-data__rdt-ft-data__random-s0.png` (episode 4381): cam_high does
+  not see the arms, apart from small drawn fragments at its edges. The wrist views draw the own
+  gripper at the bottom centre over the real jaw.
+- *Next.* A 10-20 episode rig to pin the right base (as the 2026-11-16 note says), then click
+  the wrist views of the other arm again.
+
+**rw-rl so101 insert-spray (49 h): front camera calibrated, end effector added; fails held-out
+(54.5 px, n 5).**
+- *Recorded sources.* `MINT-SJTU/RW-RL-Dataset` has no calibration: `meta/` holds info, stats,
+  tasks and episodes only.
+- *Before.* `right_front` had no focal, so it was written uncalibrated (NaN) in every episode.
+  The right arm base was a 0.2 m placeholder. The priors had no end-effector block, so nothing
+  could be clicked.
+- *End effector.* A parallel-jaw block was added from the delivered meshes:
+  - fixed jaw tip on `gripper_link` at (−0.0102, −0.0002, −0.1032);
+  - moving jaw tip on its link at (−0.0099, −0.0808, 0.0189);
+  - TCP 0.1037 m out.
+
+  The overlay draws both own jaws on the real ones in both wrist views.
+- *Rig.* 8 episodes (40-740, stride 30), `lanes/so101/rig8.pt`, 2.00 px median, 95 % inliers,
+  15.7 min on a GH200, written with `writesave.py`.
+  - `right_front`: (−0.209, 0.035, 0.430) m, f 384.5 px, held with 2 cm / 2° ranges.
+  - Right base: (0.010, 0.239, 0.001) m, 0.8°. The groups disagree by 4.5 cm / 12°, which are
+    its ranges.
+- *Held-out clicks.* 10 random episodes (`clicks sample` seed 17, none in a rig). Only 5
+  right_front jaw tips are visible; the others are hidden or at the frame edge. Result: 54.5 px
+  median (9.8, 25, 54.5, 64.5, 69.5).
+  - The three far targets (top of the image, arms reaching) are drawn 55-70 px left of the real
+    tips, for both arms. The near target is at 9.8 px.
+  - A +6 cm TCP shift would take the median to 27 px.
+  - The left-wrist targets of the right arm are drawn where the camera's own jaws are, and the
+    right gripper is not in those frames, so they were not clicked.
+- *Overlay.* `overlays/rw-rl__so101-insert-spray-pump-bottle-neck__random-s0.png` (episode 81,
+  near rest): `right_front` draws both arms on the real ones, and the wrists draw the own jaws on
+  the real jaws.
+- *Reading.* Right at rest and off while reaching, as the 2026-11-16 note said. This points at
+  the arm kinematics (per-arm joint zero offsets of these hobby servos, possibly the TCP depth),
+  not the camera. Next: joint offsets fitted from more right_front clicks while reaching.
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

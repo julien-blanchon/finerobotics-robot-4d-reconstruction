@@ -351,6 +351,12 @@ r4r preview DATASET check.mp4 --episode E                           # a held-out
   The setup is flagged and written as a start only when IoU is under 0.5, scatter is over
   3 cm (the best predictor of bad clicks), or one arm is seen in one place. Read the overlays
   of the flagged setups and of a sample of the passing ones.
+- **Background-pinned stations** (FineART, `priors/onboarding/trossen__ai_stationary.md`): when
+  `r4r stations --compare` puts every member of a setup within ~1 px of the others (≥ 15
+  inliers), the camera did not move. The scatter gate then measures single-episode noise
+  (FineART: 4-9 cm), not mixed placements. Such a setup's camera is held when the other gates
+  pass and a `--second-sample` fit scores the held-out clicks within a few px. A scatter flag
+  alone does not demote it.
 - Neither sampling more episodes nor splitting setups by per-episode cameras lowered the
   click error (verification, "Mixed placements and run-to-run spread"). A single episode's
   camera scatters 2-5 cm, about as much as the placement changes to detect.

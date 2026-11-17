@@ -2132,7 +2132,9 @@ class Silhouette:
                 starts = silhouette.mirrored(starts, views.now.reshape(-1, 3).mean(0))
             fit = silhouette.fit(views, starts, free, config)
             # Each episode alone, refined from the setup's camera: how far apart they land
-            scatter, scatter_px = silhouette.scatters([x.frames for x in fitting], fit, config)
+            scatter, scatter_px, scatter_tips = silhouette.scatters(
+                [x.frames for x in fitting], fit, config
+            )
             checked = scoring or fitting
             found = silhouette.scored(
                 [x.frames for x in checked],
@@ -2191,6 +2193,7 @@ class Silhouette:
                     "spread": round(spread, 3),
                     "scatter_cm": round(100 * scatter, 2),
                     "scatter_px": round(scatter_px, 2),
+                    "scatter_tips_px": round(scatter_tips, 2),
                     "flagged": flagged,
                 },
             }

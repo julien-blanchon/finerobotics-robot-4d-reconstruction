@@ -526,12 +526,13 @@ def scatter(
 
 def scatters(
     episodes: Sequence[EpisodeFrames], fit: SilhouetteFit, config: SilhouetteConfig
-) -> tuple[float, float]:
+) -> tuple[float, float, float]:
     """`scatter` in metres and in pixels: per episode, its own camera (refined alone from the
-    setup's) against the setup's, as the centre distance and as the median displacement of the
-    episode's drawn robot (surface points, `free_body` corrected) between the two images."""
+    setup's) against the setup's, as the centre distance, as the median displacement of the
+    episode's drawn robot (surface points, `free_body` corrected) between the two images, and
+    as that displacement over the finger points only (the fingertips the clicks measure)."""
 
-    metres, pixels = [], []
+    metres, pixels, tips = [], [], []
     for episode in episodes:
         data = stacked([episode], config)
         own = refine(data, fit, config)
@@ -553,11 +554,17 @@ def scatters(
         both = front[0] & front[1]
         inside = both & (uv[0][:, 0] >= 0) & (uv[0][:, 0] < width)
         inside &= (uv[0][:, 1] >= 0) & (uv[0][:, 1] < height)
+        moved = torch.linalg.norm(uv[1] - uv[0], dim=-1)
         if bool(inside.any()):
-            pixels.append(float(torch.linalg.norm(uv[1] - uv[0], dim=-1)[inside].median()))
-    if not metres:
-        return math.inf, math.inf
-    return float(np.median(metres)), float(np.median(pixels)) if pixels else math.inf
+            pixels.append(float(moved[inside].median()))
+        finger = inside & episode.finger.to(inside.device).repeat(len(episode.now))
+        if bool(finger.any()):
+            tips.append(float(moved[finger].median()))
+
+    def median(values: list[float]) -> float:
+        return float(np.median(values)) if values else math.inf
+
+    return median(metres), median(pixels), median(tips)
 
 
 def agreement(a: Tensor[[*Mat4x4]], b: Tensor[[*Mat4x4]]) -> tuple[float, float]:

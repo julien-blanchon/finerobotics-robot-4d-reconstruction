@@ -2495,8 +2495,17 @@ class Check:
     # a windowed time offset from the wrist cameras; an episode in sync over enough windows is
     # cleared, one that no offset fits stays flagged
     sync_windows: bool = False
+    # Frozen arm state instead (`r4r.checks.frozen`): from the delivered episodes, no shards
+    # needed; writes `frozen.parquet` (per episode: arm spreads, video change, `frozen`)
+    frozen: bool = False
+    # With --frozen and no --episodes: this many random episodes (seeded), 0 for all
+    sample: int = 20
+    seed: int = 0
 
     def run(self) -> None:
+        if self.frozen:
+            self._frozen()
+            return
         from r4r.checks import windows
         from r4r.checks.episode import CheckConfig, check_episode, episode_sync
         from r4r.checks.eval import write_rows
@@ -2542,6 +2551,60 @@ class Check:
                 )
         write_rows(rows, target / "checks.parquet")
         print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
+
+    def _frozen(self) -> None:
+        import json
+
+        import numpy as np
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from r4r.checks.frozen import check_episode
+        from r4r.data.lerobot import episode_count
+        from r4r.reconstruction import limit_threads
+
+        limit_threads()
+        root = dataset_root(self.dataset)
+        count = episode_count(root)
+        chosen = list(self.episodes)
+        if not chosen:
+            rng = np.random.default_rng(self.seed)
+            size = count if self.sample <= 0 else min(self.sample, count)
+            chosen = sorted(rng.choice(count, size=size, replace=False).tolist())
+        rows = []
+        for number in chosen:
+            try:
+                row = check_episode(root, number)
+            except Exception as error:  # one bad episode must not stop the others
+                row = {"episode": number, "error": f"{type(error).__name__}: {error}"[:300]}
+            print(
+                f"episode {number}: "
+                + (
+                    row["error"]
+                    if "error" in row
+                    else ("FROZEN " if row["frozen"] else "idle " if row["idle"] else "")
+                    + f"spreads {json.dumps({k: round(v, 4) for k, v in row['spreads'].items()})}"
+                    + f", video change {row['video_change']:.1f}"
+                )
+            )
+            rows.append(row)
+        target = self.out / root.parent.parent.name / root.name
+        target.mkdir(parents=True, exist_ok=True)
+        table = pa.Table.from_pylist(
+            [
+                {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()}
+                for r in rows
+            ]
+        )
+        pq.write_table(table, target / "frozen.parquet")
+        done = [r for r in rows if "error" not in r]
+        frozen = [r for r in done if r["frozen"]]
+        frames = sum(r["frames"] for r in done) or 1
+        print(
+            f"{len(frozen)} of {len(done)} episodes frozen "
+            f"({sum(r['frames'] for r in frozen) / frames:.0%} of frames), "
+            f"{len(rows) - len(done)} failed -> {target / 'frozen.parquet'}"
+        )
 
 
 def shard_index(path: Path) -> int:
@@ -2934,6 +2997,63 @@ class Ik:
             )
 
 
+@dataclass
+class FkCheck:
+    """Recorded end-effector poses against forward kinematics (`r4r.fkcheck`): per arm of the
+    priors' `ee_record`, the model test, the residuals as configured, with the record's frame
+    and tool fitted, and with joint-zero offsets (std, identifiability, agreement between
+    groups of episodes). `--block` checks a JSON `ee_record` instead of the priors'."""
+
+    dataset: tyro.conf.Positional[str]
+    # Episodes spread over the dataset (or `--episode-list`)
+    episodes: int = 8
+    episode_list: tuple[int, ...] = ()
+    # Samples per episode
+    frames: int = 150
+    # Disjoint groups of episodes refitted for the joint offsets' agreement
+    groups: int = 2
+    # Also fit with the record shifted by -lags .. +lags frames
+    lags: int = 0
+    arms: tuple[str, ...] = ()
+    block: str | None = None
+    # Apply the priors' fitted joint offsets (`kinematics.offsets`); off: the description alone
+    kinematics: bool = True
+    json: str | None = None
+    seed: int = 0
+    threads: int = 4
+
+    def run(self) -> None:
+        import json
+
+        import torch
+
+        from r4r.data.lerobot import episode_count
+        from r4r.fkcheck import check_dataset, format_report, sample_episodes
+
+        torch.set_num_threads(self.threads)
+        root = dataset_root(self.dataset)
+        chosen = list(self.episode_list) or sample_episodes(
+            episode_count(root), self.episodes, self.seed
+        )
+        blocks = None if self.block is None else json.loads(Path(self.block).read_text())
+        results = check_dataset(
+            root, chosen, self.frames, self.groups, self.lags, self.arms, blocks, self.kinematics
+        )
+        print(f"{self.dataset}: episodes {chosen}")
+        for record, report in results.values():
+            print(format_report(report, record))
+        if self.json:
+            payload = {
+                "dataset": self.dataset,
+                "episodes": chosen,
+                "arms": {n: dataclasses.asdict(r) for n, (_, r) in results.items()},
+            }
+            Path(self.json).write_text(json.dumps(payload, indent=1))
+
+
+from r4r.lines import Lines  # noqa: E402  # its own module; imports `dataset_root` lazily
+
+
 @functools.cache
 def _matcher(device: str) -> RoMaV2:
     """RoMa v2, loaded once per process and device."""
@@ -2961,9 +3081,11 @@ type Command = (
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]
+    | Annotated[FkCheck, tyro.conf.subcommand("fkcheck")]
     | Annotated[Check, tyro.conf.subcommand("check")]
     | Annotated[Show, tyro.conf.subcommand("show")]
     | Annotated[Correct, tyro.conf.subcommand("correct")]
+    | Annotated[Lines, tyro.conf.subcommand("lines")]
 )
 
 

@@ -42,6 +42,9 @@ KEYPOINTS = 1500
 RATIO = 0.8
 RANSAC_PX = 3.0
 MIN_INLIERS = 12
+# A first frame darker than this mean (0-255) is replaced by the frame `SETTLE_S` seconds in
+DARK = 20.0
+SETTLE_S = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +82,16 @@ def background(first: np.ndarray, later: np.ndarray) -> Background:
     return Background(points, descriptors)
 
 
+def settled_time(first: np.ndarray, start: float, later: float) -> float | None:
+    """Where to take an episode's first frame instead, when the one at `start` is dark (the
+    camera's exposure still settling; FineART cam_high starts black): `SETTLE_S` seconds in, at
+    most halfway to `later`. None when the first frame is usable."""
+
+    if float(first.mean()) >= DARK:
+        return None
+    return min(start + SETTLE_S, (start + later) / 2)
+
+
 def backgrounds(root: Path, episodes: Sequence[int], camera: str) -> dict[int, Background]:
     """`background` of each episode from its first and `LATER` frame of `camera`."""
 
@@ -91,6 +104,8 @@ def backgrounds(root: Path, episodes: Sequence[int], camera: str) -> dict[int, B
         later = start + LATER * (tables.length(e) - 1) / tables.fps
         frames = seek_frames(path, [start, later], 0.5 / tables.fps, gap=5.0)
         first, last = (f.permute(1, 2, 0).numpy() for f in frames)
+        if (settled := settled_time(first, start, later)) is not None:
+            first = seek_frames(path, [settled], 0.5 / tables.fps)[0].permute(1, 2, 0).numpy()
         out[e] = background(first, last)
     return out
 

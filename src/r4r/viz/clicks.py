@@ -3,7 +3,9 @@
 A reconstruction (`r4r reconstruct … --episodes …`, one shard) gives every camera's pose,
 intrinsics and lens and every end effector's frame and opening in the episode frame. Per
 episode one moment per view is picked where an end effector is in the image: in a scene view
-(static, head) the frame where a gripper reaches farthest from where it started, in a wrist view
+(static, head) the frame where a gripper reaches farthest from where it started (`--facing`:
+where its fingertips point most towards the camera, so they are not hidden behind the gripper),
+in a wrist view
 the frame where another arm is nearest the image centre. The raw frame is saved with a pixel
 grid (nothing drawn) for clicking the real point; the click is scored against the drawn points:
 
@@ -23,7 +25,7 @@ Projection uses OpenCV (`cv2.projectPoints`, `cv2.fisheye.projectPoints`) on the
 
     python -m r4r.viz.clicks sample DATASET N SEED [--exclude 1,2,3]
     python -m r4r.viz.clicks make SHARD DATASET CLICKS.json SHEETS_DIR [--open 0.08] [--views 1]
-        [--no-sheets]
+        [--no-sheets] [--facing]
     python -m r4r.viz.clicks redraw SHARD CLICKS.json OUT.json [--open 0.08]
     python -m r4r.viz.clicks score CLICKS.json
 
@@ -190,11 +192,34 @@ def _tile(
     return np.vstack([bar, row])
 
 
+def _facing(part: pa.Table, camera: str, tcp: np.ndarray, axis: np.ndarray | None) -> np.ndarray:
+    """Per frame, how much the approach axis points at the camera: `z · (c − tcp) / |c − tcp|`
+    (1: the fingertips face it), among frames where the gripper moved 5 cm from its start;
+    the reach from the start when there is no axis."""
+
+    reach = np.linalg.norm(tcp - tcp[0], axis=1)
+    if axis is None:
+        return reach
+    centre = _matrix(_column(part, f"observation.camera.{camera}.pose"))[:, :3, 3]
+    towards = centre - tcp
+    towards /= np.linalg.norm(towards, axis=1, keepdims=True).clip(min=1e-9)
+    facing = np.einsum("ti,ti->t", axis, towards)
+    return np.where(reach > 0.05, facing, facing - 2.0)
+
+
 def _targets(
-    episode: int, part: pa.Table, cams: dict, arms: list[str], opened: float, turn: int, views: int
+    episode: int,
+    part: pa.Table,
+    cams: dict,
+    arms: list[str],
+    opened: float,
+    turn: int,
+    views: int,
+    facing: bool = False,
 ) -> list[dict]:
     """At most `views` scene targets (distinct cameras) and one wrist target of the episode
-    (cameras and arms rotate with `turn`)."""
+    (cameras and arms rotate with `turn`); `facing`: scene moments where the fingertips face
+    the camera (`_facing`)."""
 
     frames = np.array(part.column("frame_index").to_pylist())
     points = {a: p for a in arms if (p := _arm_points(part, a, opened)) is not None}
@@ -236,7 +261,11 @@ def _targets(
                 if kind == "scene":
                     inside &= z > 0.1
                     tcp = pts.mean(1)
-                    score = np.linalg.norm(tcp - tcp[0], axis=1)
+                    score = (
+                        _facing(part, camera, tcp, axis)
+                        if facing
+                        else np.linalg.norm(tcp - tcp[0], axis=1)
+                    )
                 else:
                     inside &= z > OTHER_ARM
                     score = -np.hypot(mid[:, 0] - w / 2, mid[:, 1] - h / 2)
@@ -333,6 +362,7 @@ def make(
     opened: float,
     views: int,
     no_sheets: bool = False,
+    facing: bool = False,
 ) -> None:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import keyframes
@@ -341,7 +371,7 @@ def make(
     rng = np.random.default_rng(0)
     targets = []
     for turn, (episode, part, cams, arms, _) in enumerate(_episodes(shard)):
-        found = _targets(episode, part, cams, arms, opened, turn, views)
+        found = _targets(episode, part, cams, arms, opened, turn, views, facing)
         targets += found
         print(episode, [t["key"] for t in found] or "no target")
     sheets.mkdir(parents=True, exist_ok=True)
@@ -477,6 +507,7 @@ if __name__ == "__main__":
             opened,
             views,
             "--no-sheets" in args,
+            "--facing" in args,
         )
     elif args[0] == "redraw":
         redraw(Path(args[1]), Path(args[2]), Path(args[3]), float(option("--open", "0.08")))

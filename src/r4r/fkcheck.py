@@ -68,6 +68,9 @@ if TYPE_CHECKING:
 
 # Metres of position per radian of rotation in the fits (1 deg weighs as 1.7 mm)
 ROTATION_WEIGHT = 0.1
+# Cauchy loss width in scaled residuals (scale: 1 mm and 0.1 deg, then the robust spread of
+# the frame and tool fit): a few episodes on another convention do not drag the fit
+ROBUST = 3.0
 # Prior std of a joint-zero offset (deg; mm for a slide)
 JOINT_PRIOR_DEG = 5.0
 JOINT_PRIOR_MM = 5.0
@@ -496,9 +499,13 @@ def solve(
         if chain is None:
             chain = model.chain(theta[offsets_at:]) if n_offsets else base_chain
         position, rotation = model.residual(frames, chain[keep], tool, keep)
-        parts = [position.reshape(-1) / scale[0]]
+        sample = position / scale[0]
         if rotation_free:
-            parts.append(rotation.reshape(-1) / scale[1])
+            sample = torch.cat((sample, rotation / scale[1]), 1)
+        # Cauchy loss per sample, `ρ(n²) = δ² log(1 + n²/δ²)`, as a rescaled residual
+        norm2 = (sample**2).sum(1).clamp_min(1e-24)
+        factor = (ROBUST**2 * torch.log1p(norm2 / ROBUST**2) / norm2).sqrt()
+        parts = [(sample * factor[:, None]).reshape(-1)]
         if n_offsets:
             parts.append(theta[offsets_at:] / prior)
         return torch.cat(parts)
@@ -609,6 +616,9 @@ class ArmReport:
     offsets: dict[str, JointOffset]
     with_offsets: dict[str, float]
     groups_tool_spread: tuple[float, float]  # mm, deg
+    # Per episode: the median position residual (mm) after the frame and tool fit, as
+    # configured, and with the joint offsets (an episode on another joint zero stands out)
+    per_episode_mm: dict[int, tuple[float, float, float]]
     lags: dict[int, float]
     verdict: str
 
@@ -631,8 +641,8 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
     model = Model(arm, keep)
     fitted = solve(model, first.delta_frame, first.delta_tool, fit_offsets=False)
     scale = (
-        max(_rms(fitted.position_mm[keep]) / 1000, 1e-5),
-        max(math.radians(_rms(fitted.rotation_deg[keep])), 1e-5),
+        max(1.4826 * float(fitted.position_mm[keep].median()) / 1000, 1e-5),
+        max(math.radians(1.4826 * float(fitted.rotation_deg[keep].median())), 1e-5),
     )
     joint = solve(model, fitted.delta_frame, fitted.delta_tool, fit_offsets=True, scale=scale)
     # Groups of episodes (round robin): the same joint fit on each
@@ -698,6 +708,10 @@ def check_arm(arm: Arm, groups: int = 2, lagged: dict[int, Arm] | None = None) -
         frame_moved=_moved(fitted.delta_frame[0], torch.eye(4, dtype=torch.float64)),
         tool_moved=_moved(fitted.delta_tool, torch.eye(4, dtype=torch.float64)),
         frame_spread=frame_spread,
+        per_episode_mm={
+            e: (_median(as_is, model, i), _median(fitted, model, i), _median(joint, model, i))
+            for i, e in enumerate(arm.episodes)
+        },
         offsets=offsets,
         with_offsets=with_offsets,
         groups_tool_spread=tool_spread,
@@ -755,8 +769,10 @@ def _median_p90(values: Tensor[[int]]) -> tuple[float, float]:
     )
 
 
-def _rms(values: Tensor[[int]]) -> float:
-    return float((values.double() ** 2).mean().sqrt())
+def _median(fit: Fit, model: Model, episode: int) -> float:
+    """The median position residual (mm) of one episode's samples."""
+
+    return round(float(fit.position_mm[model.episode == episode].median()), 3)
 
 
 def _moved(a: Tensor[[*Mat4x4]], b: Tensor[[*Mat4x4]]) -> tuple[float, float]:
@@ -826,6 +842,13 @@ def format_report(report: ArmReport, record: IkArm) -> str:
         f" (groups differ {gm:.1f} mm {gd:.2f} deg)"
     )
     lines.append(f"  + joint offsets: {stats(report.with_offsets)}")
+    overall = report.frame_tool["position_median_mm"]
+    off = {e: v for e, v in report.per_episode_mm.items() if v[1] > max(3 * overall, 1.0)}
+    if off:
+        lines.append(
+            "    episodes off (configured / frame+tool / +offsets, mm): "
+            + ", ".join(f"{e}: {a:.1f}/{b:.1f}/{c:.1f}" for e, (a, b, c) in off.items())
+        )
     for name, o in report.offsets.items():
         if not o.identifiable:
             lines.append(f"    {name}: not identifiable (trades with the frame or the tool)")

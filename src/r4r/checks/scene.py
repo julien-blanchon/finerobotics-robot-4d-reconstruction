@@ -26,9 +26,11 @@ if TYPE_CHECKING:
 
 # Triangles kept per geom (a random subset beyond): enough to keep the silhouette closed
 MAX_FACES = 4000
-# Mesh vertices are merged on a grid of this cell (metres) before drawing: at 1 m a 4 mm cell
-# is ~0.5 px at 320 px wide, and a detailed gripper mesh drops from ~20k to ~1k triangles
-CELL = 0.004
+# Mesh vertices merged on a grid of this cell (metres) before drawing, when set: only for
+# cameras far from every body (DROID's exteriors: 4 mm is ~0.5 px at 1 m and 320 px wide).
+# Off by default: a thin shell next to a camera (a head's housing around its fisheye) closes
+# its opening and covers the whole view (AgiBot G2 heads, docs/verification.md)
+CELL: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,9 +139,12 @@ def clustered(
 
 
 @functools.cache
-def _surfaces(path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...]) -> list[Surface]:
+def _surfaces(
+    path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...], cell: float | None
+) -> list[Surface]:
     """The description's visual surfaces, their bodies as indices into `names` (the kinematic
-    model's bodies), simplified on a `CELL` grid, at most `MAX_FACES` triangles per geom."""
+    model's bodies), simplified on a grid of `cell` when set, at most `MAX_FACES` triangles per
+    geom."""
 
     from r4r.rago.robot import compile_model
     from r4r.viz.overlay import surfaces
@@ -151,7 +156,8 @@ def _surfaces(path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...]) 
         name = model.body(body).name
         if name not in names:
             continue
-        vertices, faces = clustered(vertices, faces, CELL)
+        if cell is not None:
+            vertices, faces = clustered(vertices, faces, cell)
         if len(faces) > MAX_FACES:
             faces = faces[rng.choice(len(faces), MAX_FACES, replace=False)]
         out.append((names.index(name), vertices, faces))
@@ -176,7 +182,8 @@ def body_poses(dataset: str, number: int) -> tuple[np.ndarray, list[Surface], tu
         world = se3.inverse(world[0, rig.robot.body(base)]) @ world
     loaded = rig.loaded[0]
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in rig.streams)
-    found = _surfaces(loaded.robot, mounts, body_mounts(loaded.priors), rig.robot.body_names)
+    names = rig.robot.body_names
+    found = _surfaces(loaded.robot, mounts, body_mounts(loaded.priors), names, CELL)
     return world.detach().cpu().double().numpy(), found, rig.robot.body_names
 
 

@@ -317,7 +317,12 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
     decoded once, the measured change kept for every candidate (`candidates.changes`);
   - silhouettes from meshes clustered on a 4 mm grid, triangles under 0.5 px² set as dots
     (`checks.scene.clustered`, `render.TINY`): 4.6 ms per silhouette, IoU 0.997 median (0.98
-    min) against the full meshes. This applies to every `r4r check`;
+    min) against the full meshes. Only the dots apply to every `r4r check`, and only in
+    pinhole views: clustering is set by the DROID run alone (`scene.CELL`). On AgiBot G2 it
+    closed the head housing around the fisheyes (estimates 3.6 → 175-182 px, found by the cost
+    lane; silhouette IoU 0.22-0.37 against the full mesh), and dots miss rim slivers in a
+    fisheye (IoU 0.87). With the fix, G2's fisheye silhouettes are identical to the full mesh
+    and its pinhole ones at IoU 0.985-0.995;
   - candidates coarse to fine (`candidates.screen`): all on 3 pairs, the 6 best (coarse shift
     within 12 px first, then support) on all 8.
   Measured on the 248-episode sample at one thread: 0.41 CPU-s per episode whose exteriors pass,

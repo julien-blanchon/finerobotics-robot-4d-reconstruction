@@ -1030,8 +1030,8 @@ pinhole (`rago/virtual.py`).
 | FetchMan (G1 sim) | head | OpenCV fisheye from the simulator | exact |
 | abc-130k OAK stations, sharpadex, rw-rl-hil R1 Lite | wrists / tops | KB fitted (upstream rational models, rigs) | unchanged |
 
-**Silhouette warp, one OAK fisheye station** (abc-640 station 16 `top`, KB recorded, its rig
-camera held out clicks at 1.65 px rig / ready on priors). `r4r silhouette` from that camera
+**Silhouette warp, one OAK fisheye station** (abc-640 station 16 `top`, KB lens from upstream, the
+rig's camera written and ready on priors as the reference). `r4r silhouette` from that camera
 (6 fit + 2 held episodes, background-subtraction masks, focal free as in the priors), scored by
 the distance to the rig camera: **warped 9.6 cm / 1.3°, focal 284 px; pinhole as before
 15.9 cm / 4.3°, focal 255 px** (written 226 px). Both runs are flagged (IoU 0.48 / 0.52,

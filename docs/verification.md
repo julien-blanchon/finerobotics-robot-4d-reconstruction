@@ -547,6 +547,31 @@ The same check applies to any dataset whose per-episode records come in families
 **Hours at ~15 px:** galaxea-open-world (484 h) and realsource-world (341 h) join the 276 h
 above: about 1,100 h.
 
+### New families (night of 2026-11-17)
+Families downloaded as subsets on 2026-11-16, largest first. Held-out clicks are on episodes no
+fit or rig used, visible fingertips only, scored at 512 px width. Records: the onboarding file
+named in each row.
+
+| family | h | route | held-out median px at 512 (n) | verdict | record |
+|---|---|---|---|---|---|
+| FineART | 1718 | cam_high per episode from SAM 3 silhouettes (23 of 26 local episodes pass; rig1's start was the 180° mirror); cam_low and wrists at the vendor frames | cam_high 14.4 (7), cam_low ~13 (5), wrists ~16 (4); p90 ~50 | near the bar, not ready (n small, long tails; every episode needs masks and a fit) | `trossen__ai_stationary.md` |
+| PrimeBot (AgiBot X2W, 4 robot roots) | 531 | head mount + focal (910 held) from 24 one-time fingertip clicks | head **7.5 (28)**, p90 24.6 | **head ready**; wrists NaN (not calibrated) | `agibot__x2w.md` |
+| RoboBrain-X0 | 520 | see the record | see the record | see the record | `robobrain-x0.md` |
+| SharpaDex (495 roots) | 300 | vendor calibration per season, family priors (15 calibrations, 11 robots) | **5.2 (12)** on 5 new robots; 6.2 (10) earlier | **ready** (~14 h of robots without clicks) | `sharpa__sharpadex.md` |
+| Kai0 (7 roots) | 181 | top_head per video file (setup) from silhouettes on 36 sample setups; right base from 15 clicks; Piper TCP +3 cm (kai0 priors only) | A/B 17.3 (10, independent); task C 17.4 (9, bimodal) | near the bar, not ready (~2,600 setups, 36 fitted) | `kai0.md` |
+| LingYu (22 roots) | 139 | one `ta2.json` for every root (family priors) | head 15.4 (25), wrists 22.9 (19) | head at the bar; wrists fail | `lingyu__ta2.md` |
+| Full Folding (OpenArm) | 131 | — | — | not advanced (wrist fingers drawn too large; fisheye base camera without setup key, focal or start) | `enactic__openarm.md` |
+| G1 Children's Table | 58 | head eyes from the hiw-500 refit (same BitRobot head), flange ee; 8 episodes' videos fetched | not clicked (the flange is not identifiable in these views) | priors updated, not validated | `unitree__g1.md` |
+
+**Lessons.**
+- A near-symmetric bimanual robot seen from above fits its rest pose under a camera turned
+  180° as well as under the right one (FineART rig1). Moving frames tell them apart: render the
+  masks against the drawn robot before trusting any static-camera start.
+- Descriptions that model the workcell (tabletop, frame) break silhouette fits from above:
+  draw only the robot.
+- Old clicks taken against a wrong drawing can carry the wrong arm label; score them against
+  either arm (FineART 27880: 82.6 px labelled, 1.2 px to the other arm).
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

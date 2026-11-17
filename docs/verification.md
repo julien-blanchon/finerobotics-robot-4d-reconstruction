@@ -582,7 +582,12 @@ The CAD wrist mounts fit the own jaws but are not written for ABC: the station f
 around the old mounts, and swapping the mounts alone worsened abc-640's wrists; a re-rig with the
 CAD mounts held is next. molmoact2: linear gripper, CAD linear mount, wrist focal 242.6 px from 10
 one-time own-tip clicks, then a rig with those held (top focal 387.6 px, right base, joint offsets):
-35.6 → 17.9 px (n 10). None of the three is at ~15 px in every camera.
+35.6 → 17.9 px (n 10). abc-848 was then re-rigged (15 of 16 stations) with the CAD crank wrist
+mounts, gripper and right base (0.61 m) held: the rigs agree with themselves better than the
+old-model rigs (residual 1.10 → 0.87 px, right-base group disagreement 2.1 → 0.6 cm, joint-offset
+group difference 0.62° → 0.39°) and the held-out clicks go 21.0 → 17.0 px over all 31 (top 11.2 →
+10.7, wrists 28.2 → 21.1); written. abc-640 keeps the gripper model on its old mounts until the
+same re-rig. None of the three is at ~15 px in every camera.
 
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are

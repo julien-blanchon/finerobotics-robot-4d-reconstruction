@@ -8,18 +8,23 @@ calibrated hours, the episode is wrong. The check needs no reconstruction and no
   (`r4r.effectors`), without the joints every arm shares (a torso or a lift) when there are
   several arms. Its motion is the largest spread over the episode of any of its joints,
   `max_j (q99_j − q1_j)` (radians or metres), from the state through the joint map.
-- *Video change*: the mean absolute difference of blurred grey frames (160 px wide, 0-255) between
-  consecutive frames of a few sampled timesteps, on one camera (a static one when there is one).
-  The video changes when at least half of the pairs differ by more than `video_change`.
+- *Video change*: the mean absolute difference of blurred grey frames (160 px wide, 0-255)
+  between successive timesteps of `frames` spread evenly over the episode (decoded from key
+  frames), on one camera (a static one when there is one). The video changes when at least
+  half of the pairs differ by more than `video_change`.
+- *Other motion*: the spread of the mapped joints outside the arms and the end effectors' own
+  fingers (head, torso, lift) and the recorded base motion; either explains a changing video
+  (a robot driving with its arms parked).
 
-An episode is **frozen** when an arm's spread is under `arm_spread` while the video changes. An
-episode whose arms and video are both still is idle, not frozen. Nothing is read for the arms
-that the state does not map (`unmapped`). Without a detected end effector, every mapped joint
-counts as one arm (`state`).
+An episode is **frozen** when every arm's spread is under `arm_spread` while the video changes
+and nothing else recorded moves. One still arm of a bimanual robot is ordinary (one-arm tasks):
+it is listed (`still_arms`), not flagged. An episode whose arms and video are both still is
+idle. Without a detected end effector, every mapped joint counts as one arm (`state`).
 """
 
 from __future__ import annotations
 
+import functools
 import itertools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -45,6 +50,8 @@ class FrozenConfig:
     changing_share: float = 0.5
     # Timesteps sampled for the video
     frames: int = 12
+    # Recorded base travel (metres, any axis) that counts as the base moving
+    base_travel: float = 0.05
 
 
 def arm_joints(robot: Robot, bodies: dict[str, int]) -> dict[str, list[int]]:
@@ -96,9 +103,13 @@ def video_changes(frames: np.ndarray) -> np.ndarray:
 
 
 def verdict(
-    spreads: dict[str, float], changes: np.ndarray, config: FrozenConfig = FrozenConfig()
+    spreads: dict[str, float],
+    changes: np.ndarray,
+    config: FrozenConfig = FrozenConfig(),
+    other_moves: bool = False,
 ) -> dict[str, object]:
-    """The episode's flags from its arms' spreads and its video changes."""
+    """The episode's flags from its arms' spreads, its video changes and whether anything else
+    recorded (other joints, the base) moves."""
 
     moving_video = bool(
         len(changes) > 0 and np.mean(changes > config.video_change) >= config.changing_share
@@ -108,9 +119,19 @@ def verdict(
         "video_change": float(np.median(changes)) if len(changes) else float("nan"),
         "video_moves": moving_video,
         "still_arms": still,
-        "frozen": moving_video and bool(still),
+        "other_moves": other_moves,
+        "frozen": moving_video and bool(spreads) and len(still) == len(spreads) and not other_moves,
         "idle": not moving_video and len(still) == len(spreads) and bool(spreads),
     }
+
+
+@functools.cache
+def _robot(path: Path) -> Robot:
+    """A compiled description, once per process (episodes of a root share it)."""
+
+    from r4r.rago.robot import load_robot
+
+    return load_robot(path)
 
 
 def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig()) -> dict:
@@ -119,27 +140,36 @@ def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig(
 
     import torch
 
-    from r4r.data.lerobot import load_episode
+    from r4r.data.lerobot import keyframes, load_episode
     from r4r.effectors import effectors
-    from r4r.rago.robot import load_robot, qpos_from_state
+    from r4r.rago.robot import qpos_from_state
 
     loaded = load_episode(root, episode, decode=())
-    robot = load_robot(loaded.robot).to("cpu", torch.float64)
+    robot = _robot(loaded.robot).to("cpu", torch.float64)
     qpos = qpos_from_state(robot, loaded.state.to(torch.float64), loaded.joints).numpy()
-    bodies = {e.arm: e.body for e in effectors(robot, loaded.priors)}
+    found = effectors(robot, loaded.priors)
+    bodies = {e.arm: e.body for e in found}
+    # the end effectors' own joints (fingers): neither an arm's motion nor other motion
+    hands = {robot.joint_names.index(n) for e in found for n in e.joints if n in robot.joint_names}
     mapped = {robot.joint_names.index(j.name) for j in loaded.joints}
     chains = arm_joints(robot, bodies) if bodies else {"state": sorted(mapped)}
     arms = {
         arm: [robot.joint_qpos[j] for j in joints if j in mapped] for arm, joints in chains.items()
     }
     spreads = {arm: arm_spread(qpos, cols) for arm, cols in arms.items() if cols}
+    in_arms = {c for cols in arms.values() for c in cols}
+    rest = [robot.joint_qpos[j] for j in mapped - hands if robot.joint_qpos[j] not in in_arms]
+    other = arm_spread(qpos, rest)
+    other_moves = bool(np.isfinite(other) and other >= config.arm_spread)
+    if loaded.base_motion is not None:
+        motion = loaded.base_motion.numpy()
+        other_moves |= bool(np.ptp(motion[:, :3, 3], axis=0).max() >= config.base_travel)
     cameras = sorted(loaded.cameras, key=lambda c: c.moving)  # a static camera first
     changes = np.zeros(0)
     if cameras:
         steps = len(loaded.state)
-        stride = max(1, steps // config.frames)
-        sampled = load_episode(root, episode, stride=stride, decode=(cameras[0].name,))
-        frames = next(c for c in sampled.cameras if c.name == cameras[0].name).frames
+        moments = sorted({round(i) for i in np.linspace(0, steps - 1, config.frames)})
+        frames = keyframes(root, episode, moments, [cameras[0].name])[cameras[0].name]
         changes = video_changes(frames.permute(0, 2, 3, 1).numpy())
     return {
         "episode": episode,
@@ -147,5 +177,5 @@ def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig(
         "camera": cameras[0].name if cameras else None,
         "spreads": spreads,
         "unmapped": sorted(set(bodies) - set(spreads)),
-        **verdict(spreads, changes, config),
+        **verdict(spreads, changes, config, other_moves),
     }

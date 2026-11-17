@@ -1570,6 +1570,44 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## AgiBot G1 hands and the head pitch on a third fresh sample (2026-11-18)
+
+A third fresh sample: 40 episodes of g1-cohort-04 (seed 20261120), none in any earlier set.
+Clicked with the blind reader (`pass1` full frame, `pass2` zoom, nothing drawn) and checked
+(`check`): 36 clicks read, 33 kept after the check (31 ok, 2 moved, 3 skipped); 11 on hand views.
+
+**Hand views of the other arm** (all checked hand clicks, samples 1-3: n 32; `r4r correct` does
+not touch the hands):
+
+| test | result |
+|---|---|
+| median error | 15.8 px (sample 1 14.5, n 15; sample 2 29.4, n 6; sample 3 15.2, n 11) |
+| state drawn k frames late (−9..+9 at 30 fps) | moving clicks (> 1.5 px/frame, n 20): 15.2 at 0, 13.7 at +3, 22-28 at ±6; still clicks (n 12): 18.2-18.5 for every k |
+| one constant pixel offset per hand camera (leave-one-out) | 16.8 px (worse than 15.8) |
+| error direction | 18 of 32 in one quadrant (drawn up-left of the click), no consistent vector |
+
+- **Not a lag:** still clicks show the same error at every shift; on moving clicks the best shift is
+  +3 frames (0.1 s), worth 1.5 px, within noise.
+- **Not a dataset-level mount:** a constant offset per hand camera makes it worse.
+- **Per episode, as before** (1-3.5 cm of the seen arm): with no robot id in the episodes, a
+  per-unit mount cannot be tested; backlash would need moving clicks in both directions per
+  episode, which n 32 does not give. No dataset-level fix is available from clicks.
+
+**Head pitch** (+1.75° on the camera x axis, on top of `r4r correct`, fitted on sample 1's
+checked top_head clicks), held out on samples 2 and 3 (in-sync checked top_head, n 27):
+14.1 → 13.5 px; paired median difference −3.6 px with a 90 % bootstrap interval of −6.6 to +3.8;
+14 clicks better, 10 worse by > 2 px. Sample 2 improves (15.9 → 12.1, n 8), sample 3 does not
+(12.3 → 13.5, n 19). **Not adopted:** the held-out gain is not significant.
+
+**G1 cohort-04 with `r4r correct` on sample 3** (in sync, checked, all cameras): **14.2 px** (n 30,
+57 % ≤ 15, p90 25.2); top_head 12.3 (n 19), hands 15.2 (n 11). Samples 1 and 3 agree (14.0 and 14.2
+px); sample 2 (19.3, n 13) is the outlier. G1 sits just under the bar on two of three fresh
+samples; the hands (15-16 px) keep it borderline.
+
+Cost on sample 3: reconstruct 290 s for 40 episodes (CPU), `r4r check` ~52 s per episode,
+`r4r correct --workers 2` 0.011 GPU-s per episode. Archive:
+`/e/project1/reformo/blanchon1/archives/g1-hands-2026-11-18.tar`.
+
 ## Checking clicks (the standard second pass for every click set)
 
 Every new click set gets a blind check before its median is reported (`r4r.viz.reader`):

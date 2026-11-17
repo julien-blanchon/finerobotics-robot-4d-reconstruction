@@ -2332,6 +2332,21 @@ identity; the nearer arm is a diagnostic only.
   own-arm median is 8.6 px on 7, but the tail is not resolved. Kept as passing, thin sample.
 
 
+**PrimeBot follow-up (2026-11-17/18).** Details in `priors/onboarding/agibot__x2w.md`.
+- **Excluded as causes:**
+  - the description: the recorded gripper pose is the controller's FK, matched to 0.02 mm by
+    `r4r fkcheck` in a frame below the waist;
+  - constant joint zeros, gear scales and gravity sag fitted to clicks;
+  - a lag or per-frame jitter: windowed offsets on every local episode are all in sync at 0 s;
+  - per-unit silhouette fits: they fail the IoU and agreement gates, and the masks push the arm
+    bases outward on every unit.
+- **Written:** per-unit corrections fitted from checked clicks (`r4r.viz.reader`), head mount or
+  arm bases per `robot_id`, for 6 of 9 units (about 392 h).
+- **Fresh checked clicks** on other data files: 25.1 → 14.2 px pooled (n 74); 7.6 px on the
+  written units.
+- **Still open:** the reaching arm stays at about 30 px (n 9), and units 000, 001 and 004 are not
+  corrected. Unit 001's error changes between its data files.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

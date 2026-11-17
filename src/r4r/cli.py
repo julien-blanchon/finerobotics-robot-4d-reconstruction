@@ -2844,6 +2844,9 @@ class Ik:
             )
 
 
+from r4r.lines import Lines  # noqa: E402  # its own module; imports `dataset_root` lazily
+
+
 @functools.cache
 def _matcher(device: str) -> RoMaV2:
     """RoMa v2, loaded once per process and device."""
@@ -2874,6 +2877,7 @@ type Command = (
     | Annotated[Check, tyro.conf.subcommand("check")]
     | Annotated[Show, tyro.conf.subcommand("show")]
     | Annotated[Correct, tyro.conf.subcommand("correct")]
+    | Annotated[Lines, tyro.conf.subcommand("lines")]
 )
 
 

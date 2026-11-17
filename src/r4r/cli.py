@@ -2424,16 +2424,11 @@ class Correct:
 
         worker, workers = (int(v) for v in self.shard.split("/"))
         cached = target / f"parts-{self.camera}.pt"
-        if cached.exists() and not self.train_only:
-            model = parts.PartModel.load(cached)
-        elif workers > 1 and not self.train_only:
-            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
-        else:
-            model = self._trained(shards, done, frames_of, names, config)
-            model.save(cached)
-            print(f"-> {cached}")
-            if self.train_only:
-                return
+        model = self._model(
+            cached, workers, lambda: self._trained(shards, done, frames_of, names, config)
+        )
+        if model is None:
+            return
         wanted = set(self.episodes) or None
         totals = Counter()
         for shard in (s for s in shards if shard_index(s) % workers == worker):
@@ -2457,6 +2452,22 @@ class Correct:
             if not self.dry_run:
                 self._rewritten(shard, held[shard], records[shard], found_by, matrices)
         print(f"{dict(totals)} ({'dry run, ' if self.dry_run else ''}{target})")
+
+    def _model(
+        self, cached: Path, workers: int, train: Callable[[], PartModel]
+    ) -> PartModel | None:
+        """The cached part classifier, or a newly trained one (None after `--train-only`)."""
+
+        from r4r.checks import parts
+
+        if cached.exists() and not self.train_only:
+            return parts.PartModel.load(cached)
+        if workers > 1 and not self.train_only:
+            raise SystemExit(f"no {cached}: run with --train-only once before the sharded runs")
+        model = train()
+        model.save(cached)
+        print(f"-> {cached}")
+        return None if self.train_only else model
 
     def _rewritten(
         self,

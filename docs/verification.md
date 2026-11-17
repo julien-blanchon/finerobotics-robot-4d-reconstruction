@@ -859,6 +859,14 @@ but the median does not improve, so it was not written. Projected cost: 30 CPU-h
 runs, against 127 CPU-h for per-episode light solves. Light solves pinned to 4 cores take 13 s per
 episode, against 37 s unpinned. `limit_threads` now caps OpenCV at the user's thread count.
 
+**YAM molmoact2 top camera per run from silhouettes (2026-11-18).** The per-episode light solve
+trades a sideways shift against a rotation (3.1 cm median, r = -0.91 with yaw), 11.6 px median on
+the drawn workspace. One `r4r silhouette` camera per `r4r stations` run (SAM 3 masks, 22 runs,
+IoU 0.55-0.74, refits within 3.4-6.8 px) gives **6.0 px** on 15 fresh blind-read checked top-camera
+jaw-tip clicks against 17.3 px per episode (90% 4.7-8.3 vs 14.7-23.7). Written for the 22 runs
+(run-keyed stations, episodes table). Earlier YAM jaw clicks were placed between the jaws while
+the `jaws` metric scores the nearer tip: those medians are upper bounds.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

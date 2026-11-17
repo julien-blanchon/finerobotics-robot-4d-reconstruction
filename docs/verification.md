@@ -1570,6 +1570,25 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## Checking clicks (the standard second pass for every click set)
+
+Every new click set gets a blind check before its median is reported (`r4r.viz.reader`):
+
+    python -m r4r.viz.reader check CLICKS.json DIR [--region PX]     # sheets DIR/ck_<i>.png
+    python -m r4r.viz.reader checked CLICKS.json DIR ANSWERS.json OUT.json
+
+- Each sheet shows four clicks: a zoom centred on the click with a small circle, a fine lettered
+  grid (columns a-x, rows 1-24), and a thumbnail of the frame with the zoomed region outlined.
+  Nothing of the reconstruction is drawn. Give `--region` (frame px) for small frames (DROID: 96).
+- Per click, ANSWERS.json holds `"ok"` (the circle is on the named fingertip), `["k14", "h"]` or
+  `["k14", "m"]` (the tip is in that cell instead), `"off"` (not on a tip, none in the zoom) or
+  `"skip"` (not judgeable).
+- Score with the checked clicks (OUT.json: `click_checked`; `off` dropped) and report both medians
+  and the counts. Name cells from the margins; never read pixel coordinates off grid labels.
+- Do not search for a tip blind on the whole frame: without a drawing, which arm or jaw a target
+  means is often unidentifiable (left and right arms in top views). `pass1` / `pass2` exist for
+  targets where any visible tip will do.
+
 ## Click audit: blind re-check of the click sets behind the main verdicts (2026-11-18)
 
 The G1 fresh-sample clicks turned out misread (below). Every verdict rests on agent clicks, so
@@ -1589,10 +1608,13 @@ named tip blind is not.
 
 | set (verdict) | ok | moved (median) | off | skip | wrong / judged | old median → checked median (px at 512) |
 |---|---|---|---|---|---|---|
-| abc-640 (fail 17.4) | 9 | 1 (14 px) | 3 | 2 | 4 / 13 | 20.5 → 21.7 |
-| abc-848 (17.0, close) | 11 | 0 | 1 | 3 | 1 / 12 | 17.0 → 16.1 |
-| DROID heldout2 (7.0 at 320) | 7 | 0 | 0 | 8 | 0 / 7 | unchanged (8 skipped: 320×180 frames too small to judge at this zoom) |
-| FineART stations (cam_high) | 11 | 2 (14 px) | 2 | 0 | 4 / 15 | 55.2 → 74.0 (sample of the station-fit clicks, scored on their stored drawings) |
+| abc-640, first held-out set of 2026-11-16 (`clicks/abc-130k__abc-640x480.json`; not the deciding set) | 9 | 1 (14 px) | 3 | 2 | 4 / 13 | 20.5 → 21.7 |
+| **abc-640 fresh sets, all 24** (`yam/w4/fresh/{a,b}640_all`, `{c,d}640_fresh`; the 11.1 px pass) | 15 | 3 (6 px) | 2 | 4 | 5 / 20 | 11.1 → **12.3** (n 22) |
+| abc-848, first held-out set of 2026-11-16 (`clicks/abc-130k__abc-848x480.json`; not the deciding set) | 11 | 0 | 1 | 3 | 1 / 12 | 17.0 → 16.1 |
+| **abc-848 fresh sets, all 25** (`yam/w4/fresh/{a,b}848_all`; the 10.7 px pass) | 18 | 1 (27 px) | 4 | 2 | 5 / 23 | 10.6 → **8.7** (n 21) |
+| DROID heldout2 (7.0 at 320), zoom of 96 px of the 320×180 frame (`--region 96`) | 10 | 0 | 0 | 5 | 0 / 10 | unchanged (no click moved; the stored drawings predate the exterior repair, the 7.0 px stands) |
+| FineART station-fit clicks (`clicks/fineart__fineart.stations-2026-11-17.json`, a fitting set) | 11 | 2 (14 px) | 2 | 0 | 4 / 15 | 55.2 → 74.0 (scored on their stored, pre-station drawings) |
+| **FineART fresh held-out, all 19** (`nf17/fck/fresh*_high`; the 5.9 px) | 15 | 3 (14 px) | 1 | 0 | 4 / 19 | 5.9 → **5.4** (n 18) |
 | G2 cohort-01 facing (8.2) | 12 | 0 | 1 | 2 | 1 / 13 | 6.8 → 7.7 |
 | SharpaDex facing (6.7) | 13 | 0 | 0 | 2 | 0 / 13 | unchanged 5.4 |
 | PrimeBot facing (23.4, fail) | 15 | 0 | 0 | 0 | 0 / 15 | unchanged 8.9 |
@@ -1600,16 +1622,20 @@ named tip blind is not.
 | G1 fresh sample 1 (40 clicks) | 29 | 6 | 0 | 5 | 6 / 35 | see below |
 | G1 fresh sample 2 (24 clicks) | 5 | 9 | 9 | 1 | 18 / 23 | see below |
 
-- **Trustworthy as clicked:** SharpaDex, PrimeBot (its fail stands), G2 cohort-01 and abc-848
-  (≤ 1 wrong click in 12-15; medians move < 1 px).
-- **Weak:** LingYu set5 (7 of 13 judged clicks off or moved, several on the background next to
-  the jaw) and abc-640 (4 of 13). Their verdicts (LingYu fail; abc-640 fail) do not change, but
-  the numbers should not be quoted to ±2 px.
-- **FineART:** 4 of 15 wrong; the scored error of this sample grows (55 → 74 px) because the
-  dropped clicks were the near ones. The station-fit clicks are a fitting set, not the held-out
-  validation; that verdict needs its own re-check.
-- **DROID:** half of the targets were not judgeable at this zoom (320×180 frames); the 7 judged
-  were all on the tip.
+- **The abc labels in the first version of this table were wrong:** it audited the first held-out
+  sets of 2026-11-16 (`verify/clicks/abc-130k__*.json`), not the fresh sets behind the passes. On
+  the fresh sets (all their clicks re-checked): abc-640 11.1 → 12.3 px (5 of 20 judged wrong, the
+  moved ones by ~6 px), abc-848 10.6 → 8.7 px (5 of 23 wrong). **Both passes stand.**
+- **FineART** fresh held-out (all 19): 4 wrong, 5.9 → 5.4 px; the pass stands. The station-fit
+  clicks (a fitting set) are weaker, as listed.
+- **DROID:** at a 96 px zoom of the 320×180 frames, 10 of 15 were judgeable, all on the tip; the
+  7.0 px stands.
+- **Trustworthy as clicked:** SharpaDex, PrimeBot (its fail stands), G2 cohort-01 (≤ 1 wrong click
+  in 13-15; medians move < 1 px); abc, FineART and DROID as above.
+- **Weak:** LingYu set5 (7 of 13 judged off or moved, several on the background next to the jaw):
+  the fail stands, but the number should not be quoted to ±2 px.
+- **Typical rate:** across the fresh sets, 15-25 % of clicks are off or moved and the median moves
+  by 0.5-2 px. A verdict within ~2 px of the bar needs its clicks checked.
 - **G1 sample 2** was clicked from 160 px crops and is mostly wrong (18 of 23); sample 1, the
   same procedure one round earlier, is mostly right (6 of 35 wrong). The misreads are a
   procedure failure (reading coordinates off grid labels), not one camera.

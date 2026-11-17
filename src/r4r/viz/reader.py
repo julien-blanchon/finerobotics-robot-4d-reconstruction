@@ -21,14 +21,16 @@ resolution, the click is in its pixels.
     python -m r4r.viz.reader pass1 TARGETS.json DIR [--dataset ROOT]
     python -m r4r.viz.reader pass2 TARGETS.json DIR READ1.json [--dataset ROOT]
     python -m r4r.viz.reader apply TARGETS.json DIR READ2.json OUT.json
-    python -m r4r.viz.reader check CLICKS.json DIR [--dataset ROOT]
+    python -m r4r.viz.reader check CLICKS.json DIR [--dataset ROOT] [--region PX]
     python -m r4r.viz.reader checked CLICKS.json DIR ANSWERS.json OUT.json
 
 `check` verifies clicks made earlier: the zoom is centred on each click, marked by a small circle,
 still with nothing of the reconstruction drawn; judging whether a mark sits on a fingertip is
 far more reliable than finding the tip from nothing, and it needs no arm identity (a blind
 reader cannot tell a robot's left arm from its right in a top view without a drawing).
-ANSWERS.json: `{key: "ok" | ["k14", "h"] | "off" | "skip"}`.
+ANSWERS.json: `{key: "ok" | ["k14", "h"] | "off" | "skip"}`. `--region` sets the zoom's side in
+frame pixels (default 3/16 of the frame width): wider for small frames (DROID's 320×180), where
+the tip needs more context to be judged.
 
 READ1.json: `{key: "F7" | null}`; READ2.json: `{key: ["k14", "h"] | null}`. Sheets go to
 `DIR/p1_<i>.png` and `DIR/p2_<i>.png` (four targets each, two by two); `DIR/regions.json` keeps
@@ -154,14 +156,14 @@ def pass1(targets: list[dict], dataset: str, out: Path) -> None:
 
 
 def _zoom_tile(
-    t: dict, image: np.ndarray, centre: tuple[float, float], mark: bool
+    t: dict, image: np.ndarray, centre: tuple[float, float], mark: bool, region: float | None = None
 ) -> tuple[np.ndarray, dict]:
     """The fine-gridded zoom of `image` centred on `centre` (frame px) beside a thumbnail of
     the frame, and its region (origin, cell) for reading cells back; `mark`: a small open
     circle at the centre (the click under check)."""
 
     h, w = image.shape[:2]
-    side = ZOOM * w / COARSE
+    side = region or ZOOM * w / COARSE
     x0, y0 = centre[0] - side / 2, centre[1] - side / 2
     scale = ZOOM_PX / side
     # The region may leave the frame: pad with grey
@@ -197,7 +199,7 @@ def pass2(targets: list[dict], dataset: str, out: Path, read1: dict) -> None:
     (out / "regions.json").write_text(json.dumps(regions, indent=1))
 
 
-def check(targets: list[dict], dataset: str, out: Path) -> None:
+def check(targets: list[dict], dataset: str, out: Path, region: float | None = None) -> None:
     """Sheets to verify existing clicks: the zoom centred on each click with a small circle on
     it and nothing of the reconstruction drawn. The reader answers per target `ok` (the circle
     is on the tip), a fine cell and confidence (the tip is elsewhere in the zoom), or `skip`
@@ -206,7 +208,7 @@ def check(targets: list[dict], dataset: str, out: Path) -> None:
     chosen = [t for t in targets if t.get("click") is not None]
     regions, tiles = {}, []
     for t, image in zip(chosen, _frames(chosen, dataset), strict=True):
-        tile, regions[t["key"]] = _zoom_tile(t, image, tuple(t["click"]), True)
+        tile, regions[t["key"]] = _zoom_tile(t, image, tuple(t["click"]), True, region)
         tiles.append(tile)
     _pairs(tiles, out, "ck")
     (out / "regions.json").write_text(json.dumps(regions, indent=1))
@@ -277,7 +279,8 @@ def main() -> None:
     elif args[0] == "pass2":
         pass2(targets, dataset, out, json.loads(Path(args[3]).read_text()))
     elif args[0] == "check":
-        check(targets, dataset, out)
+        region = float(args[args.index("--region") + 1]) if "--region" in args else None
+        check(targets, dataset, out, region)
     elif args[0] == "checked":
         done = checked(targets, out, json.loads(Path(args[3]).read_text()))
         Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))

@@ -818,6 +818,13 @@ above: about 1,100 h. Later on 2026-11-17: robomind ur5e-real (36 h; only its mo
 held sessions are usable) and xvla-soft-fold (26 h). Kuavo lane100 holds only on the 19 episodes
 with their own offsets; lane104 does not hold.
 
+**Kuavo per-episode arm offsets rolled out (2026-11-17, later).** Every standing episode of
+lane01 (10,977) and lane100 (14,572): joints 1-2 of both arms fitted to the episode's own pooled
+DINO part maps, written where the even/odd halves agree within 2° (lane01 75.5 %, lane100 82.1 %).
+~2 CPU-s + 0.1 GPU-s per episode. Fresh held-out clicks (visible tips): lane01 25.3 → 19.4 px
+(n 11), lane100 17.9 → 13.0 px (n 10); earlier sets 19.7 → 18.7 and 15.7 → 13.7. lane100's
+standing episodes (103 h) hold; lane01's (47 h) do not. Details: `priors/onboarding/leju__kuavo-4.md`.
+
 ### Lane H: small real datasets (2026-11-17)
 
 Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other

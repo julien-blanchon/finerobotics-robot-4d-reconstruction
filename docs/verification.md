@@ -42,8 +42,11 @@ the tip of a finger or jaw of the target arm and that tip itself is visible in t
 - *Recorded:* a skipped target keeps its old click (`click_old`, `click_old2`) and a `note` with
   the reason. A re-click is only made when the old click was on another part, such as the camera
   box, the housing, or a held object.
-- Applied to galaxea-open-world and realsource-world on 2026-11-17 (see "Held-out push"). Older
-  sets used "hidden or ambiguous ones skipped" without the second-camera check.
+- *Reviewing an old set:* crops with the click only and no drawn points
+  (`verify/push/code/crops.py`, `BLIND=click`); `BLIND=1` for fresh clicks.
+- Applied to galaxea-open-world, realsource-world and robomind ur5e-real on 2026-11-17 (see
+  "Held-out push"). Older sets used "hidden or ambiguous ones skipped" without the second-camera
+  check; their medians may include hidden-tip clicks.
 
 Clicks, targets and drawn points, one JSON per dataset:
 `/e/scratch/reformo/blanchon1/r4r-cache/verify/clicks/<family>__<dataset>.json`.
@@ -58,7 +61,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | openneodata arx5 (8 stations) | 660 | 7 (13) | 24.1 / 69.5 / 137 | 512×384 | 4.7 | +1 cm → 24.0 | fail (low confidence) | third view 16-25 px in no common direction (light solve per episode); one wrist 137 px |
 | g2-cohort-01 | 516 | 18 (12) | 29.6 / 85.2 / 148 | 512×320 / 410 / 422 | 5.8 | +4 cm → 26.9 | fail | top_head 41 px, hands 27, head fisheye 14; per episode (cart episodes 1696, 10102, 26517 and 5166 worst: problem 8) |
 | droid | 512 | 18 (2) | 13.4 / 86.6 / 109 | 320×180 | 4.2 | +3 cm → 12.9 | fail (% width) | 6 of 9 episodes 3-17 px; 29119 and 74644 (recorded calibration, not flagged) 80-110 px, 27915 (flagged, light solve) 57-86 px: exterior pose wrong per episode |
-| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail → **holds (2026-11-17): 13.9 px, n 25** | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32. 2026-11-17: 2 more misclicks reviewed, 12 fresh episodes: 13.9 px over 25 clicks ([below](#held-out-push-2026-11-17)) |
+| galaxea-open-world r1-lite | 484 | 11 (6) | 24.4 / 32.1 / 49.9 → 20.5 / 37.2 / 49.9 (4 re-clicks, head pitch) | 512×288 | 4.0 | +1 cm → 20.7 (after) | fail → **holds (2026-11-17): 13.7 px, n 34** | 4 of 8 head clicks were off the jaw tip (re-clicked: 21.0); head pitched 2.46° (description fix): head 18.6 px, 6 fresh held-out head clicks 16.0 → 12.4; wrists 32. 2026-11-17: 2 more misclicks reviewed, 12 fresh episodes: 13.9 px over 25 clicks; 9 more visible-tip clicks on 42 new episodes (12.9 px): 13.7 px over 34 ([below](#held-out-push-2026-11-17)) |
 | flexiv-rizon4 (1 station) | 412 | 10 (0) | 50.4 / 70.1 / 72.1 | 512×384 | 9.8 | +10 cm → 11.6 | fail | all drawn 45-70 px above the fingertips, flange clicks 2-11 px: the description's gripper ~10 cm shorter than the real one |
 | actionnet (GR1-T1, 2026-11-16) | 156 | 10 (0) | 31.8 / 68.4 / 72.3 → 18.7 / 38.9 / 63.9 (finger units, recorded intrinsics) | 512×320 | 3.6 | — | fail | head fisheye; per-episode head error (episode-wise rotation spread 3-4°); `priors/onboarding/fourier__gr1t1.md`, "Head camera 2026-11-16" |
 | dreamdojo-gr1 whole-body (2026-11-16) | 88 | 10 (0) | 18.9 / 37.1 / 44.6 → 16.5 / 32.0 / 32.7 (head yaw +2.6°) → 15.0 / 32.1 / 33.1 (thumb pitch reversed) | 512×320 | 2.9 | — | at the bar (borderline) | per episode, as ActionNet |
@@ -72,7 +75,7 @@ Clicks, targets and drawn points, one JSON per dataset:
 | rw-rl r1lite (5 datasets, pooled) | 165 | 10 (10) | 15.1 / 57 / 59 → 14.1 / 50.2 / 58.8 (head pitch) | 512×288 | 2.8 | per dataset, signs differ | holds at the bar (borderline) | top views 5-16 px after the head pitch fix, outliers tissue 403 (49) and 1712 (31), plug 239 wrist (59) |
 | openneodata aloha | 157 | 7 (10) | 54.9 / 228 / 234 | 512×384 | 10.7 | +10 cm → 62.9 | fail | third view (light solve per episode) 45-68 px off on most; 2 clicks ~230 px |
 | robomind agilex-real | 59 | 16 (4) | 55.9 / 75.5 / 80.3 → 12.8 (10 scene clicks) | 512×384 | 10.9 | +6 cm → 42.0 | pass (scene view, 2026-11-16) | the front camera was 15° too pitched down (rig agx2); refitted from 33 other fingertip clicks on 11 episodes (`priors/onboarding/agilex__cobot_magic.md`, "Arm-side test"); wrist clicks not re-scored |
-| robomind ur5e-real | 36 | 11 (0) | 19.4 / 27.6 / 61.7 | 512×384 | 3.8 | +4 cm → 15.4 | fail | drawn 10-30 px above; part gripper length, rest per-session camera |
+| robomind ur5e-real | 36 | 11 (0) | 19.4 / 27.6 / 61.7 → 15.6 (gripper coupling) | 512×384 | 3.8 | +4 cm → 15.4 | fail → **holds (2026-11-17): 14.4 px, n 12** | drawn 10-30 px above; part gripper length. 2026-11-17: 6 of 11 clicks had the tips in a held object (the 67 px one, 4846, was on a finger knuckle; its session camera is right), 7 fresh clicks ([below](#held-out-push-2026-11-17)) |
 | rdt-ft-data | 30 | 11 (9) | 44.3 / 71.1 / 79.8 | 512×384 | 8.7 | 0 cm → 44.3 | fail | cam_high 34 px in a different direction per room (one held pose for every room); wrists 67 |
 | xvla-soft-fold | 26 | 13 (7) | 22.1 / 68.1 / 98.0 | 512×384 | 4.3 | +2 cm → 20.1 | fail | cam_high 2-9 px on 5 of 10 episodes, 19-25 px on most others; wrists 22-73 px |
 | g2-cohort-03 | 6 | 5 (4) | 12.8 / 23.3 / 26.0 | 512×320 / 410 | 2.5 | +8 cm → 7.8 | holds in px, 5 clicks only | TCP depth |
@@ -309,7 +312,8 @@ a rig, fit or click set, clicked blind on gridded crops with nothing drawn.
 
 | dataset | h | before | after | what changed |
 |---|---|---|---|---|
-| galaxea-open-world r1-lite | 484 | 20.5 px, n 11 | **13.9 px, n 25** (p90 35); 16.3 if 3 hidden-tip clicks are kept | No priors change. One wrist click was on the gripper body (re-clicked). Three head clicks were on the gripper housing while the tips were behind a laptop lid or in a curtain, as the arm's own wrist view of that frame shows (skipped). 12 fresh episodes were added. |
+| galaxea-open-world r1-lite | 484 | 20.5 px, n 11 | **13.7 px, n 34** (p90 34); 16.1 if 3 hidden-tip clicks are kept | No priors change. One wrist click was on the gripper body (re-clicked). Three head clicks were on the gripper housing while the tips were behind a laptop lid or in a curtain, as the arm's own wrist view of that frame shows (skipped). 12 fresh episodes gave 13.9 px over 25; 9 visible-tip clicks on 42 more episodes (12.9 px, 63 of 72 targets not clickable) settle it at 13.7 px. |
+| robomind ur5e-real | 36 | 15.6 px, n 11 | **14.4 px, n 12** (p90 28.5); 15.6 if 6 hidden-tip clicks are kept | No priors change. The 67 px click (4846) is not a wrong session camera: the preview draws the arm and gripper on the real ones, and the tips grip the flower bunch (the click was on a knuckle). 6 of 11 verify clicks had the tips in a held object or under the gripper body (skipped); 7 clicks on 18 fresh moving episodes (15.6 px). Best TCP shift +3 cm (12.3 px), not written. |
 | realsource-world | 341 | 14.8 px, n 15 (p90 120) | **14.0 px, n 27** (p90 51; scene 14.4) | The two 181-218 px "wrong hand records" were misclicks. 1,819 per-episode records are > 5 cm / 20° from their camera's median and were replaced by their station's good records. The right arm base is placed per station from the upstream head hand-eye to both arm bases (1-5° off the description). 10 fresh episodes were added (21.7 → 14.7 px on them). |
 | robocoin Kuavo lane01 / lane100 | 273 | 20.1 / 17.2 px | unchanged | Head rotation, joint 2 or joints 1-3 offsets fitted on half the episodes and scored on the other half: lane01 at best 19.7 → 18.5, lane100 worse with every correction. In lane01 both hands are drawn inboard in the same episode, which no camera correction fixes. |
 | HABIT | 164 | partial | not scored | Of 10 fresh episodes, the front_view targets mostly show the person and no gripper (handover tasks). Not clicked. |

@@ -342,7 +342,15 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
     closed the head housing around the fisheyes (estimates 3.6 → 175-182 px, found by the cost
     lane; silhouette IoU 0.22-0.37 against the full mesh), and dots miss rim slivers in a
     fisheye (IoU 0.87). With the fix, G2's fisheye silhouettes are identical to the full mesh
-    and its pinhole ones at IoU 0.985-0.995;
+    and its pinhole ones at IoU 0.985-0.995. That still moved the default checks (cost lane:
+    G2 27406 head_back 4.5 → 131 px, G1 147012 head_left 90 → 121 px), from two changes: the
+    dots in pinhole views, and the per-geom face subsample (the checks took full meshes and
+    re-subsampled them with one shared random stream). Fixed (2026-11-17): the default draws the
+    overlay's own subsample with no dots, exactly as before; `scene.CELL` and `render.TINY` are
+    set only by DROID's run. On the cost lane's 8 G1/G2 episodes, `r4r check` with the
+    pre-d5aa816 source and with the fix gives identical rows (176 of 176, every column; in
+    `report-2026-11-17/lanes/render_regress/`), and a test compares the default silhouette with
+    the old full render on a pinhole and a fisheye view;
   - candidates coarse to fine (`candidates.screen`): all on 3 pairs, the 6 best (coarse shift
     within 12 px first, then support) on all 8.
   Measured on the 248-episode sample at one thread: 0.41 CPU-s per episode whose exteriors pass,

@@ -8,8 +8,8 @@ Every root of the delivery (`/e/data1/datasets/playground/mmlaion/guybrush/deliv
 
 | status | real: datasets | real: hours | sim: datasets | sim: hours | all hours |
 |---|---|---|---|---|---|
-| passing | 19 | 9,321 | 47 | 31,023 | 40,344 |
-| close | 25 | 10,454 | 0 | 0 | 10,454 |
+| passing | 20 | 14,346 | 47 | 31,023 | 45,369 |
+| close | 24 | 5,429 | 0 | 0 | 5,429 |
 | failing | 20 | 2,225 | 0 | 0 | 2,225 |
 | unvalidated | 358 | 2,616 | 31 | 197 | 2,814 |
 | blocked | 62 | 1,044 | 9 | 277 | 1,321 |
@@ -30,19 +30,19 @@ How a claim like "X of Y hours are ready" is made precise, for every passing or 
 
 Every verified figure is an extrapolation: n clicks on a few to a few dozen episodes stand for thousands of episodes. The n and sample of each are in the last column. Simulated datasets are validated by ground truth on sampled episodes, not by clicks.
 
-- **real, passing**: covered 7,148 h; verified by sample 6,631 h (of which on facing, fresh or ground-truth sets 6,631 h); thin sample 11 h; flagged 164 h; covered beyond validation 342 h; pending outside main 0 h
-- **real, close**: covered 10,145 h; verified by sample 8,322 h (of which on facing, fresh or ground-truth sets 7,815 h); thin sample 731 h; flagged 650 h; covered beyond validation 443 h; pending outside main 0 h
+- **real, passing**: covered 12,173 h; verified by sample 11,561 h (of which on facing, fresh or ground-truth sets 11,561 h); thin sample 11 h; flagged 164 h; covered beyond validation 438 h; pending outside main 0 h
+- **real, close**: covered 5,120 h; verified by sample 3,705 h (of which on facing, fresh or ground-truth sets 3,355 h); thin sample 731 h; flagged 650 h; covered beyond validation 35 h; pending outside main 0 h
 - **sim, passing**: covered 31,023 h; verified by sample 30,206 h (of which on facing, fresh or ground-truth sets 30,206 h); thin sample 818 h; flagged 0 h; covered beyond validation 0 h; pending outside main 0 h
 
 **Validation kind** (column *click set*): *facing*: fresh clicks on frames where the arms reach toward the camera (`--facing`); *fresh*: fresh random targets, blind, visible tips only (2026-11-17); *older*: the 2026-11-16 sets or earlier, which may favour easy poses (lane02 and 5b28 went from ~13-15 px on older clicks to 34 / 39 px on facing ones); *fast*: fresh clicks on facing frames plus the fastest-moving frames (`--fast`), used where facing tips are rarely visible; *gt*: simulation ground truth.
 
 Passing real datasets validated only with older click sets, by hours (candidates for a facing-frame re-check): openneodata/flexiv-rizon4 (412 h, validated part 2.2 h, 11.6 px, n 10); robomind2/dual-franka-real-all-tasks (178 h, validated part 0 h, 14.9 px, per camera); agibot-world/g2-cohort-03 (5.7 h, validated part 5.7 h, 7.4 px, n 5).
 
-Passing real datasets with fresh random targets but no facing-frame set: openneodata/ur5e (692 h); droid/droid (512 h); robointer-droid/robointer-droid (512 h); robobrain-x0/r1lite (175 h); robomind/ur5e-real (36 h).
+Passing real datasets with fresh random targets but no facing-frame set: airoa-moma-5k/airoa-moma-5k (5,025 h); openneodata/ur5e (692 h); droid/droid (512 h); robointer-droid/robointer-droid (512 h); robobrain-x0/r1lite (175 h); robomind/ur5e-real (36 h).
 
 | dataset | status | h | click set | (a) covered h (some) | validated part h | (b) flagged h | verified by sample | thin sample | covered beyond | clicks checked | (c) validation |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| airoa-moma-5k/airoa-moma-5k | close | 5,025 | fresh | 5,025 | 4,617: 46 of 50 HSR units with a per-unit head mount | 0: — | 4,617 | 0 | 408 | no | `verify/clicks/airoa-moma-5k__airoa-moma-5k*.json`, both sets; n 35, median 15.6 px, p90 32; 2026-11-17; sample: 35 clicks on 25 episodes, 17 robots; fresh set alone 18.6 px (n 14) |
+| airoa-moma-5k/airoa-moma-5k | passing | 5,025 | fresh | 5,025 | 4,930: 49 of 50 HSR units with a per-unit head mount (hsrd019 left out) | 0: — | 4,930 | 0 | 95 | yes | fresh checked fingertip clicks on units with a head mount (`toyota__hsr.md`, 'Click re-check' and 'Uncovered units'); n 35, median 9.7 px, p90 24.5; 2026-11-18; sample: 35 random episodes of 27 units: fresh, drawn-tips-apart frames, checked; hsrd28 (3 h) has a mount but its fresh clicks stay at 21.9 px (n 9); hsrd019 (95 h) fails the mount gate and has no readable fresh tips: dataset mount, not validated |
 | agibot-world/g1-cohort-04 | close | 2,620 | fresh | 2,620 | 2,620: whole dataset | 629: sync flag: 21 % of 100 random episodes, 24 % of frames; extrapolated; `--sync-windows` (opt-in, not run) returns ~27 % | 1,991 | 0 | 0 | yes | three fresh samples, blind-checked clicks, with `r4r correct` (`docs/verification.md`, 'Click audit'; 'G1 hands'): 14.0 px (n 32), 19.3 (n 13), 14.2 (n 30, p90 25.2); hands 15.8 px (n 32); n 30, median 14.2 px, p90 25.2; 2026-11-17; sample: 3 x 30-40 random in-sync episodes; borderline: under the bar on 2 of 3 samples and only after `r4r correct`, which has not been run over the dataset; the hands keep it there |
 | abc-130k/abc-640x480 | passing | 1,752 | facing | 1,677 | 1,677: whole dataset | 0: — | 1,677 | 0 | 0 | yes | fresh sets (3dc7725), every click blind-checked (`docs/verification.md`, 'Click audit'): 11.1 -> 12.3 px; n 22, median 12.3 px; 2026-11-17; sample: fresh random episodes, every camera; 75 h without a station (NaN) |
 | fineart/fineart | passing | 1,718 | facing | 1,586 (132) | 1,287: 6 stations + placement u18163 (`trossen__ai_stationary.md`); st5282 held (10-18 px) and 10 other placements NaN | 0: — | 1,287 | 0 | 299 | yes | fresh held-out clicks over all 7 stations, blind-checked (`docs/verification.md`, 'Click audit'): 5.9 -> 5.4 px; n 18, median 5.4 px; 2026-11-17; sample: random episodes of the 7 station placements, facing frames; per-episode station assignment by background (92.7 % of episodes) |
@@ -63,7 +63,7 @@ Passing real datasets with fresh random targets but no facing-frame set: openneo
 | open-x-embodiment/language-table | passing | 196 | facing | 196 | 196: whole dataset | 0: — | 196 | 0 | 0 | yes | facing re-check 2 (`docs/verification.md`, 'Facing-frame re-check, second batch'): 7.1 px (n 15, p90 24.6, 7 % > 30 px), checked; earlier set 9.3 px (n 12); n 15, median 7.1 px, p90 24.6; 2026-11-17; sample: fresh episodes, facing frames; 2,188 unlabelled episodes (0.5 %) on the upstream sim camera |
 | robomind2/dual-franka-real-all-tasks | passing | 178 | older | 0 (178) | 0: whole dataset | 0: — | 0 | 0 | 0 | no | held-out fingertip clicks per camera (`franka__panda.md`): front 14.9, top 7.1, wrists 5.1 / 12.5, camera_left setups A/B 8.3 / 4.8; median 14.9 px; 2026-11-16; sample: per camera; camera_left outside setups A/B and camera_right NaN |
 | robobrain-x0/r1lite | passing | 175 | fresh | 175 | 175: whole dataset | 0: — | 175 | 0 | 0 | no | held-out clicks, 2.8 % of 1280 (~14 px at 512; `robobrain-x0.md`); n 23, median 14.3 px; 2026-11-17; sample: 11 roots; galaxea-open-world cameras ported |
-| actionnet/actionnet | close | 156 | fresh | 156 | 156: whole dataset | 0: — | 156 | 0 | 0 | yes | fresh checked clicks after a 4° head pitch (`fourier__gr1t1.md`, "Low right hands"): T1 n 11, median 12.9 px (was 15.9); all n 12, 13.2 px, p90 30.1; 2026-11-17; sample: 32 never-used episodes; episodes 0-1927 (13 h) are two other robots, not fixed |
+| actionnet/actionnet | close | 156 | fresh | 156 | 156: whole dataset | 0: — | 156 | 0 | 0 | yes | fresh checked clicks after a 4° head pitch (`fourier__gr1t1.md`, "Low right hands"): T1 n 11, median 12.9 px (was 15.9); all; n 12, median 13.2 px, p90 30.1; 2026-11-17; sample: 32 never-used episodes; episodes 0-1927 (13 h) are two other robots, not fixed |
 | robocoin/lane01-leju-kuavo | close | 143 | fresh | 47 | 34: standing episodes with offsets | 0: — | 34 | 0 | 14 | no | fresh held-out after per-episode offsets; n 11, median 19.4 px; 2026-11-17; walking 96 h: base not calibrated |
 | lingyu/* | close | 139 | facing | 139 | 139: head camera only (wrists fail outside the 7 corrected roots, 56.5 h) | 0: — | 139 | 0 | 0 | weak | head passes, wrists do not (`lingyu__ta2.md`): head 11.0 px (n 14) over 15 roots after per-root heads, 7.7 (n 15) on the 7 base-corrected roots; wrists ~25 px, 8.3 (n 12) on the 7 roots on a set the audit calls weak (`docs/verification.md`, 'Click audit'); n 14, median 11 px; 2026-11-17; sample: never-used episodes, facing frames |
 | full-folding/full_folding | close | 131 | older | 131 | 131: whole dataset | 0: — | 0 | 131 | 0 | no | wrist pad ends 28.6 px at 1280 (2.2 %; `enactic__openarm.md`); median 11.4 px; 2026-11-17; sample: wrists only (**thin or not representative**); base camera re-placed per session, not calibrated: no episode has every camera |
@@ -173,7 +173,7 @@ No frozen episode in the sample of the other 500 checked rows. Among passing and
 | dataset | embodiment | sim | h | episodes | cameras | status | evidence or reason | covered h | frozen (sample) |
 |---|---|---|---|---|---|---|---|---|---|
 | syngrasp-1b/syngrasp-1b | franka__panda | sim | 11,292 | 4,920,219 | front side | passing | simulation ground truth (EE 0.001 mm; recorded cameras); 2026-11-17 | 11,292 | — |
-| airoa-moma-5k/airoa-moma-5k | toyota__hsr | real | 5,025 | 1,184,240 | hand head | close | `verify/clicks/airoa-moma-5k__airoa-moma-5k*.json`, both sets; n 35, median 15.6 px, p90 32; 2026-11-17 | 5,025 | 0/20 |
+| airoa-moma-5k/airoa-moma-5k | toyota__hsr | real | 5,025 | 1,184,240 | hand head | passing | fresh checked fingertip clicks on units with a head mount (`toyota__hsr.md`, 'Click re-check' and 'Uncovered units'); n 35, median 9.7 px, p90 24.5; 2026-11-18 | 5,025 | 0/20 |
 | molmobot/franka-15.15 | franka__panda | sim | 4,406 | 1,473,065 | 5 cameras | passing | simulation ground truth (cameras 0.00-0.02 cm); 2026-11-17 | 4,406 | — |
 | axis/sim-panda-cohort-01 | franka__panda | sim | 3,155 | 462,121 | third_person wrist | passing | simulation ground truth (recorded cameras); 2026-11-17 | 3,155 | — |
 | agibot-world/g1-cohort-04 | agibot__g1 | real | 2,620 | 171,013 | 8 cameras | close | three fresh samples, blind-checked clicks, with `r4r correct` (`docs/verification.md`, 'Click audit'; 'G1 hands'): 14.0 px (n 32), 19.3 (n 13), 14.2 (n 30, p90 25.2); hands 15.8 px (n 32); n 30, me… | 2,620 | 0/20 |
@@ -218,7 +218,7 @@ No frozen episode in the sample of the other 500 checked rows. Among passing and
 | habit/habit | franka__fr3 | real | 164 | 10,562 | 5 cameras | unvalidated | partial (2026-11-16): rest and most far-reach poses aligned (jaw-line clicks 2-13 px median per episode; far r | 164 | 0/20 |
 | interndata-m1/agilex-dual-arm | agilex__aloha_agilex | sim | 164 | 34,917 | left_view right_view top_view | blocked | cameras need a solve per episode from one moving arm (randomised top camera, single-arm episodes, no recorded  | 0 | — |
 | openneodata/aloha | trossen__aloha | real | 157 | 12,210 | left_wrist_view right_wrist_view third_view | failing | `verify/clicks/openneodata__aloha.json`; n 7, median 54.9 px, p90 228; 2026-11-16 | 157 | 0/20 |
-| actionnet/actionnet | fourier__gr1t1 | real | 156 | 32,008 | top | close | `verify/clicks/actionnet__actionnet.json`; n 10, median 18.7 px, p90 38.9; 2026-11-16 | 156 | 0/20 |
+| actionnet/actionnet | fourier__gr1t1 | real | 156 | 32,008 | top | close | fresh checked clicks after a 4° head pitch (`fourier__gr1t1.md`, "Low right hands"): T1 n 11, median 12.9 px (was 15.9); all; n 12, median 13.2 px, p90 30.1; 2026-11-17 | 156 | 0/20 |
 | robocoin/lane00-realman-rmc-aida-l | realman__rmc-aida-l | real | 154 | 18,401 | cam_high_rgb cam_left_wrist_rgb cam_right_wrist_rgb | failing | head pose changes per source repo; head and wrists NaN; 2026-11-16 | 0 | 0/20 |
 | open-x-embodiment/bc-z | everyday-robots__mobile-manipulator | real | 152 | 39,350 | image | blocked | record frame of `present/xyz`, `present/axis_angle` not identified yet | 0 | 2/20 |
 | robomind2/ark-426fff1bb6b5 | arx__x5 | real | 147 | 14,857 | camera_left camera_right camera_top | failing | held-out other-arm error 25-40 px (leave-one-out); median 30 px; 2026-11-16 | 0 | 1/20 |

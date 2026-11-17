@@ -1037,6 +1037,28 @@ run, logs `l02*.log`); nothing written to the lane02 priors.
   black covers and cables), a start within ~20 px (clicks or a better setup camera), whole-arm
   views (a far camera such as arx5), and a GPU rasteriser.
 
+**Second round: openneodata arx5 third view (far, whole arms in view): closer, still fails.**
+12 clicked episodes in 12 of the 16 written setups (10 facing clicks of the round-3/4 fresh sets
+and 2 held-out ones), the same script (`--dataset openneodata/datasets/arx5 --camera third_view
+--clicks … --shard …`, log `rkp/arx.log`); a click's error under a refit camera moves its drawn
+points by the pinhole difference from the setup camera.
+- **Appearance:** sampled colours per link 476 kept matches per frame (median; certainty median
+  0.25, 24 % above 0.5) against 6 grey and 4 vendor (1,746 / 1,452 in all against 20,819).
+  The ARX arms are dark blue-black; the vendor model is light grey.
+- **Scatter** (episode camera to setup camera, median over 12): silhouette alone 4.9 cm, with
+  keypoints **2.3 cm** (7 of 12 under 2.5 cm, 6 under 2 cm; 9.2 and 8.1 cm worst). Above the 2 cm
+  bar.
+- **Clicks** (median, n 12): setup camera **9.0 px**, silhouette alone 19.4, with keypoints
+  10.9 px. The keypoints halve the silhouette refit's error but do not beat the held setup
+  camera: per-episode refits are not better than the setup's.
+- **Verdict: fails** (scatter 2.3 > 2 cm, clicks 9.0 → 10.9 px), so stopped as agreed. Nothing
+  written: no description copy (the sampled colours, body → RGB, are in `rkp/arx.json` for a
+  later per-dataset description), no priors change.
+- Throughput this run: 14-15 pairs/s at batch 8-16 (a shared slot; 30 on lane02's run), the CPU
+  rasteriser 0.31 s per frame. A GPU rasteriser would only be worth building if the method
+  passed (nvdiffrast on aarch64, or a torch point-splat of the surface samples, since only the
+  surface point per pixel is needed).
+
 ## VLM pilot: overlay judge and auto-clicks (2026-11-16): not adopted
 
 Two off-the-shelf vision-language models were tested as replacements for the human checks,

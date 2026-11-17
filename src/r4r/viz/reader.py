@@ -21,6 +21,14 @@ resolution, the click is in its pixels.
     python -m r4r.viz.reader pass1 TARGETS.json DIR [--dataset ROOT]
     python -m r4r.viz.reader pass2 TARGETS.json DIR READ1.json [--dataset ROOT]
     python -m r4r.viz.reader apply TARGETS.json DIR READ2.json OUT.json
+    python -m r4r.viz.reader check CLICKS.json DIR [--dataset ROOT]
+    python -m r4r.viz.reader checked CLICKS.json DIR ANSWERS.json OUT.json
+
+`check` verifies clicks made earlier: the zoom is centred on each click, marked by a small circle,
+still with nothing of the reconstruction drawn; judging whether a mark sits on a fingertip is
+far more reliable than finding the tip from nothing, and it needs no arm identity (a blind
+reader cannot tell a robot's left arm from its right in a top view without a drawing).
+ANSWERS.json: `{key: "ok" | ["k14", "h"] | "off" | "skip"}`.
 
 READ1.json: `{key: "F7" | null}`; READ2.json: `{key: ["k14", "h"] | null}`. Sheets go to
 `DIR/p1_<i>.png` and `DIR/p2_<i>.png` (four targets each, two by two); `DIR/regions.json` keeps
@@ -145,39 +153,89 @@ def pass1(targets: list[dict], dataset: str, out: Path) -> None:
     _pairs(tiles, out, "p1")
 
 
+def _zoom_tile(
+    t: dict, image: np.ndarray, centre: tuple[float, float], mark: bool
+) -> tuple[np.ndarray, dict]:
+    """The fine-gridded zoom of `image` centred on `centre` (frame px) beside a thumbnail of
+    the frame, and its region (origin, cell) for reading cells back; `mark`: a small open
+    circle at the centre (the click under check)."""
+
+    h, w = image.shape[:2]
+    side = ZOOM * w / COARSE
+    x0, y0 = centre[0] - side / 2, centre[1] - side / 2
+    scale = ZOOM_PX / side
+    # The region may leave the frame: pad with grey
+    m = int(np.ceil(side))
+    padded = cv2.copyMakeBorder(image, m, m, m, m, cv2.BORDER_CONSTANT, value=(60, 60, 60))
+    warp = np.array([[scale, 0, -(x0 + m) * scale], [0, scale, -(y0 + m) * scale]])
+    zoom = cv2.warpAffine(padded, warp, (ZOOM_PX, ZOOM_PX), flags=cv2.INTER_CUBIC)
+    if mark:
+        c = ZOOM_PX // 2
+        cv2.circle(zoom, (c, c), 9, (255, 0, 255), 1, cv2.LINE_AA)
+    grid = _gridded(zoom, FINE, FINE, False, 0.38)
+    thumb_w = 256
+    thumb = cv2.resize(image, (thumb_w, round(h * thumb_w / w)), interpolation=cv2.INTER_AREA)
+    s = thumb_w / w
+    corner = (int(x0 * s), int(y0 * s))
+    cv2.rectangle(thumb, corner, (int((x0 + side) * s), int((y0 + side) * s)), (255, 255, 255), 1)
+    column = np.zeros((grid.shape[0], thumb_w, 3), np.uint8)
+    column[: thumb.shape[0]] = thumb[: grid.shape[0]]
+    return _caption(np.hstack([grid, column]), _what(t)), {"x0": x0, "y0": y0, "cell": side / FINE}
+
+
 def pass2(targets: list[dict], dataset: str, out: Path, read1: dict) -> None:
     chosen = [t for t in targets if read1.get(t["key"])]
     regions, tiles = {}, []
     for t, image in zip(chosen, _frames(chosen, dataset), strict=True):
-        h, w = image.shape[:2]
-        cell = w / COARSE
+        cell = image.shape[1] / COARSE
         col, row = _cell(read1[t["key"]], True)
-        centre = ((col + 0.5) * cell, (row + 0.5) * cell)
-        side = ZOOM * cell
-        x0, y0 = centre[0] - side / 2, centre[1] - side / 2
-        scale = ZOOM_PX / side
-        # The region may leave the frame: pad with grey
-        m = int(np.ceil(side))
-        padded = cv2.copyMakeBorder(image, m, m, m, m, cv2.BORDER_CONSTANT, value=(60, 60, 60))
-        warp = np.array([[scale, 0, -(x0 + m) * scale], [0, scale, -(y0 + m) * scale]])
-        zoom = cv2.warpAffine(padded, warp, (ZOOM_PX, ZOOM_PX), flags=cv2.INTER_CUBIC)
-        grid = _gridded(zoom, FINE, FINE, False, 0.38)
-        thumb_w = 256
-        thumb = cv2.resize(image, (thumb_w, round(h * thumb_w / w)), interpolation=cv2.INTER_AREA)
-        s = thumb_w / w
-        cv2.rectangle(
-            thumb,
-            (int(x0 * s), int(y0 * s)),
-            (int((x0 + side) * s), int((y0 + side) * s)),
-            (255, 255, 255),
-            1,
+        tile, regions[t["key"]] = _zoom_tile(
+            t, image, ((col + 0.5) * cell, (row + 0.5) * cell), False
         )
-        column = np.zeros((grid.shape[0], thumb_w, 3), np.uint8)
-        column[: thumb.shape[0]] = thumb[: grid.shape[0]]
-        tiles.append(_caption(np.hstack([grid, column]), _what(t)))
-        regions[t["key"]] = {"x0": x0, "y0": y0, "cell": side / FINE}
+        tiles.append(tile)
     _pairs(tiles, out, "p2")
     (out / "regions.json").write_text(json.dumps(regions, indent=1))
+
+
+def check(targets: list[dict], dataset: str, out: Path) -> None:
+    """Sheets to verify existing clicks: the zoom centred on each click with a small circle on
+    it and nothing of the reconstruction drawn. The reader answers per target `ok` (the circle
+    is on the tip), a fine cell and confidence (the tip is elsewhere in the zoom), or `skip`
+    (no tip visible, or which tip is meant is not clear)."""
+
+    chosen = [t for t in targets if t.get("click") is not None]
+    regions, tiles = {}, []
+    for t, image in zip(chosen, _frames(chosen, dataset), strict=True):
+        tile, regions[t["key"]] = _zoom_tile(t, image, tuple(t["click"]), True)
+        tiles.append(tile)
+    _pairs(tiles, out, "ck")
+    (out / "regions.json").write_text(json.dumps(regions, indent=1))
+
+
+def checked(targets: list[dict], out: Path, answers: dict) -> list[dict]:
+    """The targets with `check` (`ok`, `moved`, `off`: not on a visible tip and the tip not
+    found in the zoom, `skip`: not judged) and, when moved, the corrected click
+    (`click_checked`, frame px) and its distance to the old click."""
+
+    regions = json.loads((out / "regions.json").read_text())
+    done = []
+    for t in targets:
+        answer = answers.get(t["key"])
+        t = dict(t)
+        if answer == "ok":
+            t |= {"check": "ok", "click_checked": t["click"], "moved_px": 0.0}
+        elif isinstance(answer, list) and t["key"] in regions and answer[1] in ("h", "m"):
+            r = regions[t["key"]]
+            col, row = _cell(answer[0], False)
+            p = [r["x0"] + (col + 0.5) * r["cell"], r["y0"] + (row + 0.5) * r["cell"]]
+            moved = float(np.hypot(p[0] - t["click"][0], p[1] - t["click"][1]))
+            t |= {"check": "moved", "click_checked": [round(v, 1) for v in p], "moved_px": moved}
+        elif answer == "off":
+            t |= {"check": "off"}
+        else:
+            t |= {"check": "skip"}
+        done.append(t)
+    return done
 
 
 def apply(targets: list[dict], out: Path, read2: dict) -> list[dict]:
@@ -218,6 +276,12 @@ def main() -> None:
         pass1(targets, dataset, out)
     elif args[0] == "pass2":
         pass2(targets, dataset, out, json.loads(Path(args[3]).read_text()))
+    elif args[0] == "check":
+        check(targets, dataset, out)
+    elif args[0] == "checked":
+        done = checked(targets, out, json.loads(Path(args[3]).read_text()))
+        Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))
+        print({k: sum(t.get("check") == k for t in done) for k in ("ok", "moved", "off", "skip")})
     elif args[0] == "apply":
         done = apply(targets, out, json.loads(Path(args[3]).read_text()))
         Path(args[4]).write_text(json.dumps(dict(data, targets=done), indent=1))

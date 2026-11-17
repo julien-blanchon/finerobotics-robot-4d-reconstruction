@@ -64,6 +64,9 @@ MAX_AREA = 0.4
 EXPLAINS = 0.05
 # A robot mask covering less of the image than this is empty (segmentation)
 MIN_ROBOT = 0.005
+# Mask values (0-255) above this are the robot: binary masks hold 0/255, soft ones (`segment
+# --soft`) the robot probability ×255; soft pixels above the floor are sampled ∝ probability
+ROBOT, SOFT_FLOOR = 127, 25
 # Joint values beyond this (rad or m) are corrupt state rows (robomind2 agilex: −292.66)
 CORRUPT = 10.0
 
@@ -273,12 +276,19 @@ def views(
     for mask in masks:
         # An empty mask has no zero to measure from (OpenCV returns ~1e38): cap at the image
         far = float(max(mask.shape))
-        distance.append(np.minimum(cv2.distanceTransform(255 - mask, cv2.DIST_L2, 5), far))
-        ys, xs = np.nonzero(mask)
+        robot = np.where(mask > ROBOT, 255, 0).astype(np.uint8)
+        distance.append(np.minimum(cv2.distanceTransform(255 - robot, cv2.DIST_L2, 5), far))
+        # A soft mask (segmentation probability ×255): pixels sampled in proportion to it
+        soft = bool(((mask > 0) & (mask < 255)).any())
+        ys, xs = np.nonzero(mask > SOFT_FLOOR if soft else mask)
         if len(xs) == 0:
             samples.append(np.full((config.samples, 2), np.nan))
             continue
-        pick = rng.choice(len(xs), config.samples, replace=len(xs) < config.samples)
+        if soft:
+            p = mask[ys, xs].astype(np.float64)
+            pick = rng.choice(len(xs), config.samples, p=p / p.sum())
+        else:
+            pick = rng.choice(len(xs), config.samples, replace=len(xs) < config.samples)
         samples.append(np.stack([xs[pick], ys[pick]], -1).astype(np.float64))
     # float32: the fit's precision is pixels
     return Views(
@@ -705,8 +715,8 @@ def score(
     precision = (near & moved).sum() / moved.sum().clamp(min=1)
     ious = []
     for mask, robot in zip(data.masks, drawn, strict=True):
-        union = np.logical_or(mask > 0, robot > 0).sum()
-        ious.append(np.logical_and(mask > 0, robot > 0).sum() / max(union, 1))
+        union = np.logical_or(mask > ROBOT, robot > 0).sum()
+        ious.append(np.logical_and(mask > ROBOT, robot > 0).sum() / max(union, 1))
     return SilhouetteScore(float(precision), float(np.median(ious)), frames)
 
 
@@ -822,7 +832,7 @@ def segmented_frames(
 
     body, local, finger, excluded = model
     # A frame where the model found no robot (out of view, or missed) says nothing
-    seen = [i for i, m in enumerate(masks) if (m > 0).mean() > MIN_ROBOT]
+    seen = [i for i, m in enumerate(masks) if (m > ROBOT).mean() > MIN_ROBOT]
     now = posed(world[seen], body, local)
     return EpisodeFrames(
         now,
@@ -1114,7 +1124,7 @@ def arms_seen(
             u, v = uv[0, 0, :, 0].round().long(), uv[0, 0, :, 1].round().long()
             inside = front[0, 0] & (u >= 0) & (u < width) & (v >= 0) & (v < height)
             on = torch.zeros_like(inside)
-            on[inside] = torch.from_numpy(mask[v[inside].numpy(), u[inside].numpy()] > 0)
+            on[inside] = torch.from_numpy(mask[v[inside].numpy(), u[inside].numpy()] > ROBOT)
             for a in arm.unique().tolist():
                 tips = episode.finger & (arm == a)
                 if a < 0 or not bool(tips.any()):

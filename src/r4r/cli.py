@@ -2036,6 +2036,8 @@ class Silhouette:
     # Gate the per-episode scatter in pixels (the drawn robot's median displacement between an
     # episode's own camera and the setup's) instead of the 3 cm centre distance: far cameras
     scatter_px: float = 0.0
+    # Use the masks' robot probability (`segment --soft`): mask pixels sampled in proportion
+    soft_masks: bool = False
     # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
     report: Path | None = None
     # Stop after this many setups (0: all)
@@ -2105,7 +2107,11 @@ class Silhouette:
                 self.select.write_text(json.dumps(chosen))
                 print(f"{name}: frames selected")
                 continue
-            masks = {} if self.masks is None else segment.read(self.masks / f"{name}.npz")
+            masks = (
+                {}
+                if self.masks is None
+                else segment.read(self.masks / f"{name}.npz", soft=self.soft_masks)
+            )
             loaded = {
                 e: silhouette.load(root, e, self.camera, config, masks.get(e))
                 for e in numbers

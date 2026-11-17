@@ -2281,6 +2281,183 @@ same kind of frame.
 The per-dataset details are in each record. Crops, clicks and scores are in
 `/e/project1/reformo/blanchon1/archives/facing-recheck-2026-11-17.tar`.
 
+### Facing-frame re-check, second batch (2026-11-18)
+
+The passing datasets never checked on facing frames, in hours order. Per dataset: fresh episodes
+by `clicks sample` (seed 1118), excluding every episode of an earlier click set; reconstructed
+with main's priors (a9a9c0b, `--uncalibrated nan`); `clicks make --facing`, scene view only (G2:
+top_head, `--views 3`); read blind with `r4r.viz.reader` (`pass1` full frame, `pass2` zoom,
+nothing drawn), then the check pass (`check`, ok / moved / off / skip). A blind reader can name
+a visible tip but not always its arm, so each checked click is scored against both arms at that
+frame and the nearer one is kept (`experiments/status/facing_score.py`; the own-arm median is
+listed beside it). **Superseded by the arm-identity pass below: the verdicts now use the own arm.** Errors at 512 px wide. Archive: `/e/project1/reformo/blanchon1/archives/facing-recheck-2-2026-11-18.tar`.
+
+| dataset | h | earlier | targets read / checked (ok, moved, skip) | nearer arm: n / median / p90 / > 30 px | own arm median | verdict |
+|---|---|---|---|---|---|---|
+| realsource-world (head) | 341 | 14.0 (27) | 11 / 6, 3, 5 | 9 / **11.5** / 38.1 / 11 % | 27.5 (4 of 9 clicks were on the other arm) | **holds** |
+| agibot-world g2-cohort-02 (top_head) | 198 | 8.3 (10) | 7 / 3, 2, 10 | 5 / **17.0** / 32.8 / 20 % | 17.0 | **not confirmed** (n 5: most facing tips hidden in top_head) |
+| open-x-embodiment language-table | 196 | 9.3 (12) | 15 / 13, 2, 0 | 15 / **7.1** / 24.6 / 7 % | 7.1 | **holds** |
+| rw-rl r1lite, 5 datasets pooled (camera_top) | 165 | 14.1 (10, pooled) | 7 / 7, 0, 5 | 7 / **10.9** / 19.3 / 0 % | 10.9 | **holds, thin** (1-3 per dataset) |
+| dreamdojo-gr1 whole-body (ego) | 88 | 15.0 (10) | 13 / 7, 4, 4 | 11 / **19.9** / 40.0 / 27 % | 19.9 | **fails** (close) |
+| robocoin lane103 (cam_head_rgb) | 62 | 15.0 (7) | 14 / 6, 1, 8 | 7 / **31.2** / 38.4 / 57 % | 31.2 | **fails** |
+| robomind agilex-real (camera_front) | 59 | 12.8 (10) | 12 / 9, 0, 6 | 9 / **13.1** / 33.6 / 22 % | 19.9 | **holds, borderline** (n 9) |
+
+- *Holds:* language-table (clean, n 15), realsource-world and agilex-real (with long tails: 1 of
+  9 and 2 of 9 clicks over 30 px), the r1lite datasets on a thin pooled set.
+- *Fails:* lane103 (every right-arm click 22-41 px off on a reaching gripper; the older 7 clicks were
+  near rest) and dreamdojo whole-body (3 of 11 over 30 px, the hands reaching across the table).
+- *Unresolved:* g2-cohort-02; its top_head rarely shows a facing tip unoccluded. Its 8.3 px rests on
+  an older set of 10 clicks on 5 episodes.
+
+**Arm identity and own-arm re-score (2026-11-18).** Scoring against the nearer of the two drawn
+arms can hide an error: a click on the left tip scores well when the drawn right tip happens to
+lie near it. A separate blind pass names the arm (`r4r.viz.reader identity`): the whole frame,
+only the checked click circled, a numbered caption (the target's arm label hidden); the reader
+names the robot's own left or right by following the arm towards its base, `skip` when unsure.
+`facing_score.py` now scores each click on the arm it was seen on and drops clicks of unknown
+identity; the nearer arm is a diagnostic only.
+
+| dataset | identified / clicks | seen on the target's arm | own arm: n / median / p90 / > 30 px | nearest (diagnostic) | verdict |
+|---|---|---|---|---|---|
+| realsource-world | 9 / 9 | 6 | 9 / **11.5** / 38.1 / 11 % | 11.5 | holds (unchanged) |
+| robomind agilex-real | 7 / 9 (2 skipped: one gripper in view, arm base out of frame) | 6 | 7 / **8.6** / 21.6 / 0 % | 13.1 (n 9) | holds, thin (n 7) |
+| rw-rl r1lite, pooled | 7 / 7 | 7 | 7 / **10.9** / 19.3 / 0 % | 10.9 | holds, thin (unchanged) |
+| language-table | single arm | — | 15 / **7.1** / 24.6 / 7 % | 7.1 | holds (unchanged) |
+
+- On every identified click the arm seen is the arm the nearer-arm scorer picked: nearest-arm
+  hid no error on these sets. realsource's "own-arm 27.5 px" above was the error against the
+  target's label, not the arm the click is on (the reader clicked the other arm's facing tip on 3
+  of 9 targets).
+- agilex-real's two dropped clicks are the two worst (32.7, 37.5 px nearest): with them unknown the
+  own-arm median is 8.6 px on 7, but the tail is not resolved. Kept as passing, thin sample.
+
+**Thin passes topped up (2026-11-18).** A third batch of never-used episodes (seed 2118, plus
+3118 for r1lite) under the same protocol: `--facing` scene targets, a blind full-frame read
+(pass 1 and 2), a check pass, a blind arm-identity pass, own-arm score (`facing_score.py`). Pooled
+with the second batch:
+
+| dataset | new: targets / read / checked (ok, moved) | new own arm: n / median | pooled own arm: n / median / p90 / > 30 px | verdict |
+|---|---|---|---|---|
+| realsource-world (head) | 14 / 9 / 9 (6, 3) | 9 / 9.1 | 18 / **10.2** / 65.5 / 17 % | **passes** |
+| robomind agilex-real (camera_front) | 15 / 10 / 9 (9, 0) | 9 / 13.0 | 16 / **12.7** / 31.5 / 19 % | **passes** |
+| rw-rl r1lite, pooled | 27 / 14 / 14 (13, 1) | 14 / 15.0 | 21 / **13.5** / 28.4 / 10 % | **close** (per camera below) |
+| — camera_top (left head eye) | | | 13 / **12.5** | passes |
+| — camera_top_right (right head eye) | | | 8 / **22.4** (4 of 8 > 25 px) | fails |
+
+- realsource: 3 of 18 clicks are 59-116 px off (episodes 2835, 19635 and one of the second batch);
+  the rest are 3-18 px. The tail is per episode, not per station.
+- agilex-real: the third batch alone is 13.0 px (n 9), close to the second's 8.6 (n 7); every click
+  identified, two read on the other arm than the target's.
+- r1lite: no draw has given a readable click from shelf-restock-from-cart (5 episodes tried). The
+  right head eye was clicked on the right arm only; its 18-35 px errors point at its pose, not the
+  arm.
+
+**g2-cohort-02: other moments (2026-11-18).** top_head rarely shows an unoccluded facing tip, so
+10 never-used episodes were drawn with a new target mode, `clicks make --fast` (the frame where
+the gripper moves fastest, which also exposes a time offset), on all three head views and the
+hand views (`--views 3`), 40 targets. Validation kind `fast`.
+
+| view | read / checked | own arm (px) |
+|---|---|---|
+| top_head, fastest frame | 4 / 4 | 10.5, 18.3, 20.3, **89.5** (median 19.3) |
+| top_head, facing (second batch) | 5 / 5 | 3.9, 9.9, 17.0, 22.4, 39.8 (median 17.0) |
+| hand views (other arm) | 2 / 2 | 43.6, 45.3 (44.5 on n 2 earlier) |
+| head fisheyes | 1 / 1, arm unknown | dropped (64.0 nearest) |
+
+- top_head pooled over facing and fastest frames: **18.3 px** (n 9, p90 49.7): close, not passing.
+  The 89.5 px click is the fastest frame of a mobile supermarket episode (2077).
+- The hand views fail at ~44 px on every click so far (n 4).
+- The head fisheyes at speed were unreadable (31 of 40 targets null in pass 1 or 2, mostly
+  fisheyes and blurred hand views).
+
+
+**PrimeBot follow-up (2026-11-17/18).** Details in `priors/onboarding/agibot__x2w.md`.
+- **Excluded as causes:**
+  - the description: the recorded gripper pose is the controller's FK, matched to 0.02 mm by
+    `r4r fkcheck` in a frame below the waist;
+  - constant joint zeros, gear scales and gravity sag fitted to clicks;
+  - a lag or per-frame jitter: windowed offsets on every local episode are all in sync at 0 s;
+  - per-unit silhouette fits: they fail the IoU and agreement gates, and the masks push the arm
+    bases outward on every unit.
+- **Written:** per-unit corrections fitted from checked clicks (`r4r.viz.reader`), head mount or
+  arm bases per `robot_id`, for 6 of 9 units (about 392 h).
+- **Fresh checked clicks** on other data files: 25.1 → 14.2 px pooled (n 74); 7.6 px on the
+  written units.
+- **Still open:** the reaching arm stays at about 30 px (n 9), and units 000, 001 and 004 are not
+  corrected. Unit 001's error changes between its data files.
+
+## The reaching error across datasets (2026-11-18): no common cause
+
+**Data.** 244 clicks from 13 click sets of the two facing re-check rounds, each scored on its own
+reconstruction shard. The second round's clicks are checked (`r4r.viz.reader`); of the first
+round's, PrimeBot, G2 and SharpaDex passed the audit.
+- Failing: PrimeBot (n 27), xvla (13), dreamdojo whole-body (12), lane103 (8).
+- Passing: SharpaDex (72), G2 cohort-01 (24), trex (20), galaxea (18), language-table (15),
+  realsource (11), agilex-real (10), g2-cohort-02 (7), r1lite (7).
+- Kuavo lane100 is left out: its facing tool draws the palm, not the fingertips.
+
+**Per click** (`feat.py`, px at 512): the error vector (drawn nearest tip − click) and pose
+features:
+- image radius; camera-frame depth of the TCP;
+- TCP speed and peak joint speed; horizontal reach and height of the TCP (a gravity-lever proxy);
+- the approach axis's angle to the line of sight;
+- the error along and across the gripper's projected approach axis.
+
+**What each candidate predicts, and what the clicks show:**
+
+| candidate | predicts | found | verdict |
+|---|---|---|---|
+| lens distortion (none of these cameras has a model) | a radial error that grows with image radius | radial component about 0 at every radius on the failing sets (−2.3 / +1.6 / +0.3 px over radius bins, n 60); error vs radius has opposite signs between datasets (+0.6 dreamdojo and lane103, −0.35 PrimeBot, −0.59 xvla) | ruled out as a common cause |
+| timing at high speed | error grows with TCP or joint speed | Spearman +0.13 / +0.13 (failing, pooled), signs mixed per dataset; not significant in the fixed-effects fit; PrimeBot's windowed sync is clean | ruled out |
+| gravity deflection | error grows with the lever (reach) | Spearman +0.14 pooled, from −0.34 (dreamdojo) to +0.46 (xvla); not significant | not common (xvla only) |
+| hand or tool length | error along the projected approach axis, a consistent shift in cm | along-axis TCP shift +1.2 (PrimeBot), −1.2 (xvla), +1.2 (dreamdojo), −0.2 cm (lane103); across-axis error dominates on xvla (6 % of the squared error along the axis) and PrimeBot (33 %) | ruled out |
+| motor-side joint state, wrist angles | error tied to joint configuration, not one direction | not separable here: the same direction recurs within a dataset (below) | open |
+
+**What does correlate.**
+- *Depth:* in the fixed-effects regression (failing n 60, R² 0.15), closer points have larger
+  errors (−5.2 px per SD). Any fixed 3D error grows in pixels as the point nears the camera, so
+  this is a magnifier, not a cause.
+- *Pointing angle:* the error is larger when the gripper points away from the camera (−4.8 px per
+  SD).
+- **Within a dataset the error has one direction.** Mean error vector, facing / other arm:
+  - xvla: (−15, −20) / (−12, −11) px;
+  - lane103: (−7, −11);
+  - dreamdojo: (−9, −3).
+
+  The other arm carries the same offset on xvla, so its "reaching" error is mostly a constant
+  camera or left-arm-base offset that reaching frames (close and large in the image) magnify.
+  PrimeBot's offset varies with the unit instead (above).
+
+**Conclusion.** There is no single common cause. Distortion, timing, tool length and gravity lever
+are ruled out as a shared explanation. The failures are per-dataset geometric offsets (a camera or
+arm-base pose), made larger by closeness when the arm reaches toward the camera. The next step is
+per dataset: a camera or arm-base fit from checked clicks with leave-one-episode-out. That worked
+on PrimeBot's units. xvla's constant offset is the clearest candidate.
+
+Archive: `/e/project1/reformo/blanchon1/archives/reaching-cross-2026-11-18.tar` (`feat.py`,
+`featall.sh`, `analyze.py`, `axis.py`, `features.jsonl`).
+
+**Per-dataset fits from checked own-arm clicks (2026-11-18).** Camera and/or arm bases, model by
+leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`; details in the records):
+
+| dataset | calibration clicks | LOEO choice | fresh n | fresh: none → choice | decision |
+|---|---|---|---|---|---|
+| dreamdojo whole-body (ego) | 30 (23 episodes) | both bases | 26 | 15.9 → 14.7 | not written (7 % gain) |
+| robocoin lane103 (cam_head) | 14 (10 right) | right base | 18 | 34.1 → 26.3 | not written (23 % gain, far above the bar) |
+
+- dreamdojo is at about 15.9 px on checked own-arm clicks.
+- lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on
+  14 clicks cannot select it.
+
+**xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
+redrawn:
+- **Left arm:** 43.8 px reaching (n 4, mean (−26, −31) px), 33.2 px in the other-arm role (n 4,
+  (−20, −15)).
+- **Right arm:** 15.6 px (n 3) and 4.7 px (n 2).
+
+The constant offset remains on the left arm only, in both roles: a left-arm or left-base error, not a
+reaching effect. The fix moved the right side. Clicks of the first round, not re-checked.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

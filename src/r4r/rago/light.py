@@ -128,8 +128,10 @@ def burst_links(
     lens: Lens[int] | None,
     static: Sequence[bool],
     config: LightConfig,
+    involve: Collection[int] | None = None,
 ) -> Links[int]:
-    """Verified SIFT matches between every pair of cameras at `config.links` moments of each
+    """Verified SIFT matches between every pair of cameras (only the pairs with a camera in
+    `involve`, when given: the fit check of those cameras) at `config.links` moments of each
     burst (`frames`: per camera, the same `K` moments, bursts of `bursts[i]` frames in order); view
     `c · K + k` is camera c at moment k (module doc, step 2). Two `static` cameras keep one
     relative pose: their matches of every moment are verified by a single RANSAC, which
@@ -153,6 +155,8 @@ def burst_links(
         rays = [_undistorted(intrinsics, lens, c, features[c][0]) for c in range(cameras)]
         for a in range(cameras):
             for b in range(a + 1, cameras):
+                if involve is not None and a not in involve and b not in involve:
+                    continue
                 pairs = _candidates(matcher, features[a], features[b], config)
                 if pairs is None:
                     continue

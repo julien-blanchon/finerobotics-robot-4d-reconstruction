@@ -1749,6 +1749,93 @@ episodes per setup (click episodes held out).
   is all null (5b28). Fixed: such rows hold for every camera.
 - Not adopted.
 
+### Two-sample acceptance, fresh clicks and EasyHeC pilots (2026-11-17)
+
+Every silhouette setup is fitted twice with `--mirror`, on two disjoint 10-episode samples (A and
+B). A setup is written (held 2 cm / 2°) only if all three hold:
+- Both fits pass the gates, or the camera is background-pinned with only a scatter flag.
+  Background-pinned means `r4r stations --compare` within 1 px with at least 15 inliers.
+- The two fits agree within 2 cm / 1.5°.
+- Fresh facing clicks on held-out episodes don't contradict the fit (`clicks make --facing`;
+  visible fingertips only).
+
+Every other setup keeps sample A's pose as a start (1 m / 180°), recording `second_sample_apart`
+and the reason.
+
+**5b28.** Accepted: auto-12122 (A–B 1.4 cm / 0.6°) and auto-13355 (background-pinned,
+0.7 cm / 0.8°).
+
+| Group | Fresh-click median (px) | n |
+| --- | --- | --- |
+| All setups | 39.3 | 25 |
+| Accepted | 10.8 | 1 |
+| Both pass, not agreeing | 20.0 | 6 |
+| Flagged | 33.5 | 12 |
+| Rig/station cameras | 50.8 | 6 |
+
+The rig/station cameras are auto-6505, 9027, 20223 and 20788.
+
+**lane02.** Two setups passed and agreed: auto-2980 (1.0 cm / 1.0°) and auto-3886
+(0.5 cm / 0.6°). Only auto-3886 is written.
+- auto-3886: 11 px on its fresh click.
+- auto-2980: misses its two held-out episodes, 3028 and 3052, by 58 and 29 px. On 3028 the drawn
+  tip lies on the wrist, while the click is on the fingertip. It scored 6.6 px on the older
+  clicks, so agreement between samples does not guarantee the camera is right.
+- All 28 sample-A cameras on fresh facing clicks: median 34.0 px (n 28), flagged 31.3 px.
+
+Fresh facing clicks (arms reaching toward the camera) are much harder than the older clicks:
+13 px on the same cameras.
+
+**Scatter split.** The per-episode scatter splits about evenly between the viewing axis and
+sideways: 2.3 vs 2.2 cm on 5b28, 2.6 vs 2.7 cm on lane02.
+
+**Fingertip pixel spread.** Median about 11 px. Its AUC against the clicks:
+
+| Dataset | Fingertip pixel spread | Scatter in cm |
+| --- | --- | --- |
+| 5b28 | 0.77 | 0.59 |
+| lane02 | 0.71 | 0.80 |
+
+Neither statistic is a better gate than the other on both datasets.
+
+**Informative frame selection (D-optimal, lane02).** Frames are picked by the logdet of ΣJᵀJ of
+the projected mesh points with respect to the 6 camera parameters. The logdet gain over
+`spread_frames` has a median of 5.7. Results on 13 common setups, mirrored, two samples each:
+
+| Measure | Joint-space frames | Informative frames |
+| --- | --- | --- |
+| A–B median | 2.2 cm / 2.0° | 1.3 cm / 1.9° |
+| Within 2 cm / 1.5° | 4 | 4 |
+| Scatter | 3.4 cm | 3.4 cm |
+| IoU | 0.61 | 0.62 |
+| Passing fits | 9/26 | 11/26 |
+| Click median (n 66) | 13.0 px | 12.9 px |
+
+- Per setup it helps and hurts about equally:
+  - auto-11786 goes from 6.7 cm apart to 0.2 cm and passes.
+  - auto-1752 goes from 3.9 to 8.7 cm.
+  - auto-2980 goes from 1.0 to 2.9 cm.
+- Not adopted.
+
+**Per-link SAM 3 box prompts (`Sam3Tracker` with `input_boxes`).** One box per link group. Each
+mesh point is fitted to its own link group's mask.
+
+| Run | Union masks | Per-link masks |
+| --- | --- | --- |
+| lane02 pilot (8 passing setups): A–B | 2.1 cm / 2.3° | 1.4 cm / 1.3° |
+| lane02 pilot: within 2 cm / 1.5° | 2/8 | 5/8 |
+| lane02 pilot: clicks (n 50) | 13.5 px | 12.4 px |
+| 5b28 pilot (5 passing setups): clicks (n 22) | 14.5 px | 13.3 px |
+| 5b28 pilot: agreeing setups | 3/5 | 3/5 |
+| 5b28 full (14 setups): A–B | 1.5 cm / 2.0° | 1.7 cm / 2.4° |
+| 5b28 full: within 2 cm / 1.5° | 4/14 | 2/14 |
+| 5b28 full: scatter | 3.2 cm | 3.2 cm |
+| 5b28 full: clicks (n 50) | 19.4 px | 16.5 px |
+
+- The 5b28 full run covers 14 setups that had masks in both samples.
+- The per-link loss lowers the click error a little but loosens agreement, so it would accept
+  fewer setups. Not adopted.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

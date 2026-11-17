@@ -24,7 +24,10 @@ meshes enter a solve; everything else stays mesh-free.
 5. Fit: Adam on the camera's rotation, centre (and log focal when free) from every start
    (seeds × perturbations) at once, σ annealed through `sigmas`; the lowest loss wins. With
    `free_body` (a second arm's base), a rigid correction of that body's subtree in the world
-   is fitted too, under a Gaussian prior (`prior_body_position`, `prior_body_deg`).
+   is fitted too, under a Gaussian prior (`prior_body_position`, `prior_body_deg`). With
+   `free_tool` (a gripper whose distance from the flange differs per setup: an adapter or a
+   camera housing mounted or not), that body's subtree slides along the body's own z by one
+   offset per setup (bounded by `max_tool`, Gaussian prior `prior_tool`).
 6. Score, on frames of other episodes than the fit's: the share of moved points inside the
    mask (`precision`) and the IoU of the drawn robot (now ∪ rest) with the mask. Low scores
    flag a setup whose camera is still wrong.
@@ -134,6 +137,12 @@ class SilhouetteConfig:
     prior_body_position: float = 0.15
     prior_body_deg: float = 15.0
     lr_body: float = 0.002
+    # A body (name) whose subtree slides along the body's own z by a fitted offset per setup
+    # (a gripper's distance from the flange), the offset's bound and prior (m), learning rate
+    free_tool: str = ""
+    max_tool: float = 0.08
+    prior_tool: float = 0.2
+    lr_tool: float = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +162,11 @@ class Views:
     # Points of the `free_body` subtree and the pivot its correction turns about; None: none
     free: Tensor[[int]] | None = None
     pivot: Tensor[[*XYZ]] | None = None
+    # Points of the `free_tool` subtree and its body's z axis per frame, now and at rest
+    # [F, 3]; None: none
+    tool: Tensor[[int]] | None = None
+    axis_now: Tensor[[int, *XYZ]] | None = None
+    axis_rest: Tensor[[int, *XYZ]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +179,8 @@ class SilhouetteFit:
     start: int
     # The `free_body` subtree's correction in the world (`X' = body @ X`); None: not fitted
     body: Tensor[[*Mat4x4]] | None = None
+    # The `free_tool` subtree's offset along its body's z (m); None: not fitted
+    tool: float | None = None
 
 
 # Bodies whose names match are fingers (down-weighted, and what `arms_seen` counts)
@@ -261,10 +277,12 @@ def views(
     segmented: bool = False,
     excluded: Tensor[[int]] | None = None,
     free: Tensor[[int]] | None = None,
+    tool: tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int, *XYZ]]] | None = None,
 ) -> Views:
     """`Views` from posed points now and at rest and each frame's mask. `segmented`: the masks
     show the robot itself (a segmentation model), not what changed: every point must be on
-    them, moved or not. `excluded` points only explain mask pixels."""
+    them, moved or not. `excluded` points only explain mask pixels. `tool`: the `free_tool`
+    subtree's points and its body's z axis per frame now and at rest."""
 
     moved = torch.linalg.norm(now - rest, dim=-1) / config.moved
     if segmented:
@@ -303,6 +321,7 @@ def views(
         None
         if free is None or not bool(free.any())
         else now[:, free].reshape(-1, 3).mean(0).float(),
+        *((None, None, None) if tool is None else (tool[0], tool[1].float(), tool[2].float())),
     )
 
 
@@ -339,14 +358,18 @@ def loss(
     sigma: float,
     config: SilhouetteConfig,
     body: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None = None,
+    tool: Tensor[[int]] | None = None,
 ) -> Tensor[[int]]:
     """Per camera `S`: weighted mean of moved points' robust distance to the mask, plus
     `coverage_weight` × mean of mask samples' robust distance to the robot (now or at rest).
-    `body`: per camera the `free_body` subtree's turn and move about `data.pivot`."""
+    `body`: per camera the `free_body` subtree's turn and move about `data.pivot`; `tool`:
+    per camera the `free_tool` subtree's offset along its body's z (m)."""
 
     _frames, height, width = data.distance.shape
     step = max(config.points // config.explainers, 1)
     now, rest = corrected(data, data.now, body), corrected(data, data.rest[:, ::step], body, step)
+    now = extended(data, now, tool, data.axis_now)
+    rest = extended(data, rest, tool, data.axis_rest, step)
     uv, front = project(rotation, centre, focal, (height, width), now)
     grid = torch.stack([uv[..., 0] / (width - 1), uv[..., 1] / (height - 1)], -1) * 2 - 1
     count = len(rotation)
@@ -404,6 +427,26 @@ def corrected(
     )
     free = data.free[::step].to(points.device)[None, None, :, None]
     return torch.where(free, moved, points[None].expand_as(moved))
+
+
+def extended(
+    data: Views,
+    points: Tensor,
+    tool: Tensor[[int]] | None,
+    axis: Tensor[[int, *XYZ]] | None,
+    step: int = 1,
+) -> Tensor:
+    """`points` ([F, N/step, 3] or per camera [S, F, N/step, 3]) with the `free_tool` subtree
+    slid by each camera's offset `tool` [S] along its body's z `axis` [F, 3]: per camera
+    [S, F, N/step, 3]; unchanged without a tool."""
+
+    if tool is None or data.tool is None or axis is None:
+        return points
+    if points.dim() == 3:
+        points = points[None].expand(len(tool), -1, -1, -1)
+    moved = points + tool.to(points)[:, None, None, None] * axis.to(points)[None, :, None, :]
+    on = data.tool[::step].to(points.device)[None, None, :, None]
+    return torch.where(on, moved, points)
 
 
 def body_correction(turn: Tensor[[3]], move: Tensor[[3]], pivot: Tensor[[*XYZ]]) -> Tensor:
@@ -541,8 +584,9 @@ def fit(
         if parts[0][4] is None
         else (torch.cat([p[4][0] for p in parts]), torch.cat([p[4][1] for p in parts]))
     )
+    tool = None if parts[0][5] is None else torch.cat([p[5] for p in parts])
     best = torch.argsort(losses)[: config.keep]
-    rotation, centre, focal, losses, body = _descend(
+    rotation, centre, focal, losses, body, tool = _descend(
         data,
         rotation[best],
         centre[best],
@@ -552,6 +596,7 @@ def fit(
         free_focal,
         config,
         None if body is None else (body[0][best], body[1][best]),
+        None if tool is None else tool[best],
     )
     winner = int(losses.argmin())
     pose = se3.from_rotation_translation(rotation[winner], centre[winner]).double()
@@ -559,7 +604,12 @@ def fit(
     if body is not None and data.pivot is not None:
         correction = body_correction(body[0][winner], body[1][winner], data.pivot)
     return SilhouetteFit(
-        pose, float(focal[winner]), float(losses[winner]), int(best[winner]), correction
+        pose,
+        float(focal[winner]),
+        float(losses[winner]),
+        int(best[winner]),
+        correction,
+        None if tool is None else float(tool[winner]),
     )
 
 
@@ -568,7 +618,8 @@ def refine(
 ) -> SilhouetteFit:
     """The fine scales only, from one camera (`start`): the pooled camera of a setup from
     a half's fit, or one episode's camera. `hold_body`: the start's `free_body` correction
-    stays as it is (an episode's own camera under the setup's second-arm base)."""
+    stays as it is (an episode's own camera under the setup's second-arm base). A fitted tool
+    offset is held at the start's."""
 
     pose = start.pose.to(data.now)
     rotation, centre = pose[None, :3, :3], pose[None, :3, 3]
@@ -581,14 +632,28 @@ def refine(
         pivot = data.pivot.double()
         move = start.body[:3, 3].double() - pivot + start.body[:3, :3].double() @ pivot
         body0 = (turn[None].to(data.now), move[None].to(data.now))
-    rotation, centre, focal, losses, body = _descend(
-        data, rotation, centre, focal, (rotation, centre), fine, False, config, body0, hold_body
+    tool = None if start.tool is None else torch.tensor([start.tool]).to(data.now)
+    rotation, centre, focal, losses, body, _ = _descend(
+        data,
+        rotation,
+        centre,
+        focal,
+        (rotation, centre),
+        fine,
+        False,
+        config,
+        body0,
+        tool,
+        False,
+        hold_body,
     )
     pose = se3.from_rotation_translation(rotation[0], centre[0]).double()
     correction = None
     if body is not None and data.pivot is not None:
         correction = body_correction(body[0][0], body[1][0], data.pivot)
-    return SilhouetteFit(pose, float(focal[0]), float(losses[0]), start.start, correction)
+    return SilhouetteFit(
+        pose, float(focal[0]), float(losses[0]), start.start, correction, start.tool
+    )
 
 
 def scatter(
@@ -655,6 +720,41 @@ def agreement(a: Tensor[[*Mat4x4]], b: Tensor[[*Mat4x4]]) -> tuple[float, float]
     return moved, turned
 
 
+def _slide(
+    data: Views,
+    focal0: Tensor[[int]],
+    tool0: Tensor[[int]] | None,
+    fit: bool,
+    config: SilhouetteConfig,
+) -> Tensor[[int]] | None:
+    """The `free_tool` offsets' free variables `u` (the offset is `max_tool · tanh(u)`: bounded),
+    from `tool0` (zero without), trainable when `fit`; None without a tool."""
+
+    if data.tool is None:
+        return None
+    start = torch.zeros_like(focal0) if tool0 is None else tool0.to(focal0)
+    ratio = (start / config.max_tool).clamp(-0.999, 0.999)
+    return torch.atanh(ratio).detach().clone().requires_grad_(fit)
+
+
+def _body_params(
+    data: Views,
+    centre0: Tensor[[int, *XYZ]],
+    body0: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None,
+    hold_body: bool,
+) -> tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None:
+    """The `free_body` correction's turn and move per start (from `body0`, else zero), fitted
+    unless `hold_body`; None without a free body."""
+
+    if data.free is None or data.pivot is None:
+        return None
+    start = body0 or (torch.zeros_like(centre0), torch.zeros_like(centre0))
+    return (
+        start[0].detach().clone().requires_grad_(not hold_body),
+        start[1].detach().clone().requires_grad_(not hold_body),
+    )
+
+
 def _descend(
     data: Views,
     rotation0: Tensor[[int, 3, 3]],
@@ -665,6 +765,8 @@ def _descend(
     free_focal: bool,
     config: SilhouetteConfig,
     body0: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None = None,
+    tool0: Tensor[[int]] | None = None,
+    fit_tool: bool = True,
     hold_body: bool = False,
 ) -> tuple[
     Tensor[[int, 3, 3]],
@@ -672,10 +774,12 @@ def _descend(
     Tensor[[int]],
     Tensor[[int]],
     tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None,
+    Tensor[[int]] | None,
 ]:
-    """Adam on every camera's pose (and log focal, and the `free_body` correction from
-    `body0`, unless `hold_body`) through `sigmas`: the cameras, their losses at the last scale
-    and the corrections.
+    """Adam on every camera's pose (and log focal, the `free_body` correction from `body0`
+    unless `hold_body`, and the `free_tool` offset from `tool0`, held there unless `fit_tool`)
+    through `sigmas`: the cameras, their losses at the last scale, the corrections and the tool
+    offsets.
 
     The pose moves in the camera frame about a pivot `p` on the optical axis at the robot's
     median depth: `X_c = E (X_c0 − p) + p + t`, `E = exp(ω)`, i.e. `R = R0 Eᵀ`,
@@ -700,22 +804,24 @@ def _descend(
     ]
     if free_focal:
         groups.append({"params": [zoom], "lr": config.lr_focal})
-    body: tuple[Tensor, Tensor] | None = None
-    if data.free is not None and data.pivot is not None:
-        start = body0 or (torch.zeros_like(centre0), torch.zeros_like(centre0))
-        body = (
-            start[0].detach().clone().requires_grad_(not hold_body),
-            start[1].detach().clone().requires_grad_(not hold_body),
-        )
-        if not hold_body:
-            groups.append({"params": list(body), "lr": config.lr_body})
+    body = _body_params(data, centre0, body0, hold_body)
+    if body is not None and not hold_body:
+        groups.append({"params": list(body), "lr": config.lr_body})
+    slide = _slide(data, focal0, tool0, fit_tool, config)
+    if slide is not None and fit_tool:
+        groups.append({"params": [slide], "lr": config.lr_tool})
     optimiser = torch.optim.Adam(groups)
 
+    def tool() -> Tensor | None:
+        return None if slide is None else config.max_tool * torch.tanh(slide)
+
     def body_prior() -> Tensor:
-        if body is None:
-            return torch.zeros_like(focal0)
-        spread = (body[1].norm(dim=-1) / config.prior_body_position) ** 2
-        spread = spread + (body[0].norm(dim=-1) / math.radians(config.prior_body_deg)) ** 2
+        spread = torch.zeros_like(focal0)
+        if body is not None:
+            spread = spread + (body[1].norm(dim=-1) / config.prior_body_position) ** 2
+            spread = spread + (body[0].norm(dim=-1) / math.radians(config.prior_body_deg)) ** 2
+        if slide is not None and fit_tool:
+            spread = spread + (tool() / config.prior_tool) ** 2  # type: ignore[operator]
         return config.prior_weight * spread
 
     def camera() -> tuple[Tensor, Tensor, Tensor]:
@@ -740,14 +846,15 @@ def _descend(
     for sigma in sigmas:
         for _ in range(config.steps):
             optimiser.zero_grad()
-            total = loss(data, *camera(), sigma, config, body) + prior(*camera()[:2])
+            total = loss(data, *camera(), sigma, config, body, tool()) + prior(*camera()[:2])
             (total + body_prior()).sum().backward()
             optimiser.step()
     with torch.no_grad():
         rotation, centre, focal = camera()
-        final = loss(data, rotation, centre, focal, sigmas[-1], config, body)
+        final = loss(data, rotation, centre, focal, sigmas[-1], config, body, tool())
         kept = None if body is None else (body[0].detach(), body[1].detach())
-        return rotation, centre, focal, final, kept
+        offset = tool()
+        return rotation, centre, focal, final, kept, None if offset is None else offset.detach()
 
 
 @dataclass(frozen=True, slots=True)
@@ -837,6 +944,39 @@ class EpisodeFrames:
     # Points and bodies of the `free_body` subtree; None / (): none
     free: Tensor[[int]] | None = None
     free_bodies: tuple[int, ...] = ()
+    # Points and bodies of the `free_tool` subtree (its body first); None / (): none
+    tool: Tensor[[int]] | None = None
+    tool_bodies: tuple[int, ...] = ()
+
+    def tool_axes(self) -> tuple[Tensor[[int, int]], Tensor[[int, *XYZ]], Tensor[[int, *XYZ]]]:
+        """The `free_tool` subtree's points and its body's z axis per kept frame, now and at
+        rest (for `views`)."""
+
+        assert self.tool is not None and self.tool_bodies
+        body = self.tool_bodies[0]
+        now = self.world[:, body, :3, 2]
+        rest = self.world_rest[body, :3, 2].expand_as(now)
+        return self.tool, now, rest
+
+
+def with_tool(episode: EpisodeFrames, offset: float | None) -> EpisodeFrames:
+    """The episode with its `free_tool` subtree (points and bodies) slid by `offset` (m) along
+    the tool body's z, now and at rest."""
+
+    if offset is None or episode.tool is None or not episode.tool_bodies:
+        return episode
+    import dataclasses
+
+    ids, body = list(episode.tool_bodies), episode.tool_bodies[0]
+    world, world_rest = episode.world.clone(), episode.world_rest.clone()
+    axis_now = episode.world[:, body, :3, 2]  # [F, 3]
+    axis_rest = episode.world_rest[body, :3, 2]
+    world[:, ids, :3, 3] += offset * axis_now[:, None]
+    world_rest[ids, :3, 3] += offset * axis_rest
+    on = episode.tool[None, :, None]
+    now = torch.where(on, episode.now + offset * axis_now[:, None].to(episode.now), episode.now)
+    rest = torch.where(on, episode.rest + offset * axis_rest.to(episode.rest), episode.rest)
+    return dataclasses.replace(episode, now=now, rest=rest, world=world, world_rest=world_rest)
 
 
 def episode_frames(
@@ -930,6 +1070,13 @@ def stacked(episodes: Sequence[EpisodeFrames], config: SilhouetteConfig) -> View
         all(e.segmented for e in episodes),
         episodes[0].excluded,
         episodes[0].free,
+        None
+        if episodes[0].tool is None
+        else (
+            episodes[0].tool,
+            torch.cat([e.tool_axes()[1] for e in episodes]),
+            torch.cat([e.tool_axes()[2] for e in episodes]),
+        ),
     )
 
 
@@ -1000,6 +1147,9 @@ class Loaded:
     # after the description's offset); None without a free body
     free_world: Tensor[[*Mat4x4]] | None = None
     free_prior: Tensor[[*Mat4x4]] | None = None
+    # The `free_tool`'s priors correction (`parent_from_body` after the description's offset);
+    # None without a tool
+    tool_prior: Tensor[[*Mat4x4]] | None = None
 
 
 def load(
@@ -1026,6 +1176,11 @@ def load(
     bodies = body_mounts(episode.priors)
     robot, model, geoms, arm, subtree = _model(
         episode.robot, mounts, bodies, config.points, config.exclude, config.free_body
+    )
+    tool_tree = (
+        _model(episode.robot, mounts, bodies, config.points, config.exclude, config.free_tool)[4]
+        if config.free_tool
+        else []
     )
     qpos = qpos_from_state(robot, episode.state.to(torch.float64), episode.joints)
     fitted = episode.priors.kinematics
@@ -1062,7 +1217,22 @@ def load(
             if mount is None or mount.correction is None
             else torch.tensor(mount.correction, dtype=torch.float64)
         )
-    return Loaded(kept, (pose, prior.focal, prior.focal_range), geoms, arm, free_world, free_prior)
+    tool_prior = None
+    if config.free_tool:
+        import dataclasses
+
+        tool_points = torch.isin(model[0], torch.tensor(tool_tree, dtype=model[0].dtype))
+        kept = dataclasses.replace(kept, tool=tool_points, tool_bodies=tuple(tool_tree))
+        mount = next((b for b in bodies if b.name == config.free_tool), None)
+        tool_prior = (
+            torch.eye(4, dtype=torch.float64)
+            if mount is None or mount.correction is None
+            else torch.tensor(mount.correction, dtype=torch.float64)
+        )
+    return Loaded(
+        kept, (pose, prior.focal, prior.focal_range), geoms, arm, free_world, free_prior,
+        tool_prior,
+    )  # fmt: skip
 
 
 def candidates(steps: int, config: SilhouetteConfig) -> list[int]:

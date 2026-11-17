@@ -806,6 +806,13 @@ rotations mostly 0.2-1.5°. abc-848 visible held-out wrists 19.8 → 14.8 px but
 wrist clicks 10.7 → 11.6 (n 15); abc-640 unchanged (held-out 17.8, fresh 13.7; n 9 each). Not
 written, not applied to molmoact2. Details in `priors/onboarding/i2rt__yam.md`.
 
+**YAM all-camera fresh click sets (2026-11-17, late afternoon).** Pre-registered rule: fresh random
+set, all-camera median ≤ 15 px with n ≥ 15. abc-848 10.7 px (n 25; held-out visible 17.0) passes.
+abc-640 12.3 px (n 15; held-out 13.2) passes. molmoact2 15.7 px (n 21; held-out 17.9) fails by 0.7 px,
+with a 90% bootstrap interval of 12.6-23.4. Nothing was fitted on these clicks. The fresh sets are
+the honest estimate: random episodes never used for a choice. Their bias is towards clickable,
+facing frames.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

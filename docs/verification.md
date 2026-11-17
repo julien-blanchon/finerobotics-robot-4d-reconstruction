@@ -820,6 +820,14 @@ within a run scatter 3.9 cm / 3.4° (median). The right base is already held. Ho
 top camera at the median of 5 sibling solves gives 15.1 px vs 18.2 px per episode on a separate
 fresh set (n 13). Not written: n is under 15 and 5 siblings is too few.
 
+**YAM molmoact2 held-per-run (2026-11-17, night).** Tested on 50 runs with up to 10-15 sibling
+light solves each and a robust inlier average. The gate holds 8 runs (strict) or 25 runs (loose).
+On a new fresh set (20 top-camera clicks in held runs, seed 2034) the result is: per-episode
+14.5 px, held 15.5 / 15.7 px. The mean falls from 17.5 to 14.8 px and the max from 60 to 24 px,
+but the median does not improve, so it was not written. Projected cost: 30 CPU-h to hold all 807
+runs, against 127 CPU-h for per-episode light solves. Light solves pinned to 4 cores take 13 s per
+episode, against 37 s unpinned. `limit_threads` now caps OpenCV at the user's thread count.
+
 ### Held-out push (2026-11-17)
 Scripts are in `/e/scratch/reformo/blanchon1/r4r-cache/verify/push/code/`. Fresh click sets are
 `verify/clicks/<family>__<dataset>.fresh-2026-11-17.json`. They cover random episodes never used by

@@ -6,6 +6,7 @@ Datasets are named by their delivery root, absolute or relative to `DELIVERY`
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections import Counter
 from dataclasses import dataclass
@@ -2027,12 +2028,24 @@ class Silhouette:
     # A body whose subtree is refit per setup with the camera (a second arm's base, e.g.
     # 'right_base_link'): written under the setup's `bodies`
     free_body: str = ""
+    # A body (name, e.g. a gripper's base) whose subtree slides along the body's own z by an
+    # offset fitted per setup with the camera (a gripper's distance from the flange: an adapter
+    # or a camera housing mounted or not): written under the setup's `bodies`
+    free_tool: str = ""
     # Fit from a second sample of episodes, disjoint from the first (agreement check; use
     # with `--report` and without `--write`)
     second_sample: bool = False
     # Also start from each seed's mirror across the table (180 deg about the vertical through the
     # robot's middle): for setups whose camera faces the robot from the other side
     mirror: bool = False
+    # Gate the per-episode scatter in pixels (the drawn robot's median displacement between an
+    # episode's own camera and the setup's) instead of the 3 cm centre distance: far cameras
+    scatter_px: float = 0.0
+    # Use the masks' robot probability (`segment --soft`): mask pixels sampled in proportion
+    soft_masks: bool = False
+    # Seedless: this many starts all around the robot (0.5-3 m, robot in view) instead of the
+    # priors' and neighbour setups' cameras (0: seeds as usual)
+    grid: int = 0
     # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
     report: Path | None = None
     # Stop after this many setups (0: all)
@@ -2085,7 +2098,12 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig(exclude=self.exclude, free_body=self.free_body)
+        config = silhouette.SilhouetteConfig(
+            exclude=self.exclude,
+            free_body=self.free_body,
+            free_tool=self.free_tool,
+            pass_scatter_px=self.scatter_px,
+        )
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()
@@ -2100,7 +2118,11 @@ class Silhouette:
                 self.select.write_text(json.dumps(chosen))
                 print(f"{name}: frames selected")
                 continue
-            masks = {} if self.masks is None else segment.read(self.masks / f"{name}.npz")
+            masks = (
+                {}
+                if self.masks is None
+                else segment.read(self.masks / f"{name}.npz", soft=self.soft_masks)
+            )
             loaded = {
                 e: silhouette.load(root, e, self.camera, config, masks.get(e))
                 for e in numbers
@@ -2123,14 +2145,22 @@ class Silhouette:
             ]
             free = self.free_focal or focal_range is None
             views = silhouette.stacked([x.frames for x in fitting], config)
-            if self.mirror:
-                starts = silhouette.mirrored(starts, views.now.reshape(-1, 3).mean(0))
-            fit = silhouette.fit(views, starts, free, config)
+            starts = _silhouette_starts(starts, views, focal, self.grid, self.mirror)
+            fit = silhouette.fit(
+                views,
+                starts,
+                free,
+                # Seedless starts: no departure prior (it would hold each start near itself)
+                dataclasses.replace(config, prior_weight=0.0) if self.grid else config,
+                perturb=not self.grid,
+            )
             # Each episode alone, refined from the setup's camera: how far apart they land
-            scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
+            scatter, scatter_px, scatter_tips = silhouette.scatters(
+                [x.frames for x in fitting], fit, config
+            )
             checked = scoring or fitting
             found = silhouette.scored(
-                [x.frames for x in checked],
+                [silhouette.with_tool(x.frames, fit.tool) for x in checked],
                 fit.pose,
                 fit.focal,
                 checked[0].geoms,
@@ -2138,7 +2168,7 @@ class Silhouette:
                 fit.body,
             )
             arms, spread = silhouette.arms_seen(
-                [x.frames for x in fitting + scoring],
+                [silhouette.with_tool(x.frames, fit.tool) for x in fitting + scoring],
                 fitting[0].arm,
                 fit.pose,
                 fit.focal,
@@ -2149,15 +2179,21 @@ class Silhouette:
                 found.precision < config.pass_precision
                 or found.iou < config.pass_iou
                 or (arms < 2 and spread < config.pass_spread)
-                or scatter > config.pass_scatter
+                or (
+                    scatter_px > config.pass_scatter_px
+                    if config.pass_scatter_px > 0
+                    else scatter > config.pass_scatter
+                )
             )
             took = time.perf_counter() - start
             print(
                 f"{name} ({len(runs[name])} episodes): precision {found.precision:.2f}, "
                 f"IoU {found.iou:.2f} on {found.frames} {'held-out' if scoring else 'fitted'} "
                 f"frames, {arms} arm(s) seen over {spread:.2f} of the diagonal, episodes "
-                f"{100 * scatter:.1f} cm from the setup's camera, "
-                f"focal {fit.focal:.0f} px, {took:.0f} s"
+                f"{100 * scatter:.1f} cm / {scatter_px:.1f} px from the setup's camera, "
+                f"focal {fit.focal:.0f} px, "
+                + ("" if fit.tool is None else f"tool {100 * fit.tool:+.1f} cm, ")
+                + f"{took:.0f} s"
                 + (" FLAGGED: read its overlay" if flagged else "")
             )
             values = {
@@ -2181,15 +2217,20 @@ class Silhouette:
                     "arms": arms,
                     "spread": round(spread, 3),
                     "scatter_cm": round(100 * scatter, 2),
+                    "scatter_px": round(scatter_px, 2),
+                    "scatter_tips_px": round(scatter_tips, 2),
+                    **({} if fit.tool is None else {"tool_cm": round(100 * fit.tool, 2)}),
                     "flagged": flagged,
                 },
             }
             block: JsonObject = {"cameras": {self.camera: values}}
-            if not flagged and (body := _fitted_body(fit, fitting[0], self.free_body)):
+            body = _fitted_bodies(fit, fitting[0], self)
+            if not flagged and body:
                 block["bodies"] = body
             if self.write:
                 _write_station(root, name, block)
-            _append_report(self.report, {"setup": name, **block})
+            # The report keeps a flagged setup's body too (scoring its camera needs it)
+            _append_report(self.report, {"setup": name, **block, "bodies": body or {}})
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
@@ -2300,6 +2341,18 @@ class Mount:
         print(message)
 
 
+def _silhouette_starts(seeds: list, views: object, focal: float, grid: int, mirror: bool) -> list:
+    """The starts of a setup's silhouette fit: `grid` seedless starts around the robot's
+    middle, else the seeds (and their mirrors across the table with `mirror`)."""
+
+    from r4r.rago import silhouette
+
+    middle = views.now.reshape(-1, 3).mean(0)  # type: ignore[attr-defined]
+    if grid:
+        return silhouette.grid(middle, focal, grid)
+    return silhouette.mirrored(seeds, middle) if mirror else seeds
+
+
 def _setup_sample(episodes: list[int], count: int, second: bool) -> list[int]:
     """`count` episodes spread over a setup; with `second`, as many from the rest (disjoint)."""
 
@@ -2317,6 +2370,37 @@ def _append_report(path: Path | None, record: JsonObject) -> None:
     if path is not None:
         with path.open("a") as out:
             out.write(json.dumps(record) + "\n")
+
+
+def _fitted_bodies(fit: object, first: object, command: Silhouette) -> JsonObject:
+    """The `bodies` block of a silhouette fit: its `free_body` correction and `free_tool`
+    offset, each when fitted (empty without either)."""
+
+    return {
+        **(_fitted_body(fit, first, command.free_body) or {}),
+        **(_fitted_tool(fit, first, command.free_tool) or {}),
+    }
+
+
+def _fitted_tool(fit: object, first: object, name: str) -> JsonObject | None:
+    """The `bodies` block of a silhouette fit's `free_tool` offset: the priors correction
+    `C' = C @ T(0, 0, s)` (the body slid by `s` along its own z, `parent_from_body = offset @ C`),
+    or None without one."""
+
+    import torch
+
+    offset, prior = fit.tool, first.tool_prior  # type: ignore[attr-defined]
+    if offset is None or prior is None:
+        return None
+    slide = torch.eye(4, dtype=torch.float64)
+    slide[2, 3] = offset
+    return {
+        name: {
+            **pose_fields(prior.double() @ slide),
+            "position_range": 0.0,
+            "orientation_range_deg": 0.0,
+        }
+    }
 
 
 def _fitted_body(fit: object, first: object, name: str) -> JsonObject | None:

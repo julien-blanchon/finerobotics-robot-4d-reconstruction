@@ -2273,6 +2273,34 @@ same kind of frame.
 The per-dataset details are in each record. Crops, clicks and scores are in
 `/e/project1/reformo/blanchon1/archives/facing-recheck-2026-11-17.tar`.
 
+### Facing-frame re-check, second batch (2026-11-18)
+
+The passing datasets never checked on facing frames, in hours order. Per dataset: fresh episodes
+by `clicks sample` (seed 1118), excluding every episode of an earlier click set; reconstructed
+with main's priors (a9a9c0b, `--uncalibrated nan`); `clicks make --facing`, scene view only (G2:
+top_head, `--views 3`); read blind with `r4r.viz.reader` (`pass1` full frame, `pass2` zoom,
+nothing drawn), then the check pass (`check`, ok / moved / off / skip). A blind reader can name
+a visible tip but not always its arm, so each checked click is scored against both arms at that
+frame and the nearer one is kept (`experiments/status/facing_score.py`; the own-arm median is
+listed beside it). Errors at 512 px wide. Archive: `/e/project1/reformo/blanchon1/archives/facing-recheck-2-2026-11-18.tar`.
+
+| dataset | h | earlier | targets read / checked (ok, moved, skip) | nearer arm: n / median / p90 / > 30 px | own arm median | verdict |
+|---|---|---|---|---|---|---|
+| realsource-world (head) | 341 | 14.0 (27) | 11 / 6, 3, 5 | 9 / **11.5** / 38.1 / 11 % | 27.5 (4 of 9 clicks were on the other arm) | **holds** |
+| agibot-world g2-cohort-02 (top_head) | 198 | 8.3 (10) | 7 / 3, 2, 10 | 5 / **17.0** / 32.8 / 20 % | 17.0 | **not confirmed** (n 5: most facing tips hidden in top_head) |
+| open-x-embodiment language-table | 196 | 9.3 (12) | 15 / 13, 2, 0 | 15 / **7.1** / 24.6 / 7 % | 7.1 | **holds** |
+| rw-rl r1lite, 5 datasets pooled (camera_top) | 165 | 14.1 (10, pooled) | 7 / 7, 0, 5 | 7 / **10.9** / 19.3 / 0 % | 10.9 | **holds, thin** (1-3 per dataset) |
+| dreamdojo-gr1 whole-body (ego) | 88 | 15.0 (10) | 13 / 7, 4, 4 | 11 / **19.9** / 40.0 / 27 % | 19.9 | **fails** (close) |
+| robocoin lane103 (cam_head_rgb) | 62 | 15.0 (7) | 14 / 6, 1, 8 | 7 / **31.2** / 38.4 / 57 % | 31.2 | **fails** |
+| robomind agilex-real (camera_front) | 59 | 12.8 (10) | 12 / 9, 0, 6 | 9 / **13.1** / 33.6 / 22 % | 19.9 | **holds, borderline** (n 9) |
+
+- *Holds:* language-table (clean, n 15), realsource-world and agilex-real (with long tails: 1 of
+  9 and 2 of 9 clicks over 30 px), the r1lite datasets on a thin pooled set.
+- *Fails:* lane103 (every right-arm click 22-41 px off on a reaching gripper; the older 7 clicks were
+  near rest) and dreamdojo whole-body (3 of 11 over 30 px, the hands reaching across the table).
+- *Unresolved:* g2-cohort-02; its top_head rarely shows a facing tip unoccluded. Its 8.3 px rests on
+  an older set of 10 clicks on 5 episodes.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

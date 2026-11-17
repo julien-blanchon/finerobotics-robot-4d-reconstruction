@@ -136,6 +136,9 @@ class SilhouetteConfig:
     free_body: str = ""
     prior_body_position: float = 0.15
     prior_body_deg: float = 15.0
+    # Weight of the body and tool priors (kept when the camera's departure prior is off, as for
+    # seedless `grid` starts)
+    prior_body_weight: float = 0.05
     lr_body: float = 0.002
     # A body (name) whose subtree slides along the body's own z by a fitted offset per setup
     # (a gripper's distance from the flange), the offset's bound and prior (m), learning rate
@@ -822,7 +825,7 @@ def _descend(
             spread = spread + (body[0].norm(dim=-1) / math.radians(config.prior_body_deg)) ** 2
         if slide is not None and fit_tool:
             spread = spread + (tool() / config.prior_tool) ** 2  # type: ignore[operator]
-        return config.prior_weight * spread
+        return config.prior_body_weight * spread
 
     def camera() -> tuple[Tensor, Tensor, Tensor]:
         rotation = rotation0 @ se3.so3_exp(turn).mT

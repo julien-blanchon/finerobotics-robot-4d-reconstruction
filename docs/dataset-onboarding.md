@@ -59,7 +59,7 @@ What exists to get each quantity, what it costs, and where it is known to fail (
 | ✅ clicks → `r4r rig --picks` / hand PnP | robot points in a frame | once per dataset or a few setups | never per episode or per setup at scale |
 | ✅ `r4r picks` (RoMa v2 keypoint transfer) | clicked points carried from a calibrated frame to new episodes, no new clicks | per setup | ~5.6 cm median, ~20 % failures on SynGrasp; best for small scene changes |
 | 🧪 silhouette refinement (SAM 3 masks + projected mesh, `sam3-overlay` env) | a per-setup static camera | setup | lane02 43 → 23 px, 5b28 46 → 19 px; fails on clutter; meshes in the solve only here |
-| ✅ `r4r mount` (DINO part offsets pooled per setup, `rago/parts.py`) | a small mount rotation (≲ 5°) per setup / robot unit, for a moving or static camera that sees the robot's own parts | setup | no clicks, no meshes in a solve; HSR heads 21.7 → 15.8 px held-out (46/50 units); roll not fitted; [how](#a-mount-per-setup-from-the-robots-parts-r4r-mount) |
+| ✅ `r4r mount` (DINO part offsets pooled per setup, `rago/parts.py`) | a small mount rotation (≲ 5°) per setup / robot unit, for a moving or static camera that sees the robot's own parts | setup | no clicks, no meshes in a solve; HSR heads 21.7 → 15.8 px held-out (46/50 units), a second held-out set 18.4 → 17.4 px (n 27; one robot generation worse: check the bias groups on clicks); roll not fitted; [how](#a-mount-per-setup-from-the-robots-parts-r4r-mount) |
 | 🧪 DINO part keypoints per episode | per-episode pixel error and a small rotation correction | episode | G1 head yaw; per episode too noisy on HSR (pool per setup instead) |
 | 🧪 geometric setup clustering (DINO + homography on background) | placements regardless of background | dataset | to replace thumbnail distance |
 | 🧪 rest-pose template | camera shift per period from the robot at rest | period | HABIT: 139 periods |
@@ -366,7 +366,8 @@ r4r mount $A --report mount.json --write         # 3. refit from the cache (CPU)
 
 - Before you start: the description and the dataset mount must hold on average. Check them
   first with held-out clicks over several setups: the method measures each setup against the
-  group's average.
+  group's average. Score the written stations per bias group on held-out clicks of several
+  setups. On HSR, hsrb gained (23.0 → 17.4 px) while hsrc lost (15.5 → 19.8 px).
 - **Write the setup key first.** Writing a station needs the key in the episodes table
   (`station.<camera>`). HSR's key is its `hsr_id`.
 - **`--bodies`**: the parts whose shift is measured (name substrings): the distal ones

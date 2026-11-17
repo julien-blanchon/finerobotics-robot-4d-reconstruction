@@ -137,6 +137,42 @@ def _files(sources: Sequence[Path]) -> Iterator[Path]:
                     yield Path(folder) / name
 
 
+def missing_data(root: Path) -> set[int]:
+    """Episodes whose data or video files are not in the delivery (a partial download): a
+    random draw skips them. Reads `meta/episodes` (each file's chunk and index) and
+    `meta/info.json` (the path templates)."""
+
+    import pyarrow.parquet as pq
+
+    info = json.loads((root / "meta" / "info.json").read_text())
+    videos = [k for k, f in info.get("features", {}).items() if f.get("dtype") == "video"]
+    # (meta columns prefix, path template, extra template fields)
+    files = [("data", info["data_path"], {})]
+    files += [(f"videos/{k}", info.get("video_path", ""), {"video_key": k}) for k in videos]
+    missing: set[int] = set()
+    present: dict[str, bool] = {}
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        names = set(pq.read_schema(path).names)
+        columns = ["episode_index"] + [
+            f"{prefix}/{c}" for prefix, _, _ in files for c in ("chunk_index", "file_index")
+        ]
+        table = pq.read_table(path, columns=[c for c in columns if c in names])
+        values = {c: table.column(c).to_pylist() for c in table.column_names}
+        for i, episode in enumerate(values["episode_index"]):
+            for prefix, template, extra in files:
+                chunk = values.get(f"{prefix}/chunk_index")
+                index = values.get(f"{prefix}/file_index")
+                if not template or chunk is None or index is None:
+                    continue
+                name = template.format(chunk_index=int(chunk[i]), file_index=int(index[i]), **extra)
+                if name not in present:
+                    present[name] = (root / name).exists()
+                if not present[name]:
+                    missing.add(int(episode))
+                    break
+    return missing
+
+
 def pick_order(count: int, seed: int, used: set[int]) -> list[int]:
     """Every episode not in `used`, in a random order fixed by `seed` (the first is the pick;
     the next ones replace it when it cannot be shown)."""

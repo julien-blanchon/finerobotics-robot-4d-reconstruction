@@ -483,6 +483,37 @@ Results on in-sync held-out clicks (median px, n):
   --camera top_head` has run over the whole dataset, which has not been done yet (~5 GPU-h
   occupancy, above). Its wrist views of the other arm stay at ~30 px.
 
+**OpenNeoData per-setup third views (2026-11-16, openneo3).** Held-out clicks on setups placed
+without clicks, one or two fingertips per setup (`/e/scratch/reformo/blanchon1/r4r-cache/onboarding/openneo3/`):
+
+| dataset | method | setups | n | median px | verdict |
+|---|---|---|---|---|---|
+| arx5 | gripper shift test (light third views) | 6 | 7 | best shift +1 cm (24.1 → 24.0) | gripper right, no change |
+| arx5 | light route with ARROW focals held (272-437 px) | 8 | 5 | 24.1 → 32.3 | worse, reverted |
+| arx5 | `r4r station --seeds 4 --focal-std 0` (passed fit check) | 10 | 19 | 20.8 (first 3 setups 10.1, next 7 21.5) | fail, not written |
+| arx5 | same setups, wrist views of the other arm | 5 | 5 | 42.1 | fail |
+| ur5e | `r4r picks` + picks-only solve, focal 362 held (accepted by residual) | 7 | 9 | 35.2 | fail, not written |
+| ur5e | same, focal free (354-608 px) | 3 | 6 | 30.5 | fail |
+| ur5e | same, auto-19980 | 1 | 8 | 21.2 (TCP +2 cm → 11.2) | fail |
+
+The fit check (epipolar < 4 px) and the pick residuals (2-4 px) do not predict the held-out
+error. ur5e's transferred picks sit on the base and shoulder, far from the gripper; arx5's
+`r4r station` passes depend on the seed. No hours added: arx5, arx5-single and ur5e ship
+wrists (arx5, arx5-single), end effectors and state on every episode, the third view NaN
+outside ur5e's stack-cups-reversely-A.
+
+**Silhouettes on OpenNeoData (2026-11-17, openneo3 takeover).** `r4r silhouette` with SAM 3
+masks, same held-out clicks (`priors/onboarding/arx__x5.md`, `ur__ur5e.md`, sections 2026-11-17):
+
+| dataset | setups | passing (IoU >= 0.5) | clicks on passing setups | all clicks | verdict |
+|---|---|---|---|---|---|
+| arx5, focal free | 18 | 13 | 16.2 px (n 19, p90 27) | 16.4 px (n 24) | at the line, not written |
+| arx5, focal 500 held | 18 | 13 | 19.3 px (n 19) | 17.2 px (n 24) | not written |
+| ur5e, from picks seeds, focal 362 | 8 | 0 (IoU 0.27-0.48) | — | 42.9 px (n 9), 40.6 px (n 6) | fail: real gripper unlike the drawn one |
+
+No hours added: arx5 third view NaN outside its 8 rig setups (24 px), ur5e outside
+stack-cups-reversely-A, arx5-single everywhere.
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

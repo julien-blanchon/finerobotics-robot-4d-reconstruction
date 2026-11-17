@@ -16,8 +16,11 @@ the pose is and what it is, in the priors' `ik` block:
 - `position`: three state columns (x, y, z), or `{"value": v}` for a component the dataset
   does not record (a planar pusher's height); times `scale` (to metres).
 - `orientation` and `rotation`: the columns and their kind: `rpy` (roll, pitch, yaw;
-  `R = Rz(yaw) Ry(pitch) Rx(roll)`), `quat_xyzw`, `quat_wxyz`, `rotvec` (axis-angle), or
-  `fixed` with no columns and the constant `value` (w, x, y, z).
+  `R = Rz(yaw) Ry(pitch) Rx(roll)`), `euler_<seq>` (SciPy's sequences: `euler_xyz` is `rpy`,
+  `euler_XYZ` is `Rx Ry Rz`), `quat_xyzw`, `quat_wxyz`, `rotvec` (axis-angle), `matrix` (nine
+  columns, row by row), `rot6d` (the first two columns of the matrix, orthonormalised;
+  `rot6d_rows`: its first two rows), or `fixed` with no columns and the constant `value`
+  (w, x, y, z).
 - `frame`: the record's frame in the description: a pose on `body` (default: the world).
 - `body` and `tool`: the recorded end-effector frame is `tool` (position, orientation w x y z)
   in `body`'s frame. Check it against forward kinematics of a dataset that has both.
@@ -50,14 +53,18 @@ from r4r.rago.kinematics import forward_kinematics
 from r4r.rago.robot import compile_model, load_robot
 
 if TYPE_CHECKING:
-
     from torch import Tensor
 
     from r4r.data.priors import JsonObject
     from r4r.rago.robot import Robot
     from r4r.types import Mat4x4
 
-type RotationKind = Literal["rpy", "quat_xyzw", "quat_wxyz", "rotvec", "fixed"]
+# `euler_<seq>`: three angles about the axes of `seq`, SciPy's convention (lower case
+# extrinsic: `euler_xyz` is `rpy`; upper case intrinsic: `euler_ZYX` is the same rotation)
+type RotationKind = (
+    Literal["rpy", "quat_xyzw", "quat_wxyz", "rotvec", "matrix", "rot6d", "rot6d_rows", "fixed"]
+    | str
+)
 
 # Episodes solved together in one batch
 BATCH = 2048
@@ -143,11 +150,34 @@ def recorded_rotation(values: Tensor[[int, int]], arm: IkArm) -> Tensor[[int, 3,
     if arm.rotation == "rpy":
         roll, pitch, yaw = values.unbind(1)
         return _about("z", yaw) @ _about("y", pitch) @ _about("x", roll)
+    if arm.rotation.startswith("euler_"):
+        return euler_rotation(values, arm.rotation.removeprefix("euler_"))
+    if arm.rotation == "matrix":
+        return values.reshape(-1, 3, 3)
+    if arm.rotation in ("rot6d", "rot6d_rows"):
+        first = torch.nn.functional.normalize(values[:, :3], dim=1)
+        second = values[:, 3:6] - (first * values[:, 3:6]).sum(1, keepdim=True) * first
+        second = torch.nn.functional.normalize(second, dim=1)
+        columns = torch.stack((first, second, torch.linalg.cross(first, second)), 2)
+        return columns if arm.rotation == "rot6d" else columns.transpose(1, 2)
     if arm.rotation == "rotvec":
         return se3.so3_exp(values)
     if arm.rotation == "quat_xyzw":
         values = values[:, [3, 0, 1, 2]]
     return se3.quaternion_to_matrix(values / values.norm(dim=1, keepdim=True))
+
+
+def euler_rotation(angles: Tensor[[int, 3]], sequence: str) -> Tensor[[int, 3, 3]]:
+    """Rotations from Euler `angles` (rad, in `sequence` order), SciPy's convention: a lower
+    case sequence turns about the fixed axes (`xyz`: `Rz(c) Ry(b) Rx(a)`), an upper case one
+    about the moving axes (`XYZ`: `Rx(a) Ry(b) Rz(c)`)."""
+
+    assert len(sequence) == 3 and (sequence.islower() or sequence.isupper()), sequence
+    turns = [
+        _about(axis.lower(), angle) for axis, angle in zip(sequence, angles.unbind(1), strict=True)
+    ]
+    first, second, third = turns if sequence.isupper() else turns[::-1]
+    return first @ second @ third
 
 
 def _about(axis: str, angle: Tensor[[int]]) -> Tensor[[int, 3, 3]]:

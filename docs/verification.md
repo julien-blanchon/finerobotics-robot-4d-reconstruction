@@ -360,15 +360,46 @@ wrong ones can be replaced by another record from the same day. Scripts and resu
   the click-labelled cameras, 17 of 17 found, 2 of 21 false. Held-out clicks with the new picks
   (each click's jaw projected through the kept or chosen pose on the record shards): 6.7 px
   median (2.1 %, n 33; earlier 9 episodes 6.7, new 12 episodes 6.8), as before.
-- *Full run* (started 2026-11-17 01:58 on jpbl-s02-01, 8 single-thread workers in tmux
-  `droid-full`, `droid-ext/full/fullrun.sh`; no Slurm). Measured on the first 16 blocks
-  (7,991 episodes, 43 h): 1.67 CPU-s per episode for the screen (median 0.37) and ~0.03 for the
-  fast-route reconstruction, i.e. ~45 CPU-hours in all; ~2,500 s wall per 500-episode block at
-  the ~35 % of a core each worker gets on the loaded node (load 200-500). So far: 69 % of
-  exterior cameras kept, 22 % replaced, 9 % NaN; both exteriors calibrated in 84 % of episodes
-  (projected 431 h of 512), at least one in 97 % (496 h), 32 % of episodes with a replaced
-  exterior and 16 % with one flagged NaN. Remaining at that point: 176 blocks, ~42 CPU-hours,
-  ~15 h wall at the same share. `droid-ext/full/progress.py` summarises the blocks written.
+- *Full run* (2026-11-17 01:58-15:54, jpbl-s02-01, 8 single-thread workers; no Slurm): all
+  192 blocks, 95,523 episodes screened, **45.0 CPU-h** (screen 44.2, fast-route
+  reconstruction 0.7; 1.69 CPU-s per episode). Applied to `priors/droid/droid.episodes.parquet`
+  (41,567 camera rows replaced, 17,653 NaN) and through the episode map to
+  `robointer-droid.episodes.parquet` (41,553 / 17,636). Exterior cameras: 69.1 % kept,
+  21.7 % replaced, 9.2 % NaN; episodes: 31.8 % with one replaced, 15.6 % with one NaN.
+  **Coverage: both exteriors calibrated in 84.4 % of episodes (432 h of 512), at least one in
+  97.1 % (497 h).**
+- *Held-out clicks on the committed tables* (`r4r-cache/onboarding/franka-real/droid-ext/main_rescore/`):
+  DROID 6.5 px (earlier 9 episodes, n 18) and 6.8 px (12 new, n 16; 4 clicks on NaN
+  cameras), **6.7 px together (2.1 % of 320, n 34)**; robointer-droid on the same episodes
+  through the map gives the same numbers. **RoboInter clicked directly** (10 fresh episodes, none
+  used by DROID's sample or click sets, `verify/clicks/robointer-droid__robointer-droid.json`):
+  **8.5 px median (2.7 %), p90 15.3, n 10**; one 47 px click (58184 exterior 2, a kept record
+  the screen read at under 15 px); 9 of 10 at 1.5-11.7 px.
+- *External references (validation only, nothing written into the priors;
+  `droid-ext/compare_refs.py`).* DROID-3D (DepthWorld; gated, read with the user's existing
+  access; reduced to `droid3d/droid3d_ext.parquet`) covers 71,006 episodes; PointWorld-DROID
+  (NVIDIA research licence; `pointworld/pointworld_ext.parquet`) 33,190 of ours. Per camera
+  against each (within 2 cm and 2°; within 5 cm and 5°; over 10 cm):
+
+  | camera class | DROID-3D | PointWorld |
+  |---|---|---|
+  | records before the repair, all | 34 % / 62 % / 24 % | 33 % / 61 % / 24 % |
+  | kept | 49 % / 89 % / 5.9 % (median 1.4 cm, 1.9°) | 47 % / 86 % / 6.7 % |
+  | replaced: the old record | 0.3 % / 1.7 % / 68 % (15.7 cm, 17.9°) | 0.2 % / 1.3 % / 66 % |
+  | replaced: our pick | 37 % / 78 % / 8.3 % (2.0 cm, 2.2°) | 33 % / 75 % / 9.2 % |
+  | written NaN: the old record | 1.4 % / 7.0 % / 52 % (10.5 cm) | 0.9 % / 4.2 % / 56 % |
+  | repaired table, all | 46 % / 86 % / 6.5 % | 44 % / 83 % / 7.3 % |
+
+  Both independent references put the replaced and NaN records far off and our picks near
+  theirs, so the classes line up with the large disagreements. The 2 cm / 2° share stays
+  near 50 % even for kept records: the references disagree with each other and with DROID's
+  records at that level (their own stated accuracy is ~5 mm / 0.4° for DROID-3D's ChArUco check).
+- *NaN rescue from PointWorld (validation only).* Of the 17,599 NaN cameras, 4,075 (23 %)
+  have a PointWorld pose; 3,581 of them pass the same motion gate (88 %, i.e. 20 % of all NaN
+  cameras; 0.2 CPU-s each). Held-out clicks on 10 random rescued cameras (episodes 47282 91345
+  6281 19973 65384 65091 95538 42406 81352 80206; 4 not clickable): **13.2 px median (4.1 %),
+  n 6**, two at 30-32 px. Not at the bar on this small set; not adopted. The licence question
+  is the user's.
 - *Vertical-motion blind spot* (18496 exterior 1, 29119 exterior 1): not fixed. Tried:
   - the motion check on the gripper's bodies only: no separation (18496's wrong pick 4 px,
     its best candidate 13 px; 74644's right pick 48 px);
@@ -1018,6 +1049,126 @@ Work files are in `r4r-cache/report-2026-11-17/lanes/`.
   right_front targets show the jaws hidden or at the frame edge (6 of 20 were clickable). The
   overlay of episode 81 after the change is unchanged at rest.
 
+## Recorded end-effector poses against forward kinematics (`r4r fkcheck`, 2026-11-17)
+
+`r4r fkcheck DATASET` (`src/r4r/fkcheck.py`, priors `ee_record`, `--block` for a draft) runs on
+8 episodes spread over the dataset, ~150 samples each, CPU only, 1-5 min per dataset. Per arm
+it reports:
+- a model test: the rotation between two frames, recorded against FK, independent of the
+  record's frame and tool;
+- residuals with the block as written;
+- the record's frame and the tool fitted, under a Cauchy loss; `frame_scope: episode` gives
+  one frame per episode;
+- joint-zero offsets: posterior std, identifiability, agreement between 3 groups of
+  episodes;
+- per-episode residuals and the record lag (±1 frame).
+
+The synthetic tests (`tests/test_fkcheck.py`) recover ±2°/1.5° offsets to 0.02°, the frame
+and the tool to 0.1 mm, one frame per episode, and position-only records. Blocks and logs are
+in `/e/scratch/reformo/blanchon1/r4r-cache/verify/fkcheck/` (scratch refused new files late on
+the 17th; later logs are in `/e/project1/reformo/blanchon1/tmp/fk/`).
+
+A recorded pose that is the controller's own FK confirms the joint map and the vendor model,
+not the robot. Medians are after the frame and tool fit, in mm and deg.
+
+**Exact (< 1 mm), `ee_record` written to the priors where marked (w)**
+
+| dataset | arms | record | median | notes |
+|---|---|---|---|---|
+| xvla-soft-fold (w) | Piper link6 in base_link | quat xyzw | 0.06 / 0.014 | with the priors' firmware zero (±2.04°): without it 2.6 mm and j2 +2.04 ± 0.01, j3 −2.05 ± 0.01, groups within 0.03° |
+| robocoin lane02 (w), lane21 (w), lane104 (w), lane112 (w) | Piper link6 | rpy | 0.02-0.11 | per-episode or dataset firmware zero as written |
+| robocoin lane05 (w), lane08 (w), lane14 (w) | Piper link6 in the root, tool turned 90° about z | `eef_sim_pose` rpy | 0.2-0.5 | `eef_sim_pose` is the vendor's FK |
+| interndata-m1 agilex-dual-arm | Piper link6, tool 90° | quat wxyz | 0.05-0.3 | the right arm's record matches at lag +1 (0.02 mm) |
+| robocoin lane01 Kuavo (w) | `zarm_*7_end_effector` in the root | position only | 0.06 / 0.09 | 3-5 of 8 episodes are 5-91 mm off on one arm (state and record disagree there) |
+| robocoin lane00 RealMan (w), lane111 | `*_Link_7` in `*_base_link`, tool −22.8 mm z | rpy | left 0.03; right 1.8 → 0.02 with `r_joint5` +0.72 | lane111's record frame is turned 45° about y |
+| robocoin lane06 AgiBot G1 | `arm_*_link7`, one frame per episode | quat xyzw | 0.01-0.28 | the record is in a frame that moves between episodes (391 mm, 16°) |
+| agibot-world g1-cohort-04 | `arm_*_link7`, frame 0.30 m above base_link | quat xyzw | 0.00 | the controller's FK; the frame matches the cameras' base |
+| rw-rl g2 | `arm_*_link7` in `arm_base_link`, tool 95 mm, 180° | quat xyzw | 0.00 | the controller's FK |
+| rw-rl r1lite, galaxea-open-world r1-lite | `*_arm_link6` in `torso_link3` | quat xyzw | 0.00-0.24 | rw-rl: tool 81.5 mm |
+| droid (w), robointer-droid (w) | panda_link8 | rpy | 0.00 | the controller's FK |
+| habit | fr3_link8, tool turned 180° | rpy | 0.00 | |
+| robomind2 dual-franka-real (w) | panda_link8 | quat xyzw | 0.07-0.16 | |
+| robomind2 dual-ur5 (w) | tool0 in UR's base (base_link turned 180° about z) | position only | 0.23 | the recorded quaternions are not usable (model test p90 3°) |
+| openneodata arx5 | X5A link6, tool +142.6 mm x | rot6d (columns) | 0.3-0.4 | |
+| lingyu sort_desk_items | `*_ee` in `*_shoulder_base` | quat xyzw | 0.03-0.11 | |
+| molmobot franka-15.15 (w), syngrasp-1b (w), interndata-m1 franka-robotiq, maniskill-sim | panda | quat | 0.00-0.12 | maniskill: one frame per episode (base placed up to 55 mm apart) |
+| groot unitree-g1 | wrist_yaw_link | quat wxyz | 0.32 as written (p90 3 mm) | |
+
+**Systematic offsets found**
+
+| dataset | finding | fit | decision |
+|---|---|---|---|
+| robomind agilex-real (ARX X5A) | j3 +0.89 / +0.89°, j4 −0.83 / −0.83° on both arms; record frame 185 mm from base_link | 0.65 → 0.24 mm; std 0.02-0.03°, 3 groups within 0.15° | Not written: held-out clicks (16) 21.4 → 22.6 px (scene 14.4 → 16.5). The static camera was rigged under the old zero, so a camera refit would decide |
+| robocoin lane00 and lane111 RealMan | right arm `r_joint5` +0.72°, both lanes, groups within 0.04° | 1.8 → 0.02 mm (lane00), 0.58 → 0.01 mm (lane111) | Not written: no held-out clicks on these lanes (wrists and head uncalibrated) |
+| interndata-a1-sim agilex-split-aloha | Piper firmware zero (j2 +2.05 / +1.99°, j3 −2.05 / −1.99°) in the simulator too | 2.5-3.3 → 0.2-0.3 mm | Not written: the per-episode hand mounts in its episodes table come from FK under the current zero and would have to be rebuilt |
+| robocoin lane07 | 6 of 8 sampled episodes record the old Piper zero, while the priors hold the firmware zero for the whole dataset | as written 10 mm on those, 0.1 mm on episodes 2311 and 2670 | Needs lane02's per-episode classification (`offset.*` in the episodes table) |
+| open-x utokyo-xarm-pick-and-place | the record leads the joints by one frame | lag 0: 1.6 mm (p90 55); lag +1: 0.04 mm | Recorded only |
+
+**Not checked to < 1 mm**
+
+| dataset | why |
+|---|---|
+| robocoin airbot-mmk2 | `eef_sim_pose` rpy fits best (model test 0.04°), but 0.75-0.96 mm median, p90 3 mm, and no consistent offset |
+| robomind2 agilex-81e5 | record rotations unusable (model test p90 88°); position only 0.7 / 1.3 mm, p90 5-10 mm, with many glitches |
+| robocoin lane103 aloha | rotations match (model test 0.02°); positions are in a frame that changes within episodes |
+| openneodata aloha | known: the record negates joint 1 (field notes); 21 mm |
+| airoa-moma-5k HSR | record in the map frame of a moving base: 6.5 mm median with one frame per episode, p90 60 mm; model test p90 1.4° |
+| actionnet GR1-T1 | hands 1.4-1.8 mm (p90 7-9), head 0.09 mm (record 0.49 m below `head_pitch_link`) |
+| g1-childrens-table | `ee_state` is not FK of `wrist_yaw_link` in any frame tried (model test 4-6°); partial delivery (10 episodes) |
+| fetchman, lingyu fold_towel_into_box | partial deliveries: the sampled episodes' data files are missing |
+| robomind franka-sim, robomind2 agilex-5b28 / mobile / ark | the record is constant, all zero or has no rotation (earlier notes) |
+
+**Lessons**
+- A least-squares fit over pooled episodes is dragged by episodes on another convention.
+  Kuavo looked like 5-11 mm until the Cauchy loss; it is 0.06 mm on most episodes and far off
+  on a few. The per-episode residuals now show those episodes.
+- A joint zero that the record measures exactly can still lose on clicks. The calibrated
+  cameras absorbed the old zero (ARX: +1.2 px).
+- Equal and opposite offsets on two parallel joints (Piper j2/j3, ARX j3/j4) leave the
+  end-effector rotation unchanged. The model test cannot see them; positions can.
+
+## Fisheye support audit (2026-11-17)
+
+**Models.** Two radially symmetric lenses (`r4r.geometry.camera`): pinhole with OpenCV radial
+k1-k3, and Kannala–Brandt k1-k4 (`fisheye`; all zero = equidistant). Every render path reads them:
+reconstruct, the light route, `checks/render.py` (and parts, candidates, perturb), overlays,
+`r4r show`/`preview`, clicks (`cv2.fisheye.projectPoints`), `r4r mount`. The exception was
+`r4r silhouette` (centred ideal pinhole): now fixed by warping a fisheye's masks into that
+pinhole (`rago/virtual.py`).
+
+| dataset | camera | lens in the priors | status |
+|---|---|---|---|
+| AgiBot G2 (g2-cohort-01..03, rw-rl g2) | head fisheyes | KB from upstream | recorded lens confirmed by `r4r lines` from zero: within 0.1-1.3 px up to 1.5 rad (equidistant: 6-19 px off) |
+| AgiBot G1 (g1-cohort-04, robocoin lane06) | head/back fisheyes | KB from upstream | confirmed: within 0-2.3 px up to 1.2 rad, 4.9 px at 1.5 |
+| ActionNet (GR1-T1) | head `top` | recorded fx, equidistant | `r4r lines` k1 0.030, k2 −0.008 written; clicks 19.9 → 20.1 px (n 14), lens not the error (`fourier__gr1t1.md`) |
+| airoa-moma-5k (HSR) | hand | KB refined by a rig: [−0.19, 0.14, 0.05, −0.05] | lines give [0.02, −0.04]: 7-10 px apart at 0.6-0.9 rad, and the rig's lens folds back past ~1.3 rad. Unresolved: needs hand-view clicks |
+| LingYu (ta2) | head; wrists | head equidistant held (fitted focal); wrists unknown KB | not measured here |
+| Full Folding | base (static, per episode) | fisheye, focal 260 guessed | still uncalibrated; the silhouette route now accepts its lens, the focal is still unknown |
+| FetchMan (G1 sim) | head | OpenCV fisheye from the simulator | exact |
+| abc-130k OAK stations, sharpadex, rw-rl-hil R1 Lite | wrists / tops | KB fitted (upstream rational models, rigs) | unchanged |
+
+**Silhouette warp, one OAK fisheye station** (abc-640 station 16 `top`, KB lens from upstream, the
+rig's camera written and ready on priors as the reference). `r4r silhouette` from that camera
+(6 fit + 2 held episodes, background-subtraction masks, focal free as in the priors), scored by
+the distance to the rig camera: **warped 9.6 cm / 1.3°, focal 284 px; pinhole as before
+15.9 cm / 4.3°, focal 255 px** (written 226 px). Both runs are flagged (IoU 0.48 / 0.52,
+scatter 1.3 cm / 2.0 cm): the free focal trades with the distance either way. The warp removes
+most of the rotation error; a fisheye station still needs its focal held and SAM masks.
+(`r4r-cache/verify/fisheye/silwarp.py`.)
+
+**Gaps left.**
+- No tangential or rational terms (OAK's 8-14 coefficient models are refitted as KB), no
+  unified/double-sphere model (none of the lenses here exceeds 180°).
+- The principal point is never fitted (recorded or the image centre); the silhouette fit still
+  centres it for plain pinholes.
+- The focal is not identifiable from straight lines once a coefficient is free (synthetic: 5 %
+  off at 3.5 σ; 24 % off with an unmodelled k2): `r4r lines` holds it.
+- No distortion fit from the robot silhouette over many frames; a static fisheye's lens comes
+  only from records, rigs with a moving camera, picks or straight lines.
+- The silhouette warp drops the field past 65° off-axis.
+- Pinholes with visible barrel distortion and no coefficients: DreamDojo GR1 ego, OpenArm
+  high-quality-folding, AgiBot X2W raw ZED wrists (candidates for `r4r lines`).
+
 ## Render-to-image keypoints pilot (2026-11-17): not adopted (lane02, arx5 per episode and per setup)
 DepthWorld DROID-3D calibration (arXiv 2610.08780, App. B.1) on robocoin lane02's cam_high_rgb,
 9 held-out click episodes in 8 silhouette-fitted setups (none in its setup's fit), 3 kept frames
@@ -1419,6 +1570,106 @@ Scripts, the per-target scenes and the result tables (not in the repo):
 `res/dino_parts_rows.parquet` hold the results in the shared eval schema).
 
 
+## AgiBot sync flags: windowed time offsets, the G2 lag and a fresh G1 sample (2026-11-17)
+
+`r4r check` flags ~21 % of G1 cohort-04 and ~29 % of G2 cohort-01 episodes as state/video
+mismatched (24 % / 29 % of frames). A constant lag was ruled out on G1 earlier. This pass asks
+whether a per-episode or piecewise time offset would rescue them, and confirms the G1 numbers on a
+fresh sample. CPU only, except `r4r correct` (one GPU slot). Scripts and results:
+`/e/scratch/reformo/blanchon1/r4r-cache/report-2026-11-17/syncwin/` and `.../g1fresh/`
+(`experiments/syncwin/` in the repo).
+
+**Windowed offsets** (`r4r.checks.windows`, after SyncHeC, arXiv 2611.02999). Signal per wrist
+camera at 10 Hz: the image change of blurred grey frames against the camera motion the joint state
+predicts. In 3 s windows (step 1.5 s), each offset within ±1 s is scored by the correlation over the
+fast samples only (predicted motion > ~6°/s); each informative window gives its best offset. An
+episode is `in sync` (≥ 40 % of windows within 0.15 s of a common offset near 0), `offset` (the same
+at a larger offset), `jumps` (agreeing runs at two or more levels), `no fit` or `no motion`.
+
+| sample | episodes (h) | no fit | in sync | constant offset | jumps | no motion |
+|---|---|---|---|---|---|---|
+| G1 flagged | 21 (0.38) | 65 % h | 28 % h | 3 % h (edge of the search) | 0 | 4 % h |
+| G1 unflagged | 10 (0.14) | 0 | 100 % h | 0 | 0 | 0 |
+| G2 flagged | 20 (0.35) | 58 % h | 28 % h | 8 % h (edge) | 6 % h (1) | 0 |
+| G2 unflagged | 10 (0.18) | 0 | 63 % h | 37 % h (−0.2 s) | 0 | 0 |
+
+- **Re-timing rescues none.** The "offset" and "jumps" episodes sat at the edge of ±1 s; searched
+  over ±5 s they become `no fit` (the common offset holds ~10 % of windows). The flagged episodes
+  whose state does not explain the video are not shifted copies of it.
+- **About a quarter of the flagged hours look in sync** (median best score 0.8-0.9, most windows
+  at 0 s, like the unflagged episodes): flags the first stage over-calls.
+
+**Second stage in `r4r check`** (`--sync-windows`, opt-in). On flagged episodes only, the windowed
+pass runs; the flag is cleared when the episode is `in sync` over at least
+`CheckConfig.sync_windows_min` = 10 informative windows, and `no fit` stays flagged
+(`checks.parquet` row `method = sync_windows`, `detail` the class).
+
+- *Spot check* (`r4r show --at` on the 4 fastest wrist moments, top_head read; `syncwin/spot/`):
+  of the 12 episodes cleared at a minimum of 8 windows, 11 draw the moving arms on the real ones
+  (G1 33024, 48761, 113273, 133937, 141524, 153220; G2 4988, 7407, 7905, 20934, 25704). G2 26016
+  (8 windows, labelled off by eye before) draws both arms off the real ones: the minimum was raised
+  to 10, which keeps 26016 and 7905 (9 windows) flagged.
+- *Returned:* 27 % of the G1 flagged hours and 21 % of the G2 flagged hours in the sample, about
+  170 h of G1 cohort-04 and 30 h of G2 cohort-01 at the measured flag shares.
+- *Fresh G1 sample* (below, 30 episodes): 11 flagged by the first stage, 2 cleared (102042,
+  5773); both are clicked and draw within 4-8 px after `r4r correct`.
+- *Cost:* ~6 CPU-s per flagged episode (0.1 CPU-s per second of video; the whole episode's wrist
+  frames are decoded at 10 Hz): ~65 CPU-h for G1 cohort-04's flagged episodes, ~15 CPU-h for G2.
+
+**G2 lag** (`kinematics.time_offset`, frames at 30 fps; `q'_t = q(t + δt)` interpolated). The
+unflagged G2 episodes peak at −0.1 to −0.2 s in the windowed pass. Re-scored on the 50 held-out
+clicks of g2-cohort-01 (46 in sync), reconstructed per offset:
+
+| offset (frames) | −6 (−0.2 s) | −4.5 (−0.15 s) | −3 | 0 | +3 | +6 |
+|---|---|---|---|---|---|---|
+| in-sync median px | 10.2 | 11.4 | 10.7 | **10.8** | 11.3 | 12.3 |
+| in-sync top_head (38) | 9.3 | 9.9 | 9.5 | **9.1** | 10.4 | 11.0 |
+| in-sync fast tips (22) | 11.8 | 12.0 | 12.8 | **13.4** | 11.9 | 13.4 |
+| paired diff vs 0, all (median, 90 % CI) | +0.58 [0.00, 1.45] | +0.01 [−0.01, 1.00] | +0.01 [0.00, 0.56] | — | +0.01 [0.00, 0.26] | +0.01 [0.00, 0.71] |
+
+No offset improves the clicks paired against 0 (the fast-tip medians move by the same ±1.5 px in
+both directions; their paired differences are positive). **Not written.** G1 (64 clicks of
+g1-cohort-04, 54 in sync): ±3 frames give paired differences of +0.07 / +0.01 px, in-sync median
+16.8 / 16.5 against 15.9 px at 0: left at 0.
+
+**Fresh G1 sample with `r4r correct`.** 30 random episodes of g1-cohort-04 spread over data files
+(`r4r.viz.clicks.sample`, seed 20261118), none in an earlier click, classifier, rig or check set;
+reconstructed with main's priors; `r4r correct` with the cached classifier (trained on
+`verify/g1corr/train`); clicked on visible tips only (top_head jaw tip facing the camera, the other
+arm in one hand view per episode; 20 targets skipped: tip hidden, out of view, or the arm not in
+the hand view), from 160 px crops centred near the drawn tips.
+
+| clicks | without correction | with `r4r correct` |
+|---|---|---|
+| all, 40 on 24 episodes | 19.9 px (42 % ≤ 15) | 15.0 px (50 %) |
+| in sync, 36 on 20 episodes | 15.8 px (47 %) | **14.8 px** (56 %) |
+| in sync, top_head 19 | 20.7 px (42 %) | **14.9 px** (58 %), p90 31 → 20 |
+| in sync, hands 17 | 14.8 px (53 %) | unchanged |
+
+- The correction passed its gate on 28 of 30 episodes (93 %); 164861 (9.2°) and 100440 (8.3°)
+  were over the 6° limit and kept as reconstructed. Applied rotations 0.5-5.9° (all 30: median 3.4°).
+- The earlier 13.2 px (n 49) is not reproduced on the fresh set: 14.8 px in sync, just under the
+  15 px bar. The worst top_head clicks remain (160315 62 px, flagged; 135820 57 px, flagged and
+  clicked with low confidence; 60041 10.9 → 26.6 after the correction).
+- 11 of the 30 episodes were sync-flagged (37 %, above the 21 % of the earlier 100-episode sample);
+  9 stay flagged after the second stage.
+- *Cost, measured:* reconstruct (fast route) ~23 s wall per episode on CPU (683 s for 30 at 4
+  threads, 8 cameras); `r4r check` 52 CPU-s per episode; `r4r correct` 2.3 s GPU wall and 1.7 CPU-s
+  per episode after a ~55 s classifier and model load (GH200, slot shared with another job at
+  100 % util). Projected for all 171,013 episodes, not run: `r4r correct` ~110 GPU-h and ~80 CPU-h.
+  Those 2.3 s were the GPU slot held while the CPU worked.
+- *`r4r correct` cost, profiled* (unshared GH200 on jpbl-s01-04, the same 30 episodes, dry run):
+  per episode, frame choice 0.08 s, decode 0.5-0.7 s (CPU), DINO + classifier 0.035 s GPU-busy
+  (CUDA events; 0.011 s with 10 episodes per pass), body maps, alignment and rotation 1.6 s (CPU;
+  `body_maps` ~70 %). `r4r correct --workers N --batch B` (`r4r.checks.correct_pool`) moves all
+  CPU work into N worker processes that send their decoded frames to one GPU server, which runs
+  DINO, the ×2 upsampling and the classifier on the device for the waiting episodes together and
+  returns only the probability maps. With 6 workers: 30 episodes in 25 s wall, GPU busy
+  0.036-0.044 s per episode (~2 episodes per pass), corrections identical to the in-process run
+  (degrees and part counts of all 30). Projected for 171,013 episodes, not run: ~2 GPU-h busy
+  (~0.5 at 10 episodes per pass), ~115 CPU-h, ~40 h wall per node at 6 workers (the GPU slot is
+  idle > 95 % of that time).
+
 ## Automatic per-episode checks (2026-11-16)
 
 The question was whether some cheap CPU check, independent of the solve, can replace clicking
@@ -1756,6 +2007,93 @@ episodes per setup (click episodes held out).
 - `r4r.rago.parts.setup_episodes` dropped every row of an episodes table whose `camera` column
   is all null (5b28). Fixed: such rows hold for every camera.
 - Not adopted.
+
+### Two-sample acceptance, fresh clicks and EasyHeC pilots (2026-11-17)
+
+Every silhouette setup is fitted twice with `--mirror`, on two disjoint 10-episode samples (A and
+B). A setup is written (held 2 cm / 2°) only if all three hold:
+- Both fits pass the gates, or the camera is background-pinned with only a scatter flag.
+  Background-pinned means `r4r stations --compare` within 1 px with at least 15 inliers.
+- The two fits agree within 2 cm / 1.5°.
+- Fresh facing clicks on held-out episodes don't contradict the fit (`clicks make --facing`;
+  visible fingertips only).
+
+Every other setup keeps sample A's pose as a start (1 m / 180°), recording `second_sample_apart`
+and the reason.
+
+**5b28.** Accepted: auto-12122 (A–B 1.4 cm / 0.6°) and auto-13355 (background-pinned,
+0.7 cm / 0.8°).
+
+| Group | Fresh-click median (px) | n |
+| --- | --- | --- |
+| All setups | 39.3 | 25 |
+| Accepted | 10.8 | 1 |
+| Both pass, not agreeing | 20.0 | 6 |
+| Flagged | 33.5 | 12 |
+| Rig/station cameras | 50.8 | 6 |
+
+The rig/station cameras are auto-6505, 9027, 20223 and 20788.
+
+**lane02.** Two setups passed and agreed: auto-2980 (1.0 cm / 1.0°) and auto-3886
+(0.5 cm / 0.6°). Only auto-3886 is written.
+- auto-3886: 11 px on its fresh click.
+- auto-2980: misses its two held-out episodes, 3028 and 3052, by 58 and 29 px. On 3028 the drawn
+  tip lies on the wrist, while the click is on the fingertip. It scored 6.6 px on the older
+  clicks, so agreement between samples does not guarantee the camera is right.
+- All 28 sample-A cameras on fresh facing clicks: median 34.0 px (n 28), flagged 31.3 px.
+
+Fresh facing clicks (arms reaching toward the camera) are much harder than the older clicks:
+13 px on the same cameras.
+
+**Scatter split.** The per-episode scatter splits about evenly between the viewing axis and
+sideways: 2.3 vs 2.2 cm on 5b28, 2.6 vs 2.7 cm on lane02.
+
+**Fingertip pixel spread.** Median about 11 px. Its AUC against the clicks:
+
+| Dataset | Fingertip pixel spread | Scatter in cm |
+| --- | --- | --- |
+| 5b28 | 0.77 | 0.59 |
+| lane02 | 0.71 | 0.80 |
+
+Neither statistic is a better gate than the other on both datasets.
+
+**Informative frame selection (D-optimal, lane02).** Frames are picked by the logdet of ΣJᵀJ of
+the projected mesh points with respect to the 6 camera parameters. The logdet gain over
+`spread_frames` has a median of 5.7. Results on 13 common setups, mirrored, two samples each:
+
+| Measure | Joint-space frames | Informative frames |
+| --- | --- | --- |
+| A–B median | 2.2 cm / 2.0° | 1.3 cm / 1.9° |
+| Within 2 cm / 1.5° | 4 | 4 |
+| Scatter | 3.4 cm | 3.4 cm |
+| IoU | 0.61 | 0.62 |
+| Passing fits | 9/26 | 11/26 |
+| Click median (n 66) | 13.0 px | 12.9 px |
+
+- Per setup it helps and hurts about equally:
+  - auto-11786 goes from 6.7 cm apart to 0.2 cm and passes.
+  - auto-1752 goes from 3.9 to 8.7 cm.
+  - auto-2980 goes from 1.0 to 2.9 cm.
+- Not adopted.
+
+**Per-link SAM 3 box prompts (`Sam3Tracker` with `input_boxes`).** One box per link group. Each
+mesh point is fitted to its own link group's mask.
+
+| Run | Union masks | Per-link masks |
+| --- | --- | --- |
+| lane02 pilot (8 passing setups): A–B | 2.1 cm / 2.3° | 1.4 cm / 1.3° |
+| lane02 pilot: within 2 cm / 1.5° | 2/8 | 5/8 |
+| lane02 pilot: clicks (n 50) | 13.5 px | 12.4 px |
+| 5b28 pilot (5 passing setups): clicks (n 22) | 14.5 px | 13.3 px |
+| 5b28 pilot: agreeing setups | 3/5 | 3/5 |
+| 5b28 full (14 setups): A–B | 1.5 cm / 2.0° | 1.7 cm / 2.4° |
+| 5b28 full: within 2 cm / 1.5° | 4/14 | 2/14 |
+| 5b28 full: scatter | 3.2 cm | 3.2 cm |
+| 5b28 full: clicks (n 50) | 19.4 px | 16.5 px |
+
+- The 5b28 full run covers 14 setups that had masks in both samples.
+- The per-link loss lowers the click error a little but loosens agreement, so it would accept
+  fewer setups. Not adopted.
 
 ## Method
 

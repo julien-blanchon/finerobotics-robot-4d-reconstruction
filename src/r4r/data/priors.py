@@ -423,6 +423,9 @@ class DatasetPriors:
     side_table: str | None = None
     # Recorded end-effector poses that `r4r ik` turns into joint states (`r4r.ik`): per arm
     ik: dict[str, JsonObject] = field(default_factory=dict)
+    # Recorded end-effector poses of a dataset with joint states, checked against forward
+    # kinematics by `r4r fkcheck` (`r4r.fkcheck`): per arm, the `ik` fields without the chain
+    ee_record: dict[str, JsonObject] = field(default_factory=dict)
     # Kinematic refinement in `r4r rig` (absent: held)
     kinematics: KinematicsPrior | None = None
     # Named points on the robot (body origins are points without being named here)
@@ -712,6 +715,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         state_feature=_feature(raw.get("state_feature")),
         side_table=raw.get("side_table"),
         ik=raw.get("ik", {}),
+        ee_record=raw.get("ee_record", {}),
         kinematics=_kinematics(raw.get("kinematics"), str(path)),
         robot_points=_robot_points(raw.get("robot_points", {}), str(path)),
         stations=raw.get("stations", {}),
@@ -771,6 +775,7 @@ GROUP_KEYS = frozenset(
         "kinematics",
         "robot_points",
         "ee",
+        "ee_record",
         "action",
         "notes",
     }

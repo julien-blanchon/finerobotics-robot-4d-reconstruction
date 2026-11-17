@@ -147,6 +147,12 @@ stay in `priors/onboarding/<embodiment>.md` (section "Tips and tricks"); general
   mapping and locate arm bases exactly (groot: right arm 1.2 m from the description, 0.000 cm
   residual after correction). Solve for the end-effector point's offset too: it is rarely the
   hand origin, and ignoring it looked like a 5 cm error.
+- **Check a recorded end-effector pose with `r4r fkcheck`, robustly and per episode**
+  (2026-11-17, 40 datasets). A pooled least-squares fit is dragged by the few episodes on
+  another convention: Kuavo looked 5-11 mm off and is 0.06 mm on most episodes. Records also
+  lead the joints by a frame (utokyo-xarm, interndata-m1 right arm) and move their frame per
+  episode (robocoin lane06, maniskill). A joint zero the record pins to 0.03° can still lose
+  on clicks when the cameras were calibrated under the old zero (ARX agilex-real).
 - **The simulator's own model can differ from the delivered description** (robosuite's GR1 head
   chain is 14 cm lower): re-express source cameras through a body both models share.
 - **Check every URDF for an embedded `<mujoco><compiler>` block** (G1, H1-2, Kuavo): it overrides

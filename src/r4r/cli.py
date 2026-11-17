@@ -2014,6 +2014,17 @@ class Silhouette:
     seeds: int = 3
     # Fit the focal too (default: only when the priors give none)
     free_focal: bool = False
+    # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
+    # gripper whose real shape differs from the drawn one
+    exclude: str = ""
+    # A body whose subtree is refit per setup with the camera (a second arm's base, e.g.
+    # 'right_base_link'): written under the setup's `bodies`
+    free_body: str = ""
+    # Fit from a second sample of episodes, disjoint from the first (agreement check; use
+    # with `--report` and without `--write`)
+    second_sample: bool = False
+    # Append each setup's fit (pose, focal, body correction, scores) to this JSONL file
+    report: Path | None = None
     # Stop after this many setups (0: all)
     limit: int = 0
     # Fit again the setups a previous run flagged
@@ -2036,7 +2047,7 @@ class Silhouette:
         from r4r.data.priors import episode_table_path
         from r4r.plan import MIN_SETUP
         from r4r.rago import segment, silhouette
-        from r4r.rago.station import distinct, samples
+        from r4r.rago.station import distinct
 
         root = dataset_root(self.dataset)
         priors = _root(root).priors
@@ -2064,11 +2075,11 @@ class Silhouette:
             if self.stations
             or (n not in done and len(runs[n]) >= MIN_SETUP and (self.retry or n not in tried))
         ][: self.limit or None]
-        config = silhouette.SilhouetteConfig()
+        config = silhouette.SilhouetteConfig(exclude=self.exclude, free_body=self.free_body)
         chosen: dict[str, dict[str, list[int]]] = {}
         for name in todo:
             start = time.perf_counter()
-            numbers = samples(sorted(runs[name]), self.samples + self.held)
+            numbers = _setup_sample(runs[name], self.samples + self.held, self.second_sample)
             held = numbers[1::3][: self.held] if len(numbers) > self.samples else []
             if self.select is not None:
                 chosen[name] = {
@@ -2108,10 +2119,20 @@ class Silhouette:
             scatter = silhouette.scatter([x.frames for x in fitting], fit, config)
             checked = scoring or fitting
             found = silhouette.scored(
-                [x.frames for x in checked], fit.pose, fit.focal, checked[0].geoms, config
+                [x.frames for x in checked],
+                fit.pose,
+                fit.focal,
+                checked[0].geoms,
+                config,
+                fit.body,
             )
             arms, spread = silhouette.arms_seen(
-                [x.frames for x in fitting + scoring], fitting[0].arm, fit.pose, fit.focal, config
+                [x.frames for x in fitting + scoring],
+                fitting[0].arm,
+                fit.pose,
+                fit.focal,
+                config,
+                fit.body,
             )
             flagged = (
                 found.precision < config.pass_precision
@@ -2150,8 +2171,12 @@ class Silhouette:
                     "flagged": flagged,
                 },
             }
+            block: JsonObject = {"cameras": {self.camera: values}}
+            if not flagged and (body := _fitted_body(fit, fitting[0], self.free_body)):
+                block["bodies"] = body
             if self.write:
-                _write_station(root, name, {"cameras": {self.camera: values}})
+                _write_station(root, name, block)
+            _append_report(self.report, {"setup": name, **block})
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
@@ -2260,6 +2285,58 @@ class Mount:
 
             torch.save(stored, self.cache)
         print(message)
+
+
+def _setup_sample(episodes: list[int], count: int, second: bool) -> list[int]:
+    """`count` episodes spread over a setup; with `second`, as many from the rest (disjoint)."""
+
+    from r4r.rago.station import samples
+
+    numbers = samples(sorted(episodes), count)
+    return samples(sorted(set(episodes) - set(numbers)), count) if second else numbers
+
+
+def _append_report(path: Path | None, record: JsonObject) -> None:
+    """One JSON line per fitted setup (none without a path)."""
+
+    import json
+
+    if path is not None:
+        with path.open("a") as out:
+            out.write(json.dumps(record) + "\n")
+
+
+def _fitted_body(fit: object, first: object, name: str) -> JsonObject | None:
+    """The `bodies` block of a silhouette fit's `free_body` correction: the priors correction
+    `C' = C @ W⁻¹ @ B @ W` (`parent_from_body = offset @ C`, `W` the body's world pose, `B` the
+    fitted world correction), or None without one."""
+
+    import math
+
+    import torch
+
+    from r4r.geometry import se3
+
+    body, world, prior = fit.body, first.free_world, first.free_prior  # type: ignore[attr-defined]
+    if body is None or world is None or prior is None:
+        return None
+    world = world.double()
+    corrected = prior @ torch.linalg.inv(world) @ body @ world
+    moved = float(torch.linalg.norm(body[:3, 3]))
+    turned = math.degrees(float(se3.so3_log(body[:3, :3]).norm()))
+    print(f"  {name}: moved {moved * 100:.1f} cm, turned {turned:.1f} deg")
+    return {
+        name: {
+            **pose_fields(corrected),
+            "position_range": 0.01,
+            "orientation_range_deg": 1.0,
+            "fitted": {
+                "from": "r4r silhouette --free-body",
+                "moved_cm": round(moved * 100, 2),
+                "turned_deg": round(turned, 2),
+            },
+        }
+    }
 
 
 def _placed(block: JsonObject, camera: str) -> bool:

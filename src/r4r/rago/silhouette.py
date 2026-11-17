@@ -19,9 +19,12 @@ meshes enter a solve; everything else stays mesh-free.
    so masks' clutter and occluded parts cost at most 1 each):
    - each moved point to the mask: `d` its pixel's distance to the mask (distance transform);
    - each mask pixel (a sample) to the nearest projected point, now or at rest.
-   Finger points count `finger_weight` (opening and held objects are uncertain).
+   Finger points count `finger_weight` (opening and held objects are uncertain). Points of
+   `exclude` bodies (an uncertain gripper) explain mask pixels but need not lie on the mask.
 5. Fit: Adam on the camera's rotation, centre (and log focal when free) from every start
-   (seeds × perturbations) at once, σ annealed through `sigmas`; the lowest loss wins.
+   (seeds × perturbations) at once, σ annealed through `sigmas`; the lowest loss wins. With
+   `free_body` (a second arm's base), a rigid correction of that body's subtree in the world
+   is fitted too, under a Gaussian prior (`prior_body_position`, `prior_body_deg`).
 6. Score, on frames of other episodes than the fit's: the share of moved points inside the
    mask (`precision`) and the IoU of the drawn robot (now ∪ rest) with the mask. Low scores
    flag a setup whose camera is still wrong.
@@ -115,13 +118,23 @@ class SilhouetteConfig:
     # of the setup's: clicks against it gave AUC 0.85 (lane02) / 0.65 (5b28), against 0.43
     # for IoU, 0.54-0.72 for two disjoint halves' agreement
     pass_scatter: float = 0.03
+    # Bodies (regex on names) left out of the model-to-mask term: their points still explain
+    # mask pixels (a gripper whose real shape differs from the drawn one)
+    exclude: str = ""
+    # A body (name) whose subtree moves rigidly with a fitted correction (a second arm's base
+    # re-placed per setup), its prior (m, degrees) and learning rates
+    free_body: str = ""
+    prior_body_position: float = 0.15
+    prior_body_deg: float = 15.0
+    lr_body: float = 0.002
 
 
 @dataclass(frozen=True, slots=True)
 class Views:
     """A setup's frames prepared for the fit: per frame `F` the posed surface points now and at
     rest [F, N, 3], each point's weight (moved, finger), the mask's distance transform [F, H, W]
-    (pixels to the nearest mask pixel), sampled mask pixels [F, M, 2] and the masks."""
+    (pixels to the nearest mask pixel), sampled mask pixels [F, M, 2] and the masks;
+    `explains`: each point's weight as an explainer of mask pixels (`weight` before `exclude`)."""
 
     now: Tensor[[int, int, *XYZ]]
     rest: Tensor[[int, int, *XYZ]]
@@ -129,6 +142,10 @@ class Views:
     distance: Tensor[[int, int, int]]
     samples: Tensor[[int, int, *UV]]
     masks: np.ndarray
+    explains: Tensor[[int, int]]
+    # Points of the `free_body` subtree and the pivot its correction turns about; None: none
+    free: Tensor[[int]] | None = None
+    pivot: Tensor[[*XYZ]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +156,8 @@ class SilhouetteFit:
     focal: float
     loss: float
     start: int
+    # The `free_body` subtree's correction in the world (`X' = body @ X`); None: not fitted
+    body: Tensor[[*Mat4x4]] | None = None
 
 
 # Bodies whose names match are fingers (down-weighted, and what `arms_seen` counts)
@@ -146,10 +165,11 @@ FINGERS = r"link7$|link8$|finger|_gripper_(left|right)$"  # the last: Trossen WX
 
 
 def surface_points(
-    model: mujoco.MjModel, count: int, fingers: str = FINGERS
-) -> tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]]]:
+    model: mujoco.MjModel, count: int, fingers: str = FINGERS, exclude: str = ""
+) -> tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]]:
     """`count` points per body on its drawn surfaces (`viz.overlay.surfaces`), area-weighted:
-    each point's body, its position in the body frame and whether the body is a finger."""
+    each point's body, its position in the body frame, whether the body is a finger and
+    whether its name matches `exclude` (empty: none)."""
 
     import re
 
@@ -159,7 +179,7 @@ def surface_points(
     for body, vertices, faces in surfaces(model):
         by_body.setdefault(body, []).append((vertices, faces))
     rng = np.random.default_rng(0)
-    bodies, points, finger = [], [], []
+    bodies, points, finger, excluded = [], [], [], []
     for body, parts in sorted(by_body.items()):
         triangles = np.concatenate([v[f] for v, f in parts])  # [faces, 3 corners, 3]
         area = np.linalg.norm(
@@ -176,11 +196,14 @@ def surface_points(
             corner[:, 0] + a * (corner[:, 1] - corner[:, 0]) + b * (corner[:, 2] - corner[:, 0])
         )
         bodies.append(np.full(count, body))
-        finger.append(np.full(count, bool(re.search(fingers, model.body(body).name))))
+        name = model.body(body).name
+        finger.append(np.full(count, bool(re.search(fingers, name))))
+        excluded.append(np.full(count, bool(exclude) and bool(re.search(exclude, name))))
     return (
         torch.from_numpy(np.concatenate(bodies)),
         torch.from_numpy(np.concatenate(points)),
         torch.from_numpy(np.concatenate(finger)),
+        torch.from_numpy(np.concatenate(excluded)),
     )
 
 
@@ -229,15 +252,18 @@ def views(
     masks: Sequence[np.ndarray],
     config: SilhouetteConfig,
     segmented: bool = False,
+    excluded: Tensor[[int]] | None = None,
+    free: Tensor[[int]] | None = None,
 ) -> Views:
     """`Views` from posed points now and at rest and each frame's mask. `segmented`: the masks
     show the robot itself (a segmentation model), not what changed: every point must be on
-    them, moved or not."""
+    them, moved or not. `excluded` points only explain mask pixels."""
 
     moved = torch.linalg.norm(now - rest, dim=-1) / config.moved
     if segmented:
         moved = torch.ones_like(moved)
-    weight = moved.clamp(max=1.0) * torch.where(finger, config.finger_weight, 1.0)
+    explains = moved.clamp(max=1.0) * torch.where(finger, config.finger_weight, 1.0)
+    weight = explains if excluded is None else explains * ~excluded
     distance, samples = [], []
     rng = np.random.default_rng(0)
     for mask in masks:
@@ -258,6 +284,11 @@ def views(
         torch.from_numpy(np.stack(distance)).float(),
         torch.from_numpy(np.stack(samples)).float(),
         np.stack(masks),
+        explains.float(),
+        free,
+        None
+        if free is None or not bool(free.any())
+        else now[:, free].reshape(-1, 3).mean(0).float(),
     )
 
 
@@ -272,7 +303,9 @@ def project(
     focal; principal point at the image centre): [S, F, N, 2] and whether in front."""
 
     height, width = size
-    local = einsum(rotation, points[None] - centre[:, None, None], "s j i, s f n j -> s f n i")
+    if points.dim() == 3:
+        points = points[None]
+    local = einsum(rotation, points - centre[:, None, None], "s j i, s f n j -> s f n i")
     depth = local[..., 2]
     xy = local[..., :2] / depth.clamp(min=1e-3)[..., None]
     centre_px = torch.tensor([(width - 1) / 2, (height - 1) / 2], dtype=points.dtype)
@@ -291,13 +324,16 @@ def loss(
     focal: Tensor[[int]],
     sigma: float,
     config: SilhouetteConfig,
+    body: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None = None,
 ) -> Tensor[[int]]:
     """Per camera `S`: weighted mean of moved points' robust distance to the mask, plus
-    `coverage_weight` × mean of mask samples' robust distance to the robot (now or at rest)."""
+    `coverage_weight` × mean of mask samples' robust distance to the robot (now or at rest).
+    `body`: per camera the `free_body` subtree's turn and move about `data.pivot`."""
 
     _frames, height, width = data.distance.shape
     step = max(config.points // config.explainers, 1)
-    uv, front = project(rotation, centre, focal, (height, width), data.now)
+    now, rest = corrected(data, data.now, body), corrected(data, data.rest[:, ::step], body, step)
+    uv, front = project(rotation, centre, focal, (height, width), now)
     grid = torch.stack([uv[..., 0] / (width - 1), uv[..., 1] / (height - 1)], -1) * 2 - 1
     count = len(rotation)
     # Every camera's points in one lookup per frame (no copy of the distance maps)
@@ -315,9 +351,9 @@ def loss(
 
     # Only points that moved explain a change (a static body near the camera would explain
     # anything): where they are now and where the background shows them
-    rest_uv, rest_front = project(rotation, centre, focal, (height, width), data.rest[:, ::step])
+    rest_uv, rest_front = project(rotation, centre, focal, (height, width), rest)
     explain = torch.cat([uv[:, :, ::step], rest_uv], 2)
-    moving = (data.weight[:, ::step] > EXPLAINS)[None]
+    moving = (data.explains[:, ::step] > EXPLAINS)[None]
     valid = torch.cat([front[:, :, ::step] & moving, rest_front & moving], 2)
     samples = data.samples[None].expand(count, -1, -1, -1)
     with torch.no_grad():
@@ -331,6 +367,37 @@ def loss(
         min=1
     )
     return precision + config.coverage_weight * coverage
+
+
+def corrected(
+    data: Views,
+    points: Tensor[[int, int, *XYZ]],
+    body: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None,
+    step: int = 1,
+) -> Tensor:
+    """`points` [F, N/step, 3] with the `free_body` subtree turned by `exp(ω)` about the pivot
+    and moved by `t`, per camera [S, F, N/step, 3]; unchanged [F, N/step, 3] without a body."""
+
+    if body is None or data.free is None or data.pivot is None:
+        return points
+    turn, move = body
+    pivot = data.pivot.to(points)
+    rotation = se3.so3_exp(turn)  # [S, 3, 3]
+    moved = (
+        einsum(rotation, points[None] - pivot, "s i j, s f n j -> s f n i")
+        + pivot
+        + move[:, None, None]
+    )
+    free = data.free[::step].to(points.device)[None, None, :, None]
+    return torch.where(free, moved, points[None].expand_as(moved))
+
+
+def body_correction(turn: Tensor[[3]], move: Tensor[[3]], pivot: Tensor[[*XYZ]]) -> Tensor:
+    """The world correction `[[R, p + t − R p]]` of a turn and move about `pivot`."""
+
+    rotation = se3.so3_exp(turn.double())
+    pivot = pivot.double()
+    return se3.from_rotation_translation(rotation, pivot + move.double() - rotation @ pivot)
 
 
 def starts(
@@ -375,11 +442,11 @@ def fit(
     rotation, centre, focal = rotation.to(data.now), centre.to(data.now), focal.to(data.now)
     anchor = (rotation[seed], centre[seed])  # each start's unperturbed seed
     coarse, fine = config.sigmas[: config.coarse], config.sigmas[config.coarse :]
-    rotation, centre, focal, losses = _descend(
+    rotation, centre, focal, losses, body = _descend(
         data, rotation, centre, focal, anchor, coarse, free_focal, config
     )
     best = torch.argsort(losses)[: config.keep]
-    rotation, centre, focal, losses = _descend(
+    rotation, centre, focal, losses, body = _descend(
         data,
         rotation[best],
         centre[best],
@@ -388,10 +455,16 @@ def fit(
         fine,
         free_focal,
         config,
+        None if body is None else (body[0][best], body[1][best]),
     )
     winner = int(losses.argmin())
     pose = se3.from_rotation_translation(rotation[winner], centre[winner]).double()
-    return SilhouetteFit(pose, float(focal[winner]), float(losses[winner]), int(best[winner]))
+    correction = None
+    if body is not None and data.pivot is not None:
+        correction = body_correction(body[0][winner], body[1][winner], data.pivot)
+    return SilhouetteFit(
+        pose, float(focal[winner]), float(losses[winner]), int(best[winner]), correction
+    )
 
 
 def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> SilhouetteFit:
@@ -402,7 +475,7 @@ def refine(data: Views, start: SilhouetteFit, config: SilhouetteConfig) -> Silho
     rotation, centre = pose[None, :3, :3], pose[None, :3, 3]
     focal = torch.tensor([start.focal]).to(data.now)
     fine = config.sigmas[config.coarse :]
-    rotation, centre, focal, losses = _descend(
+    rotation, centre, focal, losses, _ = _descend(
         data, rotation, centre, focal, (rotation, centre), fine, False, config
     )
     pose = se3.from_rotation_translation(rotation[0], centre[0]).double()
@@ -442,9 +515,16 @@ def _descend(
     sigmas: Sequence[float],
     free_focal: bool,
     config: SilhouetteConfig,
-) -> tuple[Tensor[[int, 3, 3]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]]:
-    """Adam on every camera's pose (and log focal) through `sigmas`: the cameras and their
-    losses at the last scale.
+    body0: tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None = None,
+) -> tuple[
+    Tensor[[int, 3, 3]],
+    Tensor[[int, *XYZ]],
+    Tensor[[int]],
+    Tensor[[int]],
+    tuple[Tensor[[int, 3]], Tensor[[int, 3]]] | None,
+]:
+    """Adam on every camera's pose (and log focal, and the `free_body` correction from
+    `body0`) through `sigmas`: the cameras, their losses at the last scale and the corrections.
 
     The pose moves in the camera frame about a pivot `p` on the optical axis at the robot's
     median depth: `X_c = E (X_c0 − p) + p + t`, `E = exp(ω)`, i.e. `R = R0 Eᵀ`,
@@ -469,7 +549,22 @@ def _descend(
     ]
     if free_focal:
         groups.append({"params": [zoom], "lr": config.lr_focal})
+    body: tuple[Tensor, Tensor] | None = None
+    if data.free is not None and data.pivot is not None:
+        start = body0 or (torch.zeros_like(centre0), torch.zeros_like(centre0))
+        body = (
+            start[0].detach().clone().requires_grad_(True),
+            start[1].detach().clone().requires_grad_(True),
+        )
+        groups.append({"params": list(body), "lr": config.lr_body})
     optimiser = torch.optim.Adam(groups)
+
+    def body_prior() -> Tensor:
+        if body is None:
+            return torch.zeros_like(focal0)
+        spread = (body[1].norm(dim=-1) / config.prior_body_position) ** 2
+        spread = spread + (body[0].norm(dim=-1) / math.radians(config.prior_body_deg)) ** 2
+        return config.prior_weight * spread
 
     def camera() -> tuple[Tensor, Tensor, Tensor]:
         rotation = rotation0 @ se3.so3_exp(turn).mT
@@ -493,11 +588,14 @@ def _descend(
     for sigma in sigmas:
         for _ in range(config.steps):
             optimiser.zero_grad()
-            (loss(data, *camera(), sigma, config) + prior(*camera()[:2])).sum().backward()
+            total = loss(data, *camera(), sigma, config, body) + prior(*camera()[:2])
+            (total + body_prior()).sum().backward()
             optimiser.step()
     with torch.no_grad():
         rotation, centre, focal = camera()
-        return rotation, centre, focal, loss(data, rotation, centre, focal, sigmas[-1], config)
+        final = loss(data, rotation, centre, focal, sigmas[-1], config, body)
+        kept = None if body is None else (body[0].detach(), body[1].detach())
+        return rotation, centre, focal, final, kept
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,6 +680,11 @@ class EpisodeFrames:
     frames: list[int]
     # Masks of the robot itself (segmentation) rather than of change (module doc, step 2)
     segmented: bool = False
+    # Points of `exclude` bodies (they explain mask pixels only); None: none
+    excluded: Tensor[[int]] | None = None
+    # Points and bodies of the `free_body` subtree; None / (): none
+    free: Tensor[[int]] | None = None
+    free_bodies: tuple[int, ...] = ()
 
 
 def episode_frames(
@@ -597,7 +700,7 @@ def episode_frames(
     image: a lighting change, not the robot) among those where the robot moved from rest, at
     least 3 frames apart. `model`: `surface_points`."""
 
-    body, local, finger = model
+    body, local, finger, excluded = model
     back = background(images)
     rest = rest_frame(qpos)
     now = posed(world, body, local)
@@ -621,6 +724,7 @@ def episode_frames(
         world[kept],
         world[rest],
         [frames[i] for i in kept],
+        excluded=excluded,
     )
 
 
@@ -645,7 +749,7 @@ def segmented_frames(
     """`EpisodeFrames` from robot masks (a segmentation model) at `frames`, the bodies posed
     there by `world`."""
 
-    body, local, finger = model
+    body, local, finger, excluded = model
     # A frame where the model found no robot (out of view, or missed) says nothing
     seen = [i for i, m in enumerate(masks) if (m > 0).mean() > MIN_ROBOT]
     now = posed(world[seen], body, local)
@@ -658,6 +762,7 @@ def segmented_frames(
         world[0],
         [frames[i] for i in seen],
         True,
+        excluded,
     )
 
 
@@ -671,6 +776,8 @@ def stacked(episodes: Sequence[EpisodeFrames], config: SilhouetteConfig) -> View
         [m for e in episodes for m in e.masks],
         config,
         all(e.segmented for e in episodes),
+        episodes[0].excluded,
+        episodes[0].free,
     )
 
 
@@ -680,11 +787,14 @@ def scored(
     focal: float,
     geoms: Sequence[tuple[int, np.ndarray, np.ndarray]],
     config: SilhouetteConfig,
+    body: Tensor[[*Mat4x4]] | None = None,
 ) -> SilhouetteScore:
-    """`score` of a camera on episodes' kept frames, the robot drawn now ∪ at rest."""
+    """`score` of a camera on episodes' kept frames, the robot drawn now ∪ at rest (the
+    `free_body` subtree moved by `body`)."""
 
     drawn = []
     camera = pose.double().numpy()
+    episodes = [with_body(e, body) for e in episodes]
     for episode in episodes:
         rest = episode.world_rest.double().numpy()
         for k, mask in enumerate(episode.masks):
@@ -700,6 +810,29 @@ def scored(
     return score(stacked(episodes, config), pose, focal, drawn, config)
 
 
+def with_body(episode: EpisodeFrames, body: Tensor[[*Mat4x4]] | None) -> EpisodeFrames:
+    """The episode with its `free_body` subtree (points and bodies) moved by `body`."""
+
+    if body is None or episode.free is None or not episode.free_bodies:
+        return episode
+    import dataclasses
+
+    move = body.to(episode.world)
+    world, world_rest = episode.world.clone(), episode.world_rest.clone()
+    ids = list(episode.free_bodies)
+    world[:, ids] = move @ world[:, ids]
+    world_rest[ids] = move @ world_rest[ids]
+    turned = einsum(move[:3, :3].to(episode.now), episode.now, "i j, f n j -> f n i")
+    now = torch.where(
+        episode.free[None, :, None], turned + move[:3, 3].to(episode.now), episode.now
+    )
+    turned = einsum(move[:3, :3].to(episode.rest), episode.rest, "i j, f n j -> f n i")
+    rest = torch.where(
+        episode.free[None, :, None], turned + move[:3, 3].to(episode.rest), episode.rest
+    )
+    return dataclasses.replace(episode, now=now, rest=rest, world=world, world_rest=world_rest)
+
+
 @dataclass(frozen=True, slots=True)
 class Loaded:
     """An episode's kept frames for one static camera, the camera's prior placement
@@ -711,6 +844,10 @@ class Loaded:
     geoms: list[tuple[int, np.ndarray, np.ndarray]]
     # Each surface point's arm (`arm_of_bodies`), for `arms_seen`
     arm: Tensor[[int]]
+    # The `free_body`'s world pose (static) and its priors correction (`parent_from_body`
+    # after the description's offset); None without a free body
+    free_world: Tensor[[*Mat4x4]] | None = None
+    free_prior: Tensor[[*Mat4x4]] | None = None
 
 
 def load(
@@ -735,7 +872,9 @@ def load(
         CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in episode.cameras
     )
     bodies = body_mounts(episode.priors)
-    robot, model, geoms, arm = _model(episode.robot, mounts, bodies, config.points)
+    robot, model, geoms, arm, subtree = _model(
+        episode.robot, mounts, bodies, config.points, config.exclude, config.free_body
+    )
     qpos = qpos_from_state(robot, episode.state.to(torch.float64), episode.joints)
     fitted = episode.priors.kinematics
     if fitted is not None:
@@ -758,7 +897,20 @@ def load(
         pose = se3.from_rotation_translation(
             rotation, torch.tensor(prior.position, dtype=torch.float64)
         )
-    return Loaded(kept, (pose, prior.focal, prior.focal_range), geoms, arm)
+    free_world = free_prior = None
+    if config.free_body:
+        import dataclasses
+
+        free_points = torch.isin(model[0], torch.tensor(subtree, dtype=model[0].dtype))
+        kept = dataclasses.replace(kept, free=free_points, free_bodies=tuple(subtree))
+        free_world = forward_kinematics(robot, qpos[:1])[0, subtree[0]]
+        mount = next((b for b in bodies if b.name == config.free_body), None)
+        free_prior = (
+            torch.eye(4, dtype=torch.float64)
+            if mount is None or mount.correction is None
+            else torch.tensor(mount.correction, dtype=torch.float64)
+        )
+    return Loaded(kept, (pose, prior.focal, prior.focal_range), geoms, arm, free_world, free_prior)
 
 
 def candidates(steps: int, config: SilhouetteConfig) -> list[int]:
@@ -793,15 +945,21 @@ def segment_frames(root: Path, number: int, config: SilhouetteConfig) -> list[in
 
 @functools.cache
 def _model(
-    path: Path, mounts: tuple[CameraMount, ...], bodies: tuple[BodyMount, ...], points: int
+    path: Path,
+    mounts: tuple[CameraMount, ...],
+    bodies: tuple[BodyMount, ...],
+    points: int,
+    exclude: str = "",
+    free_body: str = "",
 ) -> tuple[
     Robot[int, int, int],
-    tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]]],
+    tuple[Tensor[[int]], Tensor[[int, *XYZ]], Tensor[[int]], Tensor[[int]]],
     list,
     Tensor[[int]],
+    list[int],
 ]:
-    """A description's kinematics, surface points, drawn surfaces and each point's arm, once
-    per process."""
+    """A description's kinematics, surface points, drawn surfaces, each point's arm and the
+    `free_body`'s subtree (body ids, the body first; empty without one), once per process."""
 
     from r4r.viz.overlay import surfaces
 
@@ -809,9 +967,20 @@ def _model(
 
     robot = load_robot(path, cameras=mounts, bodies=bodies).to("cpu", torch.float64)
     model = compile_model(path, None, mounts, bodies, visual=True)
-    sampled = surface_points(model, points)
+    sampled = surface_points(model, points, exclude=exclude)
     arm = torch.tensor(arm_of_bodies(model))[sampled[0]]
-    return robot, sampled, surfaces(model), arm
+    subtree: list[int] = []
+    if free_body:
+        root = model.body(free_body).id
+        parent = [int(p) for p in model.body_parentid]
+        for b in range(model.nbody):
+            chain = b
+            while chain not in (0, root):
+                chain = parent[chain]
+            if chain == root:
+                subtree.append(b)
+        subtree.sort(key=lambda b: b != root)
+    return robot, sampled, surfaces(model), arm, subtree
 
 
 def arm_of_bodies(model: mujoco.MjModel) -> list[int]:
@@ -848,6 +1017,7 @@ def arms_seen(
     pose: Tensor[[*Mat4x4]],
     focal: float,
     config: SilhouetteConfig,
+    body: Tensor[[*Mat4x4]] | None = None,
 ) -> tuple[int, float]:
     """Which arms the frames show, under a camera: an arm counts in a frame when at least
     `arm_visible` of its finger points project inside the image onto the mask. Returns the
@@ -855,6 +1025,7 @@ def arms_seen(
     (largest distance between two, / image diagonal). One arm in one place pins a camera
     poorly: a camera that puts the other arm off-image fits as well."""
 
+    episodes = [with_body(e, body) for e in episodes]
     seen: set[int] = set()
     centroids = []
     camera = pose.to(episodes[0].now)

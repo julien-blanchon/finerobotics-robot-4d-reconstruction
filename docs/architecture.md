@@ -261,6 +261,11 @@ projected surface covers the robot in the image.
    (orientation range 180°). The planner then counts it as uncalibrated, and
    `--uncalibrated nan` leaves it NaN.
 
+Options (2026-11-17): `--exclude REGEX` lets bodies (an uncertain gripper) explain mask pixels
+without holding them to the mask; `--free-body BODY` refits a second arm's base per setup with the
+camera (a rigid correction of its subtree, written under the setup's `bodies`);
+`--second-sample --report PATH` fits disjoint episodes for an agreement check.
+
 Results are in [verification](verification.md#per-setup-static-cameras-from-silhouettes-2026-11-16).
 
 ## Which tool is used where

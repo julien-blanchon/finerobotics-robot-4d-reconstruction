@@ -672,6 +672,19 @@ and scores held-out clicks. `mkhand.py` and `setclicks.py` hold the new held-out
 - Share of G2 hours off: ~64 % of the 29 % flagged, so ~18 %. The labels are thin (22 flagged
   episodes).
 
+**Round 2 (2026-11-17, openneo3).** arx5 with the third-view focal held at 491 px (no recorded
+intrinsics; the tightest rig and a D435-class stream) and the right arm base refit per setup
+(`r4r silhouette --free-body right_base_link`), written only where the fit check passes and a
+second fit on disjoint episodes agrees (`--second-sample`, <= 8 px over the workspace):
+
+| dataset | setups written | episodes (h) | held-out clicks on them | fresh clicks, unused setups | other arm in wrist views |
+|---|---|---|---|---|---|
+| arx5 | 16 | 3,554 (~73 h) | 9.6 px (n 15) | 17.7 px (n 5; tips mostly hidden in this view) | 37.9 px (n 7): not fixed |
+| ur5e | 0 | — | `--exclude gripper` 34.4 / 23.7 px; adapter + housing, gripper 10 cm out: 32-43 px | — | — |
+
+arx5's third view is ready on those 16 setups (a thin fresh check); its wrist views' other arm
+is not. ur5e stays at stack-cups-reversely-A (~1 h).
+
 **YAM wrist mounts and station rigs (abc-130k, molmoact2-yam; 2026-11-16, evening).** Re-scored
 with `redraw` on the same clicks, plus a second held-out wrist set per abc dataset (other-arm
 fingertips in wrist views of 24 (848) / 20 (640) new random episodes, none used by a rig;

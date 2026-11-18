@@ -1,7 +1,7 @@
 """Batched SAM 3 instance centroids for the setup stage `hand_rotation` (`r4r.setup_hands`).
 
 Runs in the SAM 3 environment (`$R4R_SAM3_PYTHON`; `transformers` is not an r4r dependency), on
-a GPU (bf16), else on the CPU (fp32). One process loads the model once and works through a whole selection:
+a GPU (bf16 where the GPU has it, else fp32), else on the CPU (fp32). One process loads the model once and works through a whole selection:
 
 - frames are decoded by `workers` DataLoader processes (each seeks to the frames it needs,
   `r4r.data.lerobot.keyframes`), prefetched and pinned, so decoding overlaps the GPU;
@@ -105,7 +105,8 @@ def run(  # noqa: C901 (one pipeline: load, decode, infer, reduce, write)
 
     began = time.perf_counter()
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    half = device == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)
+    dtype = torch.bfloat16 if half else torch.float32  # T4 and CPU: fp32
     config = Sam3Config.from_pretrained(MODEL)
     config.image_size = size
     model = Sam3Model.from_pretrained(MODEL, config=config, torch_dtype=dtype)
@@ -238,6 +239,7 @@ def run(  # noqa: C901 (one pipeline: load, decode, infer, reduce, write)
         "gpu_util": round(float(np.mean(gpu.samples)), 1) if gpu.samples else None,
         "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
         "threads": torch.get_num_threads(),
+        "dtype": str(dtype).removeprefix("torch."),
         "size": size,
         "batch": batch,
     }

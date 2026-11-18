@@ -516,7 +516,9 @@ class Produce:
         if out.exists() or not path.exists():
             return
         config = QaConfig(frames=qa.frames)
-        chosen = path.with_name(path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json"))
+        chosen = path.with_name(
+            path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json")
+        )
         masks = path.with_name(path.name.replace("shard-", "qa-masks-").replace(".parquet", ".npz"))
         if not masks.exists():
             chosen.write_text(json.dumps(select(path, self.dataset, config)))
@@ -757,19 +759,23 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     if (target / "checks.parquet").exists():
         for row in pq.read_table(target / "checks.parquet").to_pylist():
             checks.setdefault(int(row["episode"]), []).append(row)
-    from r4r.checks.masks import QaConfig, episode_flags
+    from r4r.checks.masks import QaConfig, camera_verdicts, episode_flags
 
     qa_parts = sorted(target.glob("qa-[0-9]*.parquet"))
     qa_tables = [t for t in (pq.read_table(p) for p in qa_parts) if t.num_rows]
     qa: dict[int, tuple[float, bool]] = {}
+    qa_rows: dict[int, list[dict]] = {}
+    threshold = steps.qa.flag_px if steps.qa and steps.qa.flag_px is not None else None
+    config = QaConfig() if threshold is None else QaConfig(flag_px=threshold)
     if qa_tables:
         joined = pa.concat_tables(qa_tables)
         pq.write_table(joined, target / "qa.parquet")
-        threshold = steps.qa.flag_px if steps.qa and steps.qa.flag_px is not None else None
-        config = QaConfig() if threshold is None else QaConfig(flag_px=threshold)
-        qa = episode_flags(joined.to_pylist(), config)
+        listed = joined.to_pylist()
+        qa = episode_flags(listed, config)
+        for row in listed:
+            qa_rows.setdefault(int(row["episode"]), []).append(row)
     keying = _keying(root)
-    flags, seconds = [], []
+    flags, seconds, verdicts = [], [], []
     for path in expected:
         for r in _episodes_of(path):
             number = int(r["episode"])
@@ -802,7 +808,14 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
                 }
             )
             seconds.append(float(r.get("seconds", 0.0)))
+            # Per camera: ok / flagged (with the reasons) / nan (`camera_verdicts`; without
+            # the mask QA, only the episode-level rules can flag)
+            judged = camera_verdicts(r, flags[-1], qa_rows.get(number, []), config)
+            flags[-1]["qa_cameras"] = ";".join(f"{c}={v['verdict']}" for c, v in judged.items())
+            verdicts += [{"episode": number, "camera": c} | v for c, v in judged.items()]
     pq.write_table(pa.Table.from_pylist(flags), target / "flags.parquet")
+    if verdicts:
+        pq.write_table(pa.Table.from_pylist(verdicts), target / "verdicts.parquet")
     logs = [
         rec for p in sorted(target.glob("produce-*-of-*.json")) for rec in json.loads(p.read_text())
     ]
@@ -817,7 +830,10 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     onetime = sum(
         float(s.get("onetime_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
     )
-    by_step = {s: round(sum(rec["seconds"].get(s, {}).get("cpu", 0.0) for rec in logs) / done, 3) for s in STEPS}
+    by_step = {
+        s: round(sum(rec["seconds"].get(s, {}).get("cpu", 0.0) for rec in logs) / done, 3)
+        for s in STEPS
+    }
     tables = _root(root).tables
     total = tables.total_episodes
     hours = tables.info.get("total_frames", 0) / tables.fps / 3600
@@ -834,6 +850,10 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         "frozen": sum(bool(f["frozen"]) for f in flags),
         "qa_scored": sum(f["qa_px"] is not None for f in flags),
         "qa_flagged": sum(bool(f["qa_flagged"]) for f in flags),
+        "verdicts": _count(v["verdict"] for v in verdicts),
+        "episodes_with_flagged_camera": sum(
+            "=flagged" in str(f.get("qa_cameras", "")) for f in flags
+        ),
         "corrected": sum(bool(f["corrected"]) for f in flags),
         "fallback": sum(bool(f["fallback"]) for f in flags),
         "cpu_s_per_episode": round(cpu / done, 3),

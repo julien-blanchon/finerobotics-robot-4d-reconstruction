@@ -118,7 +118,9 @@ def choose(scene: Scene, view: View, config: QaConfig) -> list[int]:
     if view.role == "scene":
         steps = [t for t in steps if len(_effectors_in_view(scene, view, t, config.margin))]
     if len(steps) > config.frames:
-        steps = [steps[i] for i in np.linspace(0, len(steps) - 1, config.frames).round().astype(int)]
+        steps = [
+            steps[i] for i in np.linspace(0, len(steps) - 1, config.frames).round().astype(int)
+        ]
     return steps
 
 
@@ -212,7 +214,9 @@ def _shift(masks: list[np.ndarray], drawn: list[np.ndarray], reach: int) -> floa
         if robot.sum() == 0:
             continue
         field = np.where(mask, 1.0, -1.0).astype(np.float32)
-        padded = cv2.copyMakeBorder(field, reach, reach, reach, reach, cv2.BORDER_CONSTANT, value=-1.0)
+        padded = cv2.copyMakeBorder(
+            field, reach, reach, reach, reach, cv2.BORDER_CONSTANT, value=-1.0
+        )
         score = cv2.matchTemplate(padded, (robot > 0).astype(np.float32), cv2.TM_CCORR)
         score /= max(float((robot > 0).sum()), 1.0)
         total = score if total is None else total + score
@@ -272,7 +276,9 @@ def score_camera(
         "mask_distal": float(np.median(dists)) if dists else nan,
         "mask_iou": 1.0 - float(np.median(ious)) if ious else nan,
         "mask_precision": 1.0 - float(np.median(precs)) if precs else nan,
-        "mask_shift": _shift(kept_masks, kept_drawn, round(config.reach * WIDTH)) if kept_masks else nan,
+        "mask_shift": _shift(kept_masks, kept_drawn, round(config.reach * WIDTH))
+        if kept_masks
+        else nan,
         "mask_m2d": float(np.median(m2d)) if m2d else nan,
         "mask_chamfer": float(np.median(chamfer)) if chamfer else nan,
         "frames": float(len(ious)),
@@ -326,7 +332,9 @@ def score(
     return rows
 
 
-def episode_flags(rows: list[dict], config: QaConfig | None = None) -> dict[int, tuple[float, bool]]:
+def episode_flags(
+    rows: list[dict], config: QaConfig | None = None
+) -> dict[int, tuple[float, bool]]:
     """Per episode: its worst scene camera's `flag_method` (px at 512) and the flag."""
 
     config = config or QaConfig()
@@ -339,6 +347,64 @@ def episode_flags(rows: list[dict], config: QaConfig | None = None) -> dict[int,
             continue
         worst[int(r["episode"])] = max(worst.get(int(r["episode"]), -1.0), float(value))
     return {e: (v, v > config.flag_px) for e, v in worst.items()}
+
+
+VERDICTS = ("ok", "flagged", "nan")
+
+
+def camera_verdicts(
+    record: dict, flags: dict, rows: list[dict], config: QaConfig | None = None
+) -> dict[str, dict]:
+    """Per camera of one episode, the QA verdict (`docs/output-spec.md`, `qa`):
+
+    - `nan`: the camera is written NaN (not calibrated), or nothing judged it (a wrist view,
+      or a scene view with no masked frame where a TCP is drawn) and no episode-level rule
+      fired;
+    - `flagged`: a rule fired, listed in `reasons`: `sync` / `frozen` (the episode is not
+      valid), `fit` (the light route's fit check), `fallback` (the camera's setup has no block
+      and took the dataset-level values), `correct` (`r4r correct` found a turn past its gate,
+      so the camera is off by more than it corrects), `failed` (no reconstruction), `qa` (the
+      camera's `flag_method` over `flag_px`);
+    - `ok`: scored by the mask QA, and no rule fired.
+
+    `record`: the episode's shard record (`cameras`, `corrections`, `error`); `flags`: its row
+    of `flags.parquet` (`sync_flagged`, `frozen`, `fit_flagged`, `fallback`); `rows`: its
+    `qa-<k>.parquet` rows. Returns `{camera: {"verdict", "reasons", "qa_px"}}`."""
+
+    config = config or QaConfig()
+    scored: dict[str, float] = {}
+    for r in rows:
+        if r["method"] == config.flag_method and r.get("role") == "scene":
+            value = r["score"]
+            if value is not None and np.isfinite(value):
+                scored[str(r["camera"])] = float(value)
+    fired = {
+        "failed": record.get("error") is not None,
+        "sync": flags.get("sync_flagged"),
+        "frozen": flags.get("frozen"),
+        "fit": flags.get("fit_flagged"),
+    }
+    episode = [name for name, on in fired.items() if on]
+    fallback = str(flags.get("fallback") or "")
+    corrections = record.get("corrections") or {}
+    out = {}
+    for camera, how in (record.get("cameras") or {}).items():
+        if how == "not calibrated":
+            out[camera] = {"verdict": "nan", "reasons": "", "qa_px": None}
+            continue
+        reasons = list(episode)
+        if "*=" in fallback or f"{camera}=" in fallback:
+            reasons.append("fallback")
+        fix = corrections.get(camera)
+        if isinstance(fix, dict) and not fix.get("applied") and " > " in str(fix.get("reason")):
+            reasons.append("correct")  # a turn past the gate: the camera is off by more
+        value = scored.get(camera)
+        if value is not None and value > config.flag_px:
+            reasons.append("qa")
+        verdict = "flagged" if reasons else ("ok" if value is not None else "nan")
+        qa_px = None if value is None else round(value, 2)
+        out[camera] = {"verdict": verdict, "reasons": ",".join(reasons), "qa_px": qa_px}
+    return out
 
 
 def main() -> None:

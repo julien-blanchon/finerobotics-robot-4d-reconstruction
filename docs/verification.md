@@ -2062,6 +2062,45 @@ median click error over the setup's clicks:
   node at load ~180). No video is decoded beyond the 18 frames.
 
 
+### Hollow silhouette render fixed (2026-11-18): no pose changes, IoU +0.000-0.014, no gate flips
+`rago.silhouette.render` filled all of a geom's triangles in one `cv2.fillPoly` call, which fills
+by parity: where a closed mesh's front and back faces overlap they cancel (the overlay had the same
+bug: PrimeBot's grippers drawn as outlines). Now one `fillConvexPoly` per triangle (test
+`test_render_fills_closed_meshes`).
+- **Poses cannot change.** `render` only draws the robot for the held-out score (`scored`: IoU and
+  its `pass_iou` gate); the fit uses surface points against mask distance transforms. Checked by
+  re-fitting one setup with both renderers (openneodata arx5 `auto-12718`, SAM masks,
+  `--free-body right_base_link`, same 4 + 2 episodes): camera, focal and right-base correction
+  identical to the last digit, IoU 0.646 → 0.649, precision 0.957 both. Fresh-click scores are
+  therefore unchanged. The descriptions behind these datasets have no primitive geoms, so the
+  earlier primitive fix (`8cdb782`) did not move their surface points either.
+- **Score on the written cameras** (written pose, the record's fit + held episodes, same masks for
+  both renderers; background masks where the SAM masks were not found, so their absolute IoU is
+  not the written one):
+
+| dataset | setup | masks | IoU old → fixed | precision | gate |
+|---|---|---|---|---|---|
+| molmoact2-yam | auto-5468 (lowest written IoU) | SAM | 0.549 → 0.550 | 0.714 | pass → pass |
+| molmoact2-yam | auto-0 | SAM | 0.610 → 0.611 | 0.714 | pass → pass |
+| openneodata arx5 | auto-12718 | SAM | 0.644 → 0.645 | 0.955 | pass → pass |
+| FineART | cam_high-ep0 | SAM | 0.617 → 0.631 | 0.905 | pass → pass |
+| Kai0 task_a--base | c0-f000 (written 0.509) | SAM | 0.511 → 0.511 | 0.710 | pass → pass |
+| xvla-soft-fold | s0702 | background | 0.333 → 0.333 | 0.974 | (not the written masks) |
+| robomind2 dual-franka | camera_right-s08 | background | 0.379 → 0.387 | 0.855 | (not the written masks) |
+| robocoin lane104 | auto-5995 (flagged, written 0.497) | SAM | 0.456 → 0.457 | 0.919 | fail → fail |
+| robocoin lane104 | auto-1921 (flagged, written 0.496) | SAM | 0.489 → 0.489 | 0.829 | fail → fail |
+
+- Drawn pixels before the 5 × 5 closing grow 1-4 % on detailed meshes (+57 % on dual-franka's box
+  rig, whose boxes were hollow); after the closing `scored` applies, under 1 % (dual-franka 12 %).
+  The closing hid most of the bug.
+- **Gate flips:** the largest change is +0.014, so only setups within ~0.015 below `pass_iou` 0.5
+  and flagged on IoU alone could flip: Kai0 task_a--base `c0-f222` (0.498; data not local) and
+  aloha `third_view-auto-5922` (0.495, not re-scored), besides the two lane104 setups above (they
+  stay flagged). No passing setup can fail: IoU only rose.
+- **Recommendation:** keep the written priors; no refit is needed for poses. Re-score (not refit)
+  Kai0 `c0-f222` and aloha `third_view-auto-5922` when their data is local; they are the only
+  candidates to change verdict. Archive: `archives/silhouette-fill-2026-11-18.tar`.
+
 ### Mixed placements and run-to-run spread (2026-11-17)
 
 Every clicked setup was fitted again from 12 sampled episodes. Per setup (`split.py`,

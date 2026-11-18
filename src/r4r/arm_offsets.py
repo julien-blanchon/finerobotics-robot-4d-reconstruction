@@ -1,0 +1,632 @@
+"""Per-episode arm joint offsets from the robot's parts in a head camera (Kuavo lane01 / lane100).
+
+The Kuavo arms read their first two joints (shoulder pitch and roll) a few degrees off, by a
+different amount in every episode. The offsets are fitted per episode from the episode's own
+images, no clicks:
+
+1. **Crops.** On `frames` frames spread over the episode where a hand is in view (the drawn hand
+   points in front of and inside the camera; first and last frames left out), a `crop` px square
+   around the drawn hand, resized to `size` px (JPEG round trip, as the classifier was trained).
+2. **Part maps.** DINOv2 patch features of the crops, the classifier's PCA, upsampled ×2, then a
+   linear softmax over the robot bodies (trained once on the session units of both lanes; an
+   episode of a training unit is scored with the fold that left its unit out): per body a
+   probability map.
+3. **Score maps.** Per frame and body, the drawn silhouette (the description at the held head
+   camera, without the episode's own offsets) shifted against the probability map:
+   `S(δ) = Σ P(x) M(x − δ) / Σ M`, for shifts up to `radius` cells, minus its median.
+4. **Fit.** The joint offsets θ (j1, j2 of each arm) maximise the area-weighted score of every
+   body's drawn centroid moved by θ (bilinear on S; the lane's vertical silhouette bias added),
+   with a Gaussian prior of `prior_deg`: L-BFGS `steps` iterations from zero, then again on the
+   even and on the odd frames apart (`warm_steps`, from θ). **Gate:** the two halves agree within
+   `gate` degrees (largest joint difference), else the offsets are not applied.
+
+`r4r produce` runs it as the setup stage `arm_offsets` (`priors/production.json`): every
+standing episode of this worker without a recorded attempt is fitted and written into the
+episodes table under a lock: `offset.<joint>` (rad) when it passes the gate, and per episode
+`offset_fit` (`applied`, `gated`, `no view`, `failed: ...`) and `offset_spread` (degrees), so a
+later run tries it no more. Ported from the lane01 HF refit (2026-11-18,
+`/e/project1/reformo/blanchon1/archives/kuavo-lane01-hf-refit-2026-11-18.tar`: `hfroll.py`,
+`kroll2.py`, `kgather.py`, `kopt.py`): same crops, classifier, score maps and fit.
+
+    python -m r4r.arm_offsets DATASET EPISODE... [--option value]   # fit, print, write nothing
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import json
+import math
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+if TYPE_CHECKING:
+    from r4r.produce import SetupContext
+
+STATUS = "offset_fit"
+SPREAD = "offset_spread"
+
+
+@dataclass(frozen=True, slots=True)
+class OffsetConfig:
+    """The fit's settings (`setup` options of `priors/production.json`)."""
+
+    # The part classifier (under `priors/`) and this dataset's key in its tables
+    classifier: str = "robocoin/kuavo-arm-parts.pt"
+    camera: str = "camera_head_rgb"
+    # The description the classifier was trained on (under `priors/`; None: the dataset's):
+    # body indices and silhouettes must be the classifier's
+    description: str | None = "descriptions/leju__kuavo-4/biped_s45.urdf"
+    sides: tuple[str, ...] = ("l", "r")
+    hand: str = "zarm_{side}7_link"
+    # Points on the hand body (m) that must be in view, and whose mean centres the crop
+    points: tuple[tuple[float, float, float], ...] = (
+        (0.0, 0.0, 0.0),
+        (0.008, 0.0, -0.12),
+        (0.008, 0.0, -0.249),
+    )
+    bodies: str = "zarm_{side}{n}_link"
+    body_numbers: tuple[int, ...] = (4, 5, 6, 7)
+    joints: str = "zarm_{side}{n}_joint"
+    joint_numbers: tuple[int, ...] = (1, 2)
+    frames: int = 12
+    crop: int = 192
+    size: int = 448
+    margin: int = 8
+    min_depth: float = 0.15
+    radius: int = 16
+    min_area: float = 3.0
+    prior_deg: float = 5.0
+    steps: int = 20
+    warm_steps: int = 10
+    gate: float = 4.0
+    # Episodes table stations that are fitted (others: not tried)
+    stations: tuple[str, ...] = ("standing",)
+    device: str = "cpu"
+
+    @classmethod
+    def from_options(cls, options: dict[str, Any]) -> OffsetConfig:
+        names = {f.name for f in dataclasses.fields(cls)}
+        unknown = set(options) - names
+        if unknown:
+            raise ValueError(f"arm_offsets: unknown options {sorted(unknown)}")
+        values: dict[str, Any] = {}
+        for k, v in options.items():
+            if k == "points":
+                v = tuple(tuple(p) for p in v)
+            values[k] = tuple(v) if isinstance(v, list) else v
+        return cls(**values)
+
+    def joint_names(self) -> list[str]:
+        return [self.joints.format(side=s, n=n) for s in self.sides for n in self.joint_numbers]
+
+
+@dataclass(slots=True)
+class _Model:
+    """What every episode of a dataset shares: the fit-time robot, its surfaces, the classifier."""
+
+    robot: Any
+    surfaces: list[tuple[int, np.ndarray, np.ndarray]]
+    parts: dict[str, Any]
+    camera: int
+    focal: float
+    distortion: np.ndarray
+    width: int
+    height: int
+
+
+_MODELS: dict[tuple[str, OffsetConfig], _Model] = {}
+
+
+def _episode(root: Path, number: int, config: OffsetConfig) -> tuple[Any, Any, torch.Tensor]:
+    """The episode (no frames), the fit-time robot and its joint positions with the priors'
+    offsets but not the episode's own (a fit starts from the shared priors)."""
+
+    from r4r.data.lerobot import load_episode
+    from r4r.data.priors import load_episode_record
+    from r4r.rago.kinematics import corrected_qpos
+    from r4r.rago.robot import qpos_from_state
+
+    ep = load_episode(root, number, stride=1, decode=())
+    model = _model(root, ep, config)
+    joints = tuple(j for j in ep.joints if j.name in model.robot.joint_names)
+    q = qpos_from_state(model.robot, ep.state, joints)
+    kinematics = ep.priors.kinematics
+    if kinematics is not None:
+        own = load_episode_record(root, number)
+        offsets = dict(kinematics.offsets)
+        for joint, value in ({} if own is None else own.joint_offsets).items():
+            offsets[joint] = offsets.get(joint, 0.0) - value
+        q = corrected_qpos(model.robot, q, offsets, kinematics.time_offset)
+    return ep, model, q.double()
+
+
+def _model(root: Path, ep: Any, config: OffsetConfig) -> _Model:
+    key = (str(root), config)
+    if key in _MODELS:
+        return _MODELS[key]
+    import mujoco
+
+    from r4r.data.priors import PRIORS
+    from r4r.rago.robot import CameraMount, body_mounts, compile_model, load_robot
+    from r4r.viz.overlay import surfaces
+
+    path = ep.robot if config.description is None else PRIORS / config.description
+    mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in ep.cameras)
+    bodies = body_mounts(ep.priors)
+    robot = load_robot(path, cameras=mounts, bodies=bodies).to("cpu", torch.float64)
+    compiled = compile_model(path, None, mounts, bodies, visual=True)
+    names = [
+        mujoco.mj_id2name(compiled, mujoco.mjtObj.mjOBJ_BODY, b) or ""
+        for b in range(compiled.nbody)
+    ]
+    parts = torch.load(PRIORS / config.classifier, weights_only=False)
+    if names != parts["names"]:
+        raise ValueError(f"{config.classifier}: trained on other bodies than {path.name}")
+    keep = set(parts["surface_bodies"])
+    found = [
+        (int(b), v.astype(np.float32), f.astype(np.int32))
+        for b, v, f in surfaces(compiled)
+        if int(b) in keep
+    ]
+    head = next(c for c in ep.cameras if c.name == config.camera)
+    height, width = head.size
+    distortion = np.zeros(4)
+    if head.prior.distortion is not None:
+        values = list(head.prior.distortion)[:3]
+        distortion[: len(values)] = values
+    assert head.prior.focal is not None, f"{config.camera}: the fit needs a held focal"
+    _MODELS[key] = _Model(
+        robot,
+        found,
+        parts,
+        robot.camera(config.camera),
+        float(head.prior.focal),
+        distortion,
+        int(width),
+        int(height),
+    )
+    return _MODELS[key]
+
+
+def _project(
+    model: _Model, camera_from_world: np.ndarray, points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels and depths of world points through the held head camera (radial k1-k3)."""
+
+    local = points @ camera_from_world[:3, :3].T + camera_from_world[:3, 3]
+    z = np.maximum(local[..., 2], 1e-6)
+    x, y = local[..., 0] / z, local[..., 1] / z
+    r2 = x * x + y * y
+    k1, k2, k3 = model.distortion[:3]
+    s = 1 + k1 * r2 + k2 * r2**2 + k3 * r2**3
+    f = model.focal
+    uv = np.stack([f * x * s + (model.width - 1) / 2, f * y * s + (model.height - 1) / 2], -1)
+    return uv, local[..., 2]
+
+
+def _jpeg_round_trip(image: np.ndarray) -> np.ndarray:
+    import cv2
+
+    ok, buffer = cv2.imencode(
+        ".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92]
+    )
+    decoded = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    assert ok and decoded is not None
+    return cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
+
+
+def gather(root: Path, number: int, config: OffsetConfig) -> tuple[list[dict], _Model, Any]:
+    """Per hand in view: the crops and what places the drawn bodies in them (step 1)."""
+
+    import cv2
+
+    from r4r.data.lerobot import keyframes
+    from r4r.rago.kinematics import forward_kinematics
+
+    _, model, q = _episode(root, number, config)
+    robot = model.robot
+    world = forward_kinematics(robot, q).numpy()
+    ci = model.camera
+    wc = world[:, robot.camera_body[ci]] @ robot.body_from_camera[ci].numpy()
+    cw = np.linalg.inv(wc)
+    items, w, h, crop, out = [], model.width, model.height, config.crop, config.size
+    for side in config.sides:
+        hand = world[:, robot.body(config.hand.format(side=side))]
+        pts = np.stack([hand[:, :3, :3] @ np.array(p) + hand[:, :3, 3] for p in config.points], 1)
+        both = [_project(model, cw[t], pts[t]) for t in range(len(world))]
+        uv = np.stack([b[0] for b in both])
+        z = np.stack([b[1] for b in both])
+        m = config.margin
+        ok = (z > config.min_depth).all(1)
+        ok &= (uv[..., 0] > m).all(1) & (uv[..., 0] < w - m).all(1)
+        ok &= (uv[..., 1] > m).all(1) & (uv[..., 1] < h - m).all(1)
+        rows = np.flatnonzero(ok)
+        if len(rows) < 2:
+            continue
+        # `frames` spread over the frames in view, the first and last of them left out
+        spread = np.linspace(0, len(rows) - 1, config.frames + 2).round().astype(int)[1:-1]
+        pick = sorted(set(rows[spread].tolist()))
+        images = keyframes(root, number, pick, [config.camera])[config.camera]
+        scale = out / crop
+        item = {
+            "hand": side,
+            "frames": pick,
+            "images": [],
+            "Ks": [],
+            "world_from_camera": wc[pick],
+            "world_from_body": world[pick].astype(np.float32),
+        }
+        for k, t in enumerate(pick):
+            c = uv[t].mean(0)
+            x0 = int(np.clip(round(c[0] - crop / 2), 0, w - crop))
+            y0 = int(np.clip(round(c[1] - crop / 2), 0, h - crop))
+            image = images[k].permute(1, 2, 0).numpy()[y0 : y0 + crop, x0 : x0 + crop]
+            image = cv2.resize(image, (out, out), interpolation=cv2.INTER_CUBIC)
+            item["images"].append(_jpeg_round_trip(image))
+            f = model.focal * scale
+            item["Ks"].append(
+                np.array(
+                    [
+                        [f, 0, ((w - 1) / 2 - x0 + 0.5) * scale - 0.5],
+                        [0, f, ((h - 1) / 2 - y0 + 0.5) * scale - 0.5],
+                        [0, 0, 1],
+                    ]
+                )
+            )
+        items.append(item)
+    return items, model, q
+
+
+def _labelmap(
+    model: _Model, item: dict, i: int, scale: float
+) -> tuple[np.ndarray, dict[int, np.ndarray]]:
+    """Body-id map (geoms' projected convex hulls, far to near) and camera-frame centroids."""
+
+    import cv2
+
+    from r4r.geometry.camera import project as lens_project
+
+    size = len(item["images"][i])
+    k = item["Ks"][i]
+    cw = np.linalg.inv(item["world_from_camera"][i])
+    wb = item["world_from_body"][i].astype(np.float64)
+    corner = np.hypot(size / 2 / k[0, 0], size / 2 / k[1, 1])
+    bound = 1.5 * corner if np.any(model.distortion) else np.inf
+    found = []
+    for body, verts, _ in model.surfaces:
+        pose = cw @ wb[body]
+        local = verts.astype(np.float64) @ pose[:3, :3].T + pose[:3, 3]
+        z = np.maximum(local[:, 2], 1e-6)
+        ok = (local[:, 2] > 0.02) & (np.hypot(local[:, 0] / z, local[:, 1] / z) < bound)
+        if ok.sum() < 3:
+            continue
+        px = lens_project(
+            torch.from_numpy(np.asarray(k, np.float64)),
+            torch.from_numpy(np.ascontiguousarray(local[ok], np.float64)),
+            torch.from_numpy(model.distortion.astype(np.float64)),
+            torch.tensor(False),
+        ).numpy()
+        px = px * scale
+        if not np.isfinite(px).all() or np.abs(px).max() > 16 * size:
+            continue
+        hull = cv2.convexHull(np.round(px * 4).astype(np.int32))
+        found.append((body, hull, float(local[ok, 2].mean()), local[ok].mean(0)))
+    out = np.full((round(size * scale), round(size * scale)), -1, np.int16)
+    cents: dict[int, list[np.ndarray]] = {}
+    for body, hull, _, c in sorted(found, key=lambda g: -g[2]):
+        cv2.fillConvexPoly(out, hull, int(body), cv2.LINE_8, shift=2)
+        cents.setdefault(body, []).append(c)
+    return out, {b: np.mean(v, 0) for b, v in cents.items()}
+
+
+def _coverage(
+    model: _Model, item: dict, i: int, gh: int, gw: int, sub: int = 4
+) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
+    """Per-body coverage of the fine grid cells, and the bodies' camera-frame centroids."""
+
+    size = len(item["images"][i])
+    lab, cents = _labelmap(model, item, i, sub * gw / size)
+    full = np.full((sub * gh, sub * gw), -1, np.int16)
+    hh, ww = min(lab.shape[0], sub * gh), min(lab.shape[1], sub * gw)
+    full[:hh, :ww] = lab[:hh, :ww]
+    out = {}
+    for b in np.unique(full):
+        if b >= 0:
+            out[int(b)] = (full == b).astype(np.float32).reshape(gh, sub, gw, sub).mean((1, 3))
+    return out, cents
+
+
+def _align(prob: torch.Tensor, cover: torch.Tensor, radius: int) -> torch.Tensor:
+    """S(δ) = Σ P(x)·M(x − δ) / Σ M for integer shifts |δ| ≤ radius (cells)."""
+
+    ys, xs = torch.nonzero(cover > 0, as_tuple=True)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+    kernel = cover[y0:y1, x0:x1]
+    padded = F.pad(prob[None, None], (radius, radius, radius, radius))
+    window = padded[0, 0, y0 : y1 + 2 * radius, x0 : x1 + 2 * radius]
+    return F.conv2d(window[None, None], kernel[None, None])[0, 0] / kernel.sum()
+
+
+def score_maps(
+    root: Path, number: int, items: list[dict], model: _Model, config: OffsetConfig
+) -> list[tuple]:
+    """Steps 2 and 3: per (frame, body) the score map and the body-frame centroid."""
+
+    from r4r.checks.features import extract
+
+    parts = model.parts
+    gh, gw = parts["grid"]
+    name = f"{root.parent.parent.name}/{root.name}"
+    fold = parts["fold_of"].get(f"{name}:{number}", parts["nfold"])
+    weights, bias = parts["folds"][fold]
+    mean, components = parts["mean"], parts["components"]
+    rows = []
+    for item in items:
+        images = torch.from_numpy(np.stack(item["images"])).permute(0, 3, 1, 2)
+        with torch.inference_mode():
+            f = extract(images, config.size, config.device).patches.float().cpu()
+            f = (F.normalize(f, dim=-1) - mean) @ components
+            f = F.interpolate(
+                f.permute(0, 3, 1, 2), scale_factor=2, mode="bilinear", align_corners=False
+            )
+            f = F.normalize(f.permute(0, 2, 3, 1), dim=-1)
+            prob = torch.softmax(f @ weights + bias, -1).half()
+        cell = config.size / gw / (config.size / config.crop)
+        for i in range(len(item["images"])):
+            cover, cents = _coverage(model, item, i, gh, gw)
+            for b, m in cover.items():
+                if b not in parts["classes"] or m.sum() < config.min_area:
+                    continue
+                s = _align(
+                    prob[i, :, :, parts["classes"][b]].float(), torch.from_numpy(m), config.radius
+                )
+                s = s.numpy()
+                wb = item["world_from_body"][i][b].astype(np.float64)
+                centre = item["world_from_camera"][i] @ np.append(cents[b], 1.0)
+                c_body = (np.linalg.inv(wb) @ centre)[:3]
+                rows.append(
+                    (
+                        item["hand"],
+                        item["frames"][i],
+                        parts["names"][b],
+                        float(m.sum()),
+                        c_body,
+                        (s - np.median(s)).astype(np.float32),
+                        cell,
+                    )
+                )
+    return rows
+
+
+class _Scores:
+    """Every (frame, body) score map of an episode, with what moves its drawn centroid."""
+
+    def __init__(
+        self,
+        rows: list[tuple],
+        model: _Model,
+        q: torch.Tensor,
+        config: OffsetConfig,
+        vbias: dict[str, float],
+    ) -> None:
+        robot = model.robot
+        # each crop scores its own hand's bodies
+        rows = [
+            r
+            for r in rows
+            if any(r[2] == config.bodies.format(side=r[0], n=n) for n in config.body_numbers)
+        ]
+        if not rows:
+            raise ValueError("no body in view")
+        self.model, self.robot = model, robot
+        self.q = torch.stack([q[r[1]] for r in rows])
+        self.body = torch.tensor([robot.body(r[2]) for r in rows])
+        self.area = torch.tensor([r[3] for r in rows], dtype=torch.float64)
+        self.c = torch.tensor(np.array([r[4] for r in rows]), dtype=torch.float64)
+        self.S = torch.from_numpy(np.stack([r[5] for r in rows])).double()
+        self.cell = torch.tensor([r[6] for r in rows], dtype=torch.float64)
+        self.bias = torch.tensor(
+            [[0.0, vbias.get(r[2].replace(f"zarm_{r[0]}", "z"), 0.0)] for r in rows],
+            dtype=torch.float64,
+        )
+        self.slots = torch.tensor(
+            [robot.joint_qpos[robot.joint_names.index(j)] for j in config.joint_names()]
+        )
+        self.mount = robot.body_from_camera[model.camera].double()
+        self.cam_body = robot.camera_body[model.camera]
+        with torch.no_grad():
+            self.drawn = self.pixels(torch.zeros(len(self.slots), dtype=torch.float64))
+
+    def pixels(self, theta: torch.Tensor) -> torch.Tensor:
+        from r4r.rago.kinematics import forward_kinematics
+
+        add = torch.zeros(self.q.shape[1], dtype=self.q.dtype).index_add(0, self.slots, theta)
+        world = forward_kinematics(self.robot, self.q + add)
+        cam = world[:, self.cam_body] @ self.mount
+        wb = world[torch.arange(len(self.q)), self.body]
+        p = (wb[:, :3, :3] @ self.c[:, :, None])[:, :, 0] + wb[:, :3, 3]
+        local = torch.einsum(
+            "nij,nj->ni", torch.linalg.inv(cam), torch.cat([p, torch.ones_like(p[:, :1])], 1)
+        )
+        x, y = local[:, 0] / local[:, 2], local[:, 1] / local[:, 2]
+        r2 = x * x + y * y
+        k1, k2, k3 = (float(v) for v in self.model.distortion[:3])
+        s = 1 + k1 * r2 + k2 * r2**2 + k3 * r2**3
+        f, w, h = self.model.focal, self.model.width, self.model.height
+        return torch.stack([f * x * s + (w - 1) / 2, f * y * s + (h - 1) / 2], 1)
+
+    def score(self, theta: torch.Tensor) -> torch.Tensor:
+        d = (self.pixels(theta) - self.drawn + self.bias) / self.cell[:, None]
+        radius = self.S.shape[-1] // 2
+        grid = (d / radius)[:, None, None, :]
+        v = F.grid_sample(self.S[:, None], grid, align_corners=True, padding_mode="border")
+        w = self.area / self.area.sum()
+        return (w * v[:, 0, 0, 0]).sum()
+
+
+def _optimise(
+    scores: _Scores, config: OffsetConfig, start: torch.Tensor | None = None, steps: int = 20
+) -> torch.Tensor:
+    n = len(scores.slots)
+    theta = torch.zeros(n, dtype=torch.float64) if start is None else start.clone()
+    theta.requires_grad_(True)
+    sigma = torch.full((n,), math.radians(config.prior_deg), dtype=torch.float64)
+    opt = torch.optim.LBFGS([theta], lr=1.0, max_iter=steps, line_search_fn="strong_wolfe")
+
+    def closure() -> torch.Tensor:
+        opt.zero_grad()
+        loss = -scores.score(theta) * 1000 + 0.5 * ((theta / sigma) ** 2).sum() * 0.05
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    return theta.detach()
+
+
+def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]:
+    """One episode's offsets (degrees, `config.joint_names()` order), the halves' spread and
+    whether it passes the gate; `status` says why not."""
+
+    began_wall, began_cpu = time.perf_counter(), time.process_time()
+    out: dict[str, Any] = {"episode": number}
+    try:
+        items, model, q = gather(root, number, config)
+    except Exception as error:  # an episode that cannot be read is recorded, not fatal
+        return out | {"status": f"failed: gather {type(error).__name__} {error}"}
+    out["hands"] = len(items)
+    if not items:
+        return out | {"status": "no view", "seconds": round(time.perf_counter() - began_wall, 2)}
+    name = f"{root.parent.parent.name}/{root.name}"
+    vbias = model.parts["vbias"].get(name, {})
+    try:
+        rows = score_maps(root, number, items, model, config)
+        theta = _optimise(_Scores(rows, model, q, config, vbias), config, None, config.steps)
+        frames = sorted({r[1] for r in rows})
+        half = {fr: i % 2 for i, fr in enumerate(frames)}
+        halves = [
+            _optimise(
+                _Scores([r for r in rows if half[r[1]] == h], model, q, config, vbias),
+                config,
+                theta,
+                config.warm_steps,
+            )
+            for h in (0, 1)
+        ]
+    except Exception as error:  # e.g. no arm body in one half: recorded, not applied
+        return out | {"status": f"failed: fit {type(error).__name__} {error}"}
+    spread = float(np.degrees((halves[0] - halves[1]).abs().max()))
+    applied = spread <= config.gate
+    return out | {
+        "status": "applied" if applied else "gated",
+        "deg": np.degrees(theta.numpy()).round(3).tolist(),
+        "spread": round(spread, 2),
+        "cpu": round(time.process_time() - began_cpu, 2),
+        "seconds": round(time.perf_counter() - began_wall, 2),
+    }
+
+
+def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
+    """Results into the episodes table (every row of each episode): `offset.<joint>` (rad, null
+    unless applied), `offset_fit`, `offset_spread`; other episodes keep their values."""
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(table_path)
+    by = {int(r["episode"]): r for r in results}
+    episodes = [int(e) for e in table["episode"].to_pylist()]
+    values: dict[str, tuple[pa.DataType, dict[int, object]]] = {
+        f"offset.{joint}": (
+            pa.float64(),
+            {
+                e: round(math.radians(r["deg"][j]), 6) if r.get("status") == "applied" else None
+                for e, r in by.items()
+            },
+        )
+        for j, joint in enumerate(config.joint_names())
+    }
+    values[STATUS] = (pa.string(), {e: r.get("status") for e, r in by.items()})
+    values[SPREAD] = (pa.float64(), {e: r.get("spread") for e, r in by.items()})
+    for name, (kind, new) in values.items():
+        old = table[name].to_pylist() if name in table.column_names else [None] * len(episodes)
+        array = pa.array([new.get(e, v) for e, v in zip(episodes, old, strict=True)], kind)
+        if name in table.column_names:
+            table = table.set_column(table.column_names.index(name), name, array)
+        else:
+            table = table.append_column(name, array)
+    tmp = table_path.with_suffix(".parquet.tmp")
+    pq.write_table(table, tmp)
+    tmp.replace(table_path)
+
+
+def todo(table_path: Path, episodes: tuple[int, ...], config: OffsetConfig) -> list[int]:
+    """The episodes of `episodes` in a fitted station with no recorded attempt."""
+
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(table_path)
+    status = table[STATUS].to_pylist() if STATUS in table.column_names else [None] * table.num_rows
+    stations = table["station"].to_pylist()
+    tried = {int(e) for e, s in zip(table["episode"].to_pylist(), status, strict=True) if s}
+    keep = {
+        int(e)
+        for e, s in zip(table["episode"].to_pylist(), stations, strict=True)
+        if s in config.stations
+    }
+    return [e for e in episodes if e in keep and e not in tried]
+
+
+def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
+    """`r4r produce` setup stage `arm_offsets` (module doc): this worker's untried episodes."""
+
+    from r4r.data.priors import episode_table_path
+    from r4r.produce import _locked
+
+    config = OffsetConfig.from_options(options)
+    path = episode_table_path(context.root)
+    torch.set_num_threads(context.threads)
+    pending = todo(path, context.episodes, config)
+    print(f"arm_offsets: {len(pending)} episodes to fit")
+    results, log = [], context.target / "arm-offsets.jsonl"
+    for number in pending:
+        r = fit_episode(context.root, number, config)
+        print(f"arm_offsets: {json.dumps(r)}")
+        results.append(r)
+        if len(results) % 50 == 0 or number == pending[-1]:
+            with _locked(context.target / ".arm-offsets.lock"):
+                write(path, results, config)
+                with log.open("a") as handle:
+                    handle.writelines(json.dumps(x) + "\n" for x in results)
+            results = []
+
+
+def main(argv: list[str] | None = None) -> None:
+    import sys
+
+    from r4r.cli import dataset_root
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    options: dict[str, Any] = {}
+    while "--option" in args:  # --option name=json
+        i = args.index("--option")
+        key, raw = args[i + 1].split("=", 1)
+        options[key] = json.loads(raw)
+        del args[i : i + 2]
+    root = dataset_root(args[0])
+    config = OffsetConfig.from_options(options)
+    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "4")))
+    for number in (int(a) for a in args[1:]):
+        with contextlib.suppress(KeyboardInterrupt):
+            print(json.dumps(fit_episode(root, number, config)), flush=True)
+
+
+if __name__ == "__main__":
+    main()

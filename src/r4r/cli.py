@@ -192,6 +192,7 @@ class Fit:
             fit_setup,
             refine,
             video_tracks,
+            without_lost_frames,
         )
         from r4r.rago.klt import require_tracks
         from r4r.rago.lens import lens_from_priors
@@ -222,6 +223,7 @@ class Fit:
             frames = next(c for c in e.cameras if c.name == self.camera).frames
             qpos = qpos_from_state(robot, e.state.to(device), e.joints)
             tracks = video_tracks(frames, k, config.klt, lens=lens)
+            qpos, tracks = without_lost_frames(qpos, tracks)
             require_tracks(tracks.track, self.camera, number)
             episodes.append((qpos, tracks))
         ids = tuple(robot.body(b) for b in bodies)

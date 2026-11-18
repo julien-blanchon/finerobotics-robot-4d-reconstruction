@@ -485,7 +485,8 @@ def _needed(
     cameras' recorded intrinsics and poses that no episodes table gives."""
 
     names = ["timestamp", *((feature,) if isinstance(feature, str) else feature)]
-    names += [f.feature for f in priors.floating]
+    for pose in priors.floating:
+        names += [pose.feature, *pose.chunks, *(() if pose.step is None else (pose.step[0],))]
     odometry = priors.base_odometry
     if odometry is not None:
         names += (odometry.feature,) if isinstance(odometry.feature, str) else odometry.feature
@@ -516,25 +517,105 @@ def _measurements(
     recorded = odometry is not None and odometry.kind != "legged"  # legged: `legged_odometry`
     state = _columns(rows, feature)
     for pose in priors.floating:
-        state = torch.cat([state, _floating(rows, pose)], dim=1)
+        state = torch.cat([state, _floating(every, pose, index)], dim=1)
     return state, _base_motion(priors, rows) if recorded else None
 
 
-def _floating(rows: Mapping[str, Tensor], pose: FloatingPose) -> Tensor[[int, 6]]:
-    """A recorded 6-DoF pose as the joints of a floating chain: x, y, z (m), then yaw, pitch,
-    roll of `Rz Ry Rx` (rad, unwrapped over the episode; priors `floating`). A frame whose
-    orientation is all zeros or not finite (the tracker lost the device: RealOmni writes zeros
-    and `state_valid` false) is not a pose: its six columns are NaN, so the chain's bodies and
-    cameras have no pose at that frame."""
+def _floating(
+    every: Mapping[str, Column], pose: FloatingPose, index: Tensor[[int]]
+) -> Tensor[[int, 6]]:
+    """A recorded 6-DoF pose as the joints of a floating chain at the rows `index` of the
+    episode `every`: x, y, z (m), then yaw, pitch, roll of `Rz Ry Rx` (rad, unwrapped over those
+    rows; priors `floating`). A frame whose orientation is not finite or all zeros where zeros
+    are no rotation (a quaternion, a matrix), or whose position is not finite (the tracker lost
+    the device: RealOmni writes zero quaternions and `state_valid` false, DiverseUMI NaN) is not
+    a pose: its six columns are NaN, so the chain's
+    bodies and cameras have no pose there. A pose recorded per tracking chunk is first moved
+    into the episode's reference chunk (`_bridged`)."""
 
-    values = _columns(rows, pose.feature)
+    values = _columns(every, pose.feature)
     position = pose.scale * values[:, list(pose.position)]
     orientation = values[:, list(pose.orientation)]
-    lost = ~orientation.isfinite().all(1) | (orientation.abs().sum(1) == 0)
+    lost = ~orientation.isfinite().all(1) | ~position.isfinite().all(1)
+    if not pose.rotation.startswith(("rpy", "euler", "rotvec")):  # zeros are no quaternion
+        lost |= orientation.abs().sum(1) == 0
     rotation = rotations.from_columns(orientation, pose.rotation)
     rotation[lost] = torch.nan
     position = position.masked_fill(lost[:, None], torch.nan)
+    if pose.chunks and pose.step is not None:
+        step = _columns(every, pose.step[0])[:, list(pose.step[1])]
+        step[:, :3] *= pose.scale
+        chunks = [_columns(every, name)[:, 0].long() for name in pose.chunks]
+        rotation, position = _bridged(rotation, position, chunks, step)
+    rotation, position = rotation[index], position[index]
     return torch.cat([position, rotations.zyx_angles(rotation)], dim=1)
+
+
+BRIDGE_FRAMES = 15  # a chunk change is bridged by at most this many recorded steps
+
+
+def _bridged(
+    rotation: Tensor[[int, 3, 3]],
+    position: Tensor[[int, 3]],
+    chunks: list[Tensor[[int]]],
+    step: Tensor[[int, 6]],
+) -> tuple[Tensor[[int, 3, 3]], Tensor[[int, 3]]]:
+    """A pose recorded per tracking chunk (`chunks[0]` its chunk id per frame, each chunk in its
+    own world frame) moved into the reference chunk: the most common id over all `chunks`. At
+    each chunk change k -> k+1 the last pose of the old chunk (frame i <= k) is carried to the
+    first pose of the new one (frame j > k) by the recorded local steps i..j-1 (`step`:
+    translation in the device's frame, rotation vector), at most `BRIDGE_FRAMES` of them, all
+    finite; that gives the new chunk's frame in the old one. Chunks are joined to the reference
+    through these links, the first link found per pair; frames of a chunk never joined, or of no
+    chunk (id < 0), are NaN."""
+
+    own = chunks[0]
+    votes = torch.cat(chunks)
+    votes = votes[votes >= 0]
+    if votes.numel() == 0:
+        return rotation.clone().fill_(torch.nan), position.clone().fill_(torch.nan)
+    ids, counts = votes.unique(return_counts=True)
+    reference = int(ids[counts.argmax()])
+    valid = rotation.isfinite().all((1, 2)) & position.isfinite().all(1) & (own >= 0)
+    links: dict[tuple[int, int], Tensor[[4, 4]]] = {}  # (a, b): chunk b's frame in chunk a's
+    count = len(own)
+    for k in torch.nonzero(own[1:] != own[:-1]).flatten().tolist():
+        a, b = int(own[k]), int(own[k + 1])
+        if a < 0 or b < 0 or (a, b) in links:
+            continue
+        old = [i for i in range(k, max(k - BRIDGE_FRAMES, -1), -1) if own[i] == a and valid[i]]
+        new = [
+            j for j in range(k + 1, min(k + 1 + BRIDGE_FRAMES, count)) if own[j] == b and valid[j]
+        ]
+        if not old or not new or new[0] - old[0] > BRIDGE_FRAMES:
+            continue
+        i, j = old[0], new[0]
+        if not step[i:j].isfinite().all():
+            continue
+        carried = se3.from_rotation_translation(rotation[i], position[i])
+        for s in range(i, j):
+            carried = carried @ se3.from_rotation_translation(se3.so3_exp(step[s, 3:]), step[s, :3])
+        link = carried @ se3.inverse(se3.from_rotation_translation(rotation[j], position[j]))
+        links[(a, b)] = link
+        links.setdefault((b, a), se3.inverse(link))
+    placed = {reference: torch.eye(4, dtype=rotation.dtype)}
+    frontier = [reference]
+    while frontier:  # breadth first: each chunk through the fewest links
+        a = frontier.pop(0)
+        for (x, b), link in links.items():
+            if x == a and b not in placed:
+                placed[b] = placed[a] @ link
+                frontier.append(b)
+    rotation, position = rotation.clone(), position.clone()
+    joined = torch.zeros(count, dtype=torch.bool)
+    for chunk, frame in placed.items():
+        rows = own == chunk
+        rotation[rows] = frame[:3, :3] @ rotation[rows]
+        position[rows] = position[rows] @ frame[:3, :3].T + frame[:3, 3]
+        joined |= rows
+    rotation[~joined] = torch.nan
+    position[~joined] = torch.nan
+    return rotation, position
 
 
 def _measured_steps(

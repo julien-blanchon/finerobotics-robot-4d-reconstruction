@@ -30,6 +30,9 @@ uv run --no-sync r4r produce DATASET OUT --finalize only
 uv run --no-sync r4r produce DATASET OUT --plan
 ```
 
+On Hugging Face Jobs (sharded over jobs, data read from the finerobotics repos, outputs to a
+private bucket): `jupiter/hf/r4r_hf.py`, section "Hugging Face Jobs" below.
+
 `src/r4r/produce.py`. The route is the dataset's priors and episodes table; the per-episode steps
 after the reconstruction come from [`priors/production.json`](../priors/production.json) (a
 regular expression per dataset; no entry: the defaults). Nothing is chosen at run time.
@@ -276,6 +279,278 @@ HF release failed (`observation.joint_pos` missing: that release renames the col
 `publisher.observation.*`); on the delivered data files all 10 run (fast). Production reads the
 delivery; a re-delivery from the current release would need the priors' joint map moved to the
 new names. Kuavo walking episodes fail by design (base not calibrated), with the reason.
+
+## Hugging Face Jobs: runner, pilots and cost (2026-11-18)
+
+Everything `r4r produce` does per episode, per file or per setup can run on Hugging Face Jobs,
+reading the finerobotics repos. Pilots only (64-200 episodes or 6-8 setups per dataset); no full
+dataset was run. Records (plans, per-job results and utilisation, collected outputs, local
+references): `/e/project1/reformo/blanchon1/archives/hf-jobs-pilots-2026-11-18.tar`.
+
+### The runner: `jupiter/hf/`
+
+```bash
+source jupiter/env.sh                     # then the r4r env's Python; `hf` logged in
+H="$UV_PROJECT_ENVIRONMENT/bin/python jupiter/hf/r4r_hf.py"
+$H bundle                                 # -> bundle id: wheel, pinned deps, priors, job scripts
+# per-episode route: job i takes the shards k mod jobs = i of one selection
+$H launch agibot-world/datasets/g1-cohort-04 --bundle ID --flavor cpu-upgrade --jobs 100 \
+    --seed-file parts-top_head.pt=PATH    # a classifier trained once, shared by every job
+# a calibration pass in two runs: SAM 3 masks on one GPU, then the fits on cheap CPUs
+$H launch kai0/datasets/task_a--base --bundle ID --mode setup --flavor l4x1 --jobs 1 --masks-only --gpu-slots 3
+$H collect RUN_A DEST --into PRIORS_COPY  # stages that write before masking (lane02's lag)
+$H launch kai0/datasets/task_a--base --bundle ID --mode setup --flavor cpu-upgrade --jobs 8 --masks-from RUN_A
+$H status RUN; $H cost RUN ...; $H cancel RUN
+$H collect RUN DEST [--into priors]       # episodes: shards gathered + `--finalize only`;
+                                          # setup: station blocks and table columns merged
+```
+
+- **Bundle** (`bundles/<id>/` in the private bucket `<you>/r4r-hf-jobs`): the r4r wheel built
+  from a checkout, its dependencies pinned to `uv.lock` (`uv export`, extra `lerobot`, group
+  `parity`; torch 2.14.1 from the CPU or CUDA 12.8 index by the machine, the lock's CUDA 13 pins
+  dropped), the SAM 3 overlay's own pinned packages, `priors/` (`--overlay DIR` copies files
+  over it), and the job scripts. Install on a job: 17-24 s (CPU), 39-51 s (GPU). The jobs read
+  the priors through `R4R_PRIORS` (new in `r4r.data.priors`).
+- **Data:** each job mounts its family's finerobotics repo read-only
+  (`hf://datasets/finerobotics/<repo>` at `/delivery/<family>`) and links it at the cluster's
+  delivery path, so only the bytes its episodes touch are read and the dataset names are the
+  cluster's. Other cluster files the priors or descriptions name (another family's meshes,
+  scratch side tables) are uploaded once to the bucket (`files/`) and linked at the same path.
+  The HF files are the delivered ones (`meta/info.json` identical on the 7 pilot datasets;
+  sha256 of 6 abc data/video files identical); Kai0's HF `info.json` renames
+  `progress_gt` to `publisher.progress_gt`, which r4r does not read.
+- **Modes.** `episodes`: `r4r produce --shard i/jobs --workers <vCPUs> --threads 1 --skip setup`,
+  GPU steps (`r4r correct`) through `jupiter/hf/gpu-slot` (`--gpu-slots` at once) on a GPU
+  flavour, else on the CPU. `setup`: whole setups assigned to jobs, and inside a job to
+  processes each with its own priors copy (the stages write the priors), `r4r produce
+  --setup-only`. `--masks-only` (GPU: 2-3 processes, each loads SAM 3 once and masks many setups,
+  the next episode's frames decoded while one is masked) and `--masks-from RUN` (CPU: the fits
+  read those masks): `r4r produce --masks DIR --masks-only` / `--masks DIR`.
+- **Measured per job:** `result.json` (episodes or setups, work seconds, throughput) and
+  `util.jsonl` every 5 s: CPU busy share of the job's cgroup cores (not `nproc`, which shows
+  the host's 64 on cpu-upgrade; t4-small's cgroup has 3 cores, not 4), CPU and I/O pressure, GPU use and memory.
+- **New in `r4r produce`** (used by the runner, usable on the cluster): `--setup-only`, `--masks`,
+  `--masks-only`; the `lag` setup stage (`r4r.setup_lag`: per setup, `samples` episodes
+  reconstructed, the windowed wrist sync, the median of the episodes classed `offset` or
+  `in sync` written as `time_offset` with `lag_episodes`); the silhouette stage's `kept`
+  (frames masked per episode); config entries for lane02 (`lag` then `silhouette`, 8 frames)
+  and molmoact2 (`silhouette` per run, the 2026-11-18 night gate). `r4r segment` runs on the
+  CPU when there is no GPU, bf16 only where the GPU has it (fp32 on T4), batch
+  `R4R_SAM3_BATCH`.
+
+### Pilots per flavour
+
+Prices from `hf jobs hardware` (2026-11-18): cpu-upgrade 8 vCPU $0.03/h, cpu-xl 16 vCPU
+$1.00/h, t4-small 4 vCPU (3 in the cgroup) $0.40/h, l4x1 8 vCPU $0.80/h. Per vCPU-hour
+cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
+
+| dataset (work) | flavour | units | work s | throughput | CPU / GPU use | $ per 1,000 units |
+|---|---|---|---|---|---|---|
+| G1 g1-cohort-04 (reconstruct, `r4r correct`, checks) | **cpu-upgrade** (8 × 1 thread, DINO on CPU) | 64 episodes | 873 | 0.073 episodes/s | 89 % / — | **0.11** |
+| | cpu-xl (16 × 1) | 64 | 447 | 0.143 | 86 % / — | 1.94 |
+| | l4x1 (8 × 1, DINO on the GPU) | 64 | 1,001 | 0.064 | 87 % / 0.5 % | 3.48 |
+| | t4-small (4 × 1) | 64 | > 2,500 | < 0.024 (cancelled after 42 min, in its checks) | — | > 4.6 |
+| abc-640x480 (fast, light, checks) | **cpu-upgrade** (8 workers, 25-episode shards) | 200 | 391 | 0.51 | 67 % / — | **0.016** |
+| | cpu-upgrade (12 workers, 5-episode shards) | 200 | 438 | 0.46 | 62 % / — | 0.018 |
+| DROID (recorded, fit check, light, checks) | **cpu-upgrade** | 200 | 373 | 0.54 | 67 % / — | **0.016** |
+| Kai0 task_a (per file: SAM 3 + fit, gate) | l4x1, combined | 8 files | 281 | 102 files/h | 69 % / 15 % | 7.8 |
+| | t4-small, combined | 8 | 704 | 41 /h | 86 % / 40 % | 9.8 |
+| | cpu-upgrade, SAM 3 on CPU | 8 | > 1,400 | no file masked in 23 min (cancelled) | — | > 11 |
+| | **l4x1 masks (2 slots) + cpu-upgrade fits** | 8 | 69 + 297 | 416 /h + 97 /h | 26 % / 51 %; 69 % / — | **2.2** |
+| molmoact2 (per run: SAM 3 + fit, gate) | l4x1, combined | 8 runs | 521 | 55 /h | 72 % / 16 % | 14.5 |
+| | cpu-upgrade, SAM 3 on CPU | 8 | > 590 | none masked (cancelled) | — | — |
+| | **l4x1 masks (3 slots) + cpu-upgrade fits** | 8 | 112 + 376 | 257 /h + 77 /h | 35 % / 72 %; 84 % / — | **3.5** |
+| lane02 (per setup: lag + SAM 3, 8 frames, two samples, fits) | **l4x1 masks + lag (3 slots) + cpu-upgrade fits** | 6 setups | 233 + 631 | 93 /h + 34 /h | 36 % / 70 %; 58 % / — | **9.5** |
+| | l4x1, combined (3 frames, before `kept`) | 6 | 299 | 72 /h | 43 % / 20 % | 11.1 |
+| arx5 (per setup: SAM 3, mirrored seeds, right base, two-sample gate) | l4x1, combined | 6 setups | 748 | 29 /h | 67 % / 7 % | 27.7 |
+| | **l4x1 masks (2 slots) + cpu-upgrade fits** | 6 | 92 + 644 | 234 /h + 34 /h | 25 % / 64 %; 71 % / — | **4.3** |
+
+- **Per-episode routes: cpu-upgrade.** Every route is CPU-bound (`r4r check` dominates), and on
+  G1 the GPU flavour is slower than cpu-upgrade (DINO's share is small: about 3 s per episode on
+  a GPU against 52 CPU-s of checks). Workers = vCPUs × 1 thread: 89 % CPU on G1; 67 % on the
+  fast pilots, which gave each worker one shard, so the last shard set the wall time (I/O
+  pressure 9-19 % from the lazy repo reads). Oversubscribing (12 workers) and smaller shards
+  were slower (per-shard model loading). In a full run each worker has many shards.
+- **Calibration passes: masks on l4x1, fits on cpu-upgrade.** SAM 3 needs a GPU (on 8 CPU
+  cores it did not finish one file of 48 frames in 23 min), but on the combined l4x1 pass the
+  GPU is idle 80-93 % of the time while the CPU fits run. Given the same masks, the fits are
+  bit-identical across machines (Kai0, molmoact2, lane02, arx5: same verdicts, same cameras to
+  the millimetre between the combined l4x1 run and the cpu-upgrade fits), so splitting changes
+  nothing but the price: 3.5-6.5× cheaper.
+
+### Same result as on the cluster
+
+| dataset | compared with | episodes / setups | result |
+|---|---|---|---|
+| G1 g1-cohort-04 | local `r4r produce`, worktree code, same classifier, DINO on CPU | 10 episodes | routes, sync flags, corrections applied identical; corrected top_head ≤ 0.34° apart (median 0.04°; gate 6°) |
+| abc-640x480 | local run and the production archive | 10 | flags identical (one sync ρ 0.857 against 0.828, both unflagged); held cameras identical; the 3 light-route top cameras ≤ 6.5 mm / 0.4° apart |
+| DROID | local run (= the production archive) | 10 | 7 identical; **3 change route** (fit check: 46930 HF light / local fast, 63691 and 67013 HF fast / local light) |
+| Kai0 task_a | local stage on the same 2 files (HF mirror of their videos) | 2 files | c0-f011 fails on both (precision 0.69); c0-f120 passes on HF (IoU 0.46 L4, 0.41 T4) and fails locally (IoU 0.37, then 0.39 on a rerun): on the gate, and the local reruns differ from each other; cameras 1-2 cm apart |
+| arx5 | local stage | 1 setup | same verdict (auto-104, scatter 6.7 px), cameras 1.7 cm apart |
+| lane02 | the 3 hand-written lag-aware setups, blocks removed and refitted | 3 setups | lag -9 frames on all three, as written; sample-A cameras 0.5 / 0.8 / 2.1 cm from the written ones |
+
+- **Why outputs are not bit-identical:** the decoded frames differ by up to 2 grey levels per
+  pixel between the x86 jobs and the aarch64 nodes (mean 0.7; YUV to RGB rounding, same frames,
+  same files). Fits on a few pixels move by millimetres (the light route, `r4r correct`).
+  **DROID's fit check is not robust to it:** its `check_px` changes from 7.6 to 87 px (63691)
+  and 3.6 to 10.0 px (33936) with that noise, so the fast/light choice of borderline episodes
+  depends on the machine. That is a property of the check, not of HF: any change of decoder
+  would do the same. SAM 3 masks also vary between runs on the same GPU (Kai0 c0-f120:
+  0.37 / 0.39 IoU locally); a setup near its gate can flip.
+- **Found and fixed on the way:** the priors' robot descriptions name their meshes by absolute
+  cluster path (3,329 references into the delivery tree, 91 into scratch); without them a job
+  draws no robot and every static-camera check is NaN. The runner links those paths on the job.
+  The Kuavo refit fetched `meta/` into the same path, so it was not affected.
+
+### What the pilots say about the passes
+
+- **Kai0 task_a:** 6 of 8 files written (15 of 18 in round 7). **molmoact2:** 7 of 8 runs
+  written (IoU 0.68-0.77, scatter 2.7-5.9 px); runs need their keys first: `r4r stations
+  molmoact2-yam/datasets/bimanual-yam top --write` over every episode (29 CPU-min on the
+  cluster; the pilot keyed episodes 3,000-6,999, which left the 22 fitted runs' keys unchanged).
+- **lane02:** 1 of 6 written. The lag stage reproduces the hand run (-9 frames); the
+  silhouette fits land within 0.5-2.1 cm of the written cameras, but the stage's second-sample
+  check (`agree_px`, the workspace grid of `setup_silhouette.WORKSPACE`, a box set for arx5)
+  gives 21-33 px for setups whose jaws the hand run found 3-5 px apart, so it rejects them.
+  Before lane02's pass, the check needs a lane02 workspace or the jaw-based distance of the hand
+  run.
+- **arx5:** 0 of 6 written (held-out scatter 4.3-6.7 px against 4.2), as in its validation (1 of 3).
+
+### Cost of every dataset on HF Jobs
+
+`jupiter/hf/cost_table.py docs/production.md` (the tables below). Per-episode routes on
+cpu-upgrade: a dataset's projected cluster CPU-hours (this file's tables) times the measured
+HF factor `K` (cpu-upgrade vCPU-s allocated per cluster CPU-s: G1 1.59, abc 1.47, DROID 1.70;
+1.59 for the rows without a pilot), over 8 vCPUs; jobs of about 4 machine-hours (at most 100),
+6 min overhead per job (install, model downloads, upload). Calibration passes: masks on l4x1,
+fits on cpu-upgrade at the pilots' rates, for the setups or files not tried yet.
+
+- **Not included, not in `r4r produce` yet** (asked 2026-11-18): Full Folding's per-episode base
+  camera (main still writes it NaN, `nan_cameras: base`) and the statistical-QA lane's
+  verification step. Each is a row to add from a pilot once its route lands in
+  `priors/production.json`.
+- **Prerequisite for molmoact2:** the run keys of every episode (`r4r stations ... --write`, 29
+  CPU-min on the cluster, or one cpu-upgrade job).
+- **Before running lane02's pass:** its agreement check (above).
+- The rows without a pilot carry the factor of the measured routes (1.47-1.70); a dataset whose
+  check or light solve behaves differently on x86 can differ by about that spread.
+
+<!-- generated: jupiter/hf/cost_table.py -->
+K (cpu-upgrade vCPU-s per JUPITER CPU-s): g1-cohort-04 1.59, abc-640x480 1.47, droid 1.70; other rows 1.59
+
+| dataset | h | per-episode work | episodes/s per job (cpu-upgrade) | jobs | wall h | machine-h | $ |
+|---|---|---|---|---|---|---|---|
+| agibot-world/g1-cohort-04 | 2,620 | reconstruct, `r4r correct` (DINO on CPU), checks | **0.073** (pilot, CPU 89%) | 100 | 6.6 | 648.2 | 19.75 |
+| robomind2/dual-franka-real-all-tasks | 178 | reconstruct (light solve), checks | — | 28 | 4.1 | 111.7 | 3.43 |
+| airoa-moma-5k/airoa-moma-5k | 5,025 | reconstruct, checks | — | 16 | 4.0 | 61.8 | 1.90 |
+| groot-x-embodiment-sim/panda-omron-base | 273 | reconstruct, checks | — | 13 | 4.0 | 50.3 | 1.55 |
+| droid/droid | 512 | reconstruct (light solve), checks | **0.536** (pilot, CPU 67%) | 13 | 3.9 | 49.6 | 1.53 |
+| abc-130k/abc-640x480 | 1,752 | reconstruct (light solve), checks | **0.512** (pilot, CPU 67%) | 11 | 3.8 | 40.3 | 1.24 |
+| agibot-world/g2-cohort-01 | 516 | reconstruct, checks | — | 11 | 3.9 | 42.3 | 1.30 |
+| molmoact2-yam/bimanual-yam | 704 | reconstruct (light solve), checks | — | 10 | 3.8 | 37.2 | 1.14 |
+| robointer-droid/robointer-droid | 512 | reconstruct (light solve), checks | — | 9 | 3.9 | 34.6 | 1.06 |
+| fineart/fineart | 1,718 | reconstruct, checks | — | 8 | 4.0 | 31.4 | 0.97 |
+| lingyu/* | 139 | reconstruct, checks | — | 8 | 3.9 | 30.6 | 0.94 |
+| open-x-embodiment/language-table | 196 | reconstruct, checks | — | 8 | 3.9 | 30.4 | 0.94 |
+| syngrasp-1b/syngrasp-1b | 11,292 | reconstruct, checks | — | 8 | 3.8 | 29.4 | 0.91 |
+| agibot-world/g2-cohort-02 | 198 | reconstruct, checks | — | 7 | 4.0 | 27.6 | 0.85 |
+| actionnet/actionnet | 156 | reconstruct, checks | — | 5 | 3.4 | 16.7 | 0.52 |
+| realsource-world/realsource-world | 341 | reconstruct, checks | — | 4 | 3.7 | 14.3 | 0.44 |
+| galaxea-open-world/r1-lite | 484 | reconstruct, checks | — | 3 | 3.7 | 10.9 | 0.34 |
+| sharpadex/* | 300 | reconstruct, checks | — | 3 | 3.7 | 10.7 | 0.33 |
+| molmobot/franka-15.15 | 4,406 | reconstruct, checks | — | 3 | 3.6 | 10.5 | 0.32 |
+| robocasa365/datasets--mg | 1,615 | reconstruct, checks | — | 3 | 3.3 | 9.7 | 0.30 |
+| full-folding/full_folding | 131 | reconstruct, checks | — | 2 | 3.6 | 7.0 | 0.21 |
+| abc-130k/abc-848x480 | 723 | reconstruct (light solve), checks | — | 2 | 3.4 | 6.6 | 0.20 |
+| robocoin/lane100-leju-kuavo-4 | 129 | setup stage (done) + reconstruct, checks | — | 2 | 3.3 | 6.4 | 0.20 |
+| interndata-m1/franka-panda | 64 | reconstruct, checks | — | 2 | 2.9 | 5.6 | 0.17 |
+| open-x-embodiment/fractal20220817 | 351 | reconstruct, checks | — | 2 | 2.8 | 5.4 | 0.17 |
+| dreamdojo-gr1/whole-body | 88 | reconstruct, checks | — | 2 | 2.3 | 4.4 | 0.14 |
+| robocoin/lane01-leju-kuavo | 143 | setup stage (done) + reconstruct, checks | — | 1 | 3.5 | 3.4 | 0.10 |
+| trex/trex | 51 | reconstruct, checks | — | 1 | 3.5 | 3.4 | 0.10 |
+| rw-rl/r1lite-spray-bottle-head-install | 44 | reconstruct, checks | — | 1 | 2.7 | 2.6 | 0.08 |
+| fetchman/fetchman-data | 1,445 | reconstruct, checks | — | 1 | 2.5 | 2.4 | 0.07 |
+| rw-rl/r1lite-tissue-box-replace | 33 | reconstruct, checks | — | 1 | 2.3 | 2.2 | 0.07 |
+| robomind/ur5e-real | 36 | reconstruct, checks | — | 1 | 2.1 | 2.0 | 0.06 |
+| interndata-a1-sim/arx-lift-2 | 1,516 | reconstruct, checks | — | 1 | 2.1 | 2.0 | 0.06 |
+| robomind2/agilex-5b28c0d50bec | 392 | reconstruct, checks | — | 1 | 1.9 | 1.8 | 0.06 |
+| robobrain-x0/r1lite | 175 | reconstruct, checks | — | 1 | 1.9 | 1.8 | 0.06 |
+| groot-x-embodiment-sim/gr1-arms-and-waist-fourier-hands | 841 | reconstruct, checks | — | 1 | 1.7 | 1.6 | 0.05 |
+| rw-rl/r1lite-plug-charger-to-power-strip | 25 | reconstruct, checks | — | 1 | 1.5 | 1.4 | 0.04 |
+| openneodata/arx5 | 660 | setup stage (done) + reconstruct, checks | — | 1 | 1.3 | 1.2 | 0.04 |
+| robomind/agilex-real | 59 | reconstruct, checks | — | 1 | 1.3 | 1.2 | 0.04 |
+| axis/sim-panda-cohort-01 | 3,155 | reconstruct, checks | — | 1 | 1.3 | 1.2 | 0.04 |
+| interndata-a1-sim/agilex-split-aloha | 1,508 | reconstruct, checks | — | 1 | 1.3 | 1.2 | 0.04 |
+| rw-rl/r1lite-shelf-restock-from-cart | 33 | reconstruct, checks | — | 1 | 0.9 | 0.8 | 0.03 |
+| rw-rl/r1lite-scan-item-to-bag | 30 | reconstruct, checks | — | 1 | 0.7 | 0.6 | 0.02 |
+| interndata-m1/franka-robotiq | 811 | reconstruct, checks | — | 1 | 0.7 | 0.6 | 0.02 |
+| openneodata/ur5e | 692 | reconstruct, checks | — | 1 | 0.5 | 0.4 | 0.01 |
+| openneodata/flexiv-rizon4 | 412 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_c--base | 61 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_b--base | 42 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_a--advantage | 31 | setup stage (done) + reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_a--base | 31 | setup stage (done) + reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_a--dagger | 22 | setup stage (done) + reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_b--dagger | 13 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| kai0/task_c--dagger | 12 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| petaldex/petaldex | 11 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| agibot-world/g2-cohort-03 | 6 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| nvidia-kitchen-demos/panda-omron-mobile | 612 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| interndata-a1-sim/franka-5c46641bda | 527 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| molmobot/rby1-door-opening | 426 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| robocasa365/datasets--composite | 383 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| groot-x-embodiment-sim/r1-pro--88b805276a6ee956 | 254 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| molmobot/rby1-open | 189 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| interndata-a1-sim/genie-1 | 174 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| molmobot/rby1-pick-10 | 143 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| interndata-a1-sim/franka-b090d20bcf | 142 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| robotwin-unified/robotwin_unified | 56 | reconstruct, checks | — | 1 | 0.3 | 0.2 | 0.01 |
+| groot-x-embodiment-sim/r1-pro--3a20c4f8d6b2e140 | 141 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--0840d309ff8e7a2f | 110 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| axis/sim-sawyer-cohort-02 | 108 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--44da7833cafa08d9 | 90 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--27a56b20e8901882 | 75 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| open-x-embodiment/maniskill-sim | 63 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--ad209c38c1c94dc0 | 60 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| handson/handson-physx-wuji1 | 56 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| molmobot/rby1-pick-15.15 | 55 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--2bfae587997bc55d | 50 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--98d25f0c2f943dd3 | 48 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--43c40c232369bf8f | 46 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--827ad90f08b8bddb | 42 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--765e6806b8efc6bf | 37 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--b7b120a290d216f6 | 36 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--d2c0af162c8fd19e | 26 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--975e46f226578525 | 22 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--230e7b71e310bc33 | 22 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| robocasa365/datasets--atomic | 21 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--0613531d77bd3321 | 20 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/panda-dex-rh | 14 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--39bd0a191b52dd3c | 14 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/panda | 12 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| groot-x-embodiment-sim/r1-pro--85fd50606b65dbe3 | 10 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| molmobot/franka-pick-and-place-fps5 | 9 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| dexmimicgen/transport | 6 | reconstruct, checks | — | 1 | 0.1 | 0.0 | 0.00 |
+| **all 91 rows** | | | | | | **1,404** | **42** |
+
+| calibration pass | units left | masks (l4x1): units/h, $ | fits (cpu-upgrade): units/h, $ | split total $ | combined on l4x1: units/h, $ | pilot gate |
+|---|---|---|---|---|---|---|
+| kai0/task_a--base (+dagger, advantage) | 781 files | 416, $1.50 | 97, $0.24 | **$1.74** | 102, $6.10 | 6 of 8 |
+| molmoact2-yam/bimanual-yam | 785 runs | 257, $2.45 | 77, $0.31 | **$2.75** | 55, $11.38 | 7 of 8 |
+| robocoin/lane02-agilex-cobot-magic | 255 setups | 93, $2.20 | 34, $0.22 | **$2.42** | — | 1 of 6 |
+| openneodata/arx5 | 307 setups | 234, $1.05 | 34, $0.27 | **$1.33** | 29, $8.50 | 0 of 6 |
+| **all four** | | | | **$8.24** | | |
+<!-- end generated -->
+
+**Total for every passing or close dataset of this file (91 rows, 50,812 h of robot data): about
+$42 for the per-episode routes (1,404 cpu-upgrade machine-hours, 348 jobs; G1 alone $20 in 100
+jobs of 6.6 h, every other dataset under 4 h of wall time) plus $8.24 for the four calibration
+passes, about $50 in all.** Projections, not runs: no full dataset was started.
+
+**Pilot spend (2026-11-18): about $1.46** of the $10 allowed: $1.16 from the completed jobs'
+running seconds (`r4r_hf.py cost` over 27 runs) plus about $0.30 for the three jobs cancelled
+while running (G1 t4-small about 2,560 s, the two SAM 3-on-CPU runs) and $0.001 for four probe
+jobs. Nothing left running; the bucket keeps the pilots' runs (bundles and probe files removed).
 
 ## Asked about, outside the passing and close rows
 

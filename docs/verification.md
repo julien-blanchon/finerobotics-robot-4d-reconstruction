@@ -3126,3 +3126,57 @@ Six RoboCOIN roots of one robot in two variants (196 h). Details, fits and tips:
 - **Production sample** (`r4r produce`, 41 never-used episodes, the configured route): every episode fast, none
   failed; 7.7-8.3 CPU-s and 4.5-5.6 GPU-s per episode on A, 4.1-5.1 CPU-s and 7-12 GPU-s on B (GPU is the mask QA
   with SAM 3 loaded per small shard).
+
+## HF calibration passes: fresh checked clicks (2026-11-18, evening)
+
+The HF Jobs silhouette passes of branch `calib-passes` (masks on l4x1, fits on cpu-upgrade; written
+where the gate passed) checked on never-used episodes before merging. Per dataset: random written
+stations that main did not have, 2 episodes each, outside every fit, held, second-sample and lag
+sample (and Kai0 rounds 7-8, lane02's earlier used list); plus 2-3 gate-flagged stations scored
+with their stored rejected pose. Targets per arm: Kai0 widest-open moments (round 7), lane02 and
+molmoact2 facing moments; never a first or last frame. A fresh blind reader agent per dataset
+(`r4r.viz.reader` pass 1, pass 2, check, identity; nothing drawn, targets stripped of drawn points
+and group). Own-arm error at 512 px. Before = main's priors on the same clicks. Tools, plans and
+per-click scores: `experiments/calibval/`; archive `/e/project1/reformo/blanchon1/archives/calibval-2026-11-18.tar`.
+
+| dataset | written by the pass | stations clicked | before (main) | after (calib-passes) | verdict |
+|---|---|---|---|---|---|
+| Kai0 task_a--base (+ advantage, same videos) | 309 of 365 files, 25.4 h | 12 files, 20 episodes | top_head NaN | **18.2 px** (n 37, p90 62.3, 27 % > 30) | passes, long tail |
+| Kai0 task_a--dagger | 358 of 415 files, 18.4 h | 11 files, 21 episodes | top_head NaN | **15.7 px** (n 42, p90 29.3, 10 % > 30) | passes |
+| molmoact2 bimanual-yam (top) | 395 of 412 runs, 586 h | 14 runs, 26 episodes | 14.9 px light route (p90 43.1, 17 % > 30) | **5.4 px** (n 65, p90 12.1, 2 % > 30; 55 better, 6 worse) | passes |
+| robocoin lane02 (cam_high) | 79 of 255 setups (+ time_offset in 211), 38.6 h | 12 setups, 23 episodes | 34.3 px dataset camera (p90 71.6, 58 % > 30) | **14.5 px** (n 55, p90 32.6, 13 % > 30; 42 better, 11 worse) | written part passes; dataset close |
+
+Readers: 120 / 116 / 168 / 112 targets, 40 / 55 / 73 / 66 checked identified clicks (Kai0 base,
+dagger, molmoact2 in two draws, lane02); most nulls are jaws in cloth, held objects or blur. The
+Kai0 base tail is per episode, not arm identity: on every tail click the other arm is 130-520 px
+away. Kai0 at 640 native: 22.8 / 19.6 px.
+
+**Gate reliability** (rejected poses of flagged stations against the written ones):
+
+| dataset | written: stations with median > 30 px | flagged, rejected pose: n / median | flagged stations > 30 px |
+|---|---|---|---|
+| Kai0 task_a--base | 2 of 12 (each n 1) | 3 / 37.2 (2 files) | 1 of 2 |
+| Kai0 task_a--dagger | 1 of 11 (30.3, n 2) | 13 / 24.7 (3 files) | 0 of 3 (2 at 27-28) |
+| lane02 | 3 of 12 (30.6-35.9) | 11 / 23.7 (3 setups) | 1 of 3 (127.5, n 1) |
+| molmoact2 | 0 of 14 | 8 / 8.4 (2 runs) | 0 of 2 |
+
+- On Kai0 and lane02 the gate separates on average (flagged poses 6-19 px worse) but lets through
+  about 1 in 6 setups over 30 px and rejects some fits that are fine (Kai0 c0-f014 14.3 px).
+- On molmoact2 the gate is conservative: both flagged runs would pass the bar (8.4 px), so writing
+  the rejected poses of its 17 flagged runs (32.8 h) is probably safe; not done here.
+- Flagged samples are thin (8-13 clicks per dataset): an estimate, not a measured rate.
+
+**Merged into main:** all four parts (the priors of `calib-passes`). Status: Kai0 task_a--base,
+task_a--advantage, task_a--dagger and molmoact2 passing; lane02 close (failing before): 61.9 h on
+per-setup cameras, 52.0 h still on the dataset camera (gate-flagged 39.7 h, never tried 12.3 h),
+which is not representative of the clicked part. Inventory rows of these five roots refreshed:
+`archives/status-2026-11-18/inventory-calibval-2026-11-18.csv`.
+
+**molmoact2 gate-flagged runs written (2026-11-18, later).** The 17 runs the gate flagged (32.8 h)
+were scored with their stored rejected poses on 24 never-used episodes of 12 of them (seed 1191;
+excluded: fits, held, the earlier flagged episodes), facing targets, a fresh blind reader (pass 1,
+pass 2, check, identity): 27 checked own-arm clicks on 9 runs, **9.3 px** (p90 21.0, 4 % > 30)
+against 14.0 px on the per-episode light route (p90 22.4). Under the bar, so the rejected poses are
+written for all 17 runs (held 2 cm / 2 deg, `fitted.accepted` says why); those episodes now route
+fast. With the earlier 8 clicks: 35 clicks, every flagged run that was clicked under 20 px except
+auto-31449 (11.1, one click at 51.5). Archive: `archives/calibval-late-2026-11-18.tar`.

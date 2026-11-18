@@ -24,7 +24,7 @@ leave out is a parameter of the robot description, with a **value** (best known 
 | moving-camera mount (link, pose) | dataset (episode when recorded per episode) | ✅ search + bundle + episode consensus |
 | static-camera pose | dataset or episode | ✅ PnP on moving-camera points or robot keypoints, or a recorded pose, + bundle |
 | arm-base placement (bimanual) | dataset or episode | ✅ free bodies, written back to the priors |
-| robot base pose | frame | ✅ free body per frame, started from recorded odometry (`base_odometry`); ⬜ legged odometry for humanoids |
+| robot base pose | frame | ✅ free body per frame, started from recorded odometry (`base_odometry`); ✅ legged odometry for humanoids with an IMU (`base_odometry` kind `legged`, `r4r.odometry.legged`) |
 | lens distortion | dataset | ✅ prior + bundle refinement; ✅ straight scene edges (`r4r lines`, no clicks); ⬜ AnyCalib initialiser |
 
 - Values and ranges live in `priors/<family>/<dataset>.json`.

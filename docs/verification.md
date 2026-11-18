@@ -899,6 +899,14 @@ DINO part maps, written where the even/odd halves agree within 2° (lane01 75.5 
 (n 11), lane100 17.9 → 13.0 px (n 10); earlier sets 19.7 → 18.7 and 15.7 → 13.7. lane100's
 standing episodes (103 h) hold; lane01's (47 h) do not. Details: `priors/onboarding/leju__kuavo-4.md`.
 
+**Kuavo lane01 offsets refitted on the moved head camera (2026-11-18).** All 17,897 lane01 episodes,
+refitted on Hugging Face Jobs (12 CPU jobs, DINOv2 on CPU, ~$0.31). At gate 4° the fit passes in
+10,177 of 10,983 standing episodes (92.7 %; written as `offset.*`) and 6,481 of 6,914 walking
+episodes (93.7 %; stored as `walking_offset.*` and not applied). On 20 episodes re-run on JUPITER
+the offsets match to a median of 0.035° (2 gate flips near 4°). Fresh checked clicks: 20.9 → 18.2 px
+(n 30), 22.2 → 15.9 px on the formerly gated-out episodes (n 27); earlier sets: 11.8 → 10.6 and
+17.6 → 17.6 px. Still close.
+
 ### Lane H: small real datasets (2026-11-17)
 
 Real datasets of about 5-60 h with no held-out score or one above ~15 px, outside the other

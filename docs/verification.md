@@ -2012,6 +2012,256 @@ with frames, sample results and scripts:
   The frozen check's new rule has not been re-run over the 538-row status sample: rows other
   than ur5e-real could gain flags where an exactly constant state meets a moving scene.
 
+## Automatic per-episode error detector (2026-11-18)
+
+The goal: every output episode carries a per-camera verdict (`ok`, `flagged`, `nan`), computed
+without clicks or looks, and few bad cameras remain among the unflagged. Code:
+`r4r.checks.masks.camera_verdicts` (finalize of `r4r produce`), the mask QA
+(`r4r.checks.masks`), `experiments/qa/` (`detect.py` measures the detectors, `run.py` the
+calibration runs). Records, tables and scripts:
+`/e/project1/reformo/blanchon1/archives/qa-detector-2026-11-18.tar`.
+
+**Ground truth.**
+- Every click and target file in the r4r archives, the r4r cache and the audit tree (1,656
+  files at 13:36), plus the archives written after that (calibval, Galbot, PrimeBot, ...).
+  Targets are merged per (dataset, episode, camera, frame, arm, metric), with the blind-checked
+  click preferred.
+- 46 datasets with at least 8 clicked episodes whose videos are local: 1,632 episodes, at most
+  80 per dataset (checked ones first). Kai0 and most PrimeBot roots have no local videos.
+- Each set re-run on the current priors: `r4r produce --skip qa` (reconstruct, correct, check,
+  frozen; setup stages skipped). 38 datasets ran on HF Jobs (one cpu-upgrade job each); the 8
+  that failed to submit or whose priors read cluster-only side tables (robomind, robomind2,
+  trex, xvla, fractal, language-table) ran on the login node. Then the masks (SAM 3, local GPU)
+  and the clicks redrawn on the same shards.
+- Truth per (episode, scene camera): the median click error at 512 px wide.
+  - The error is to the nearest drawn tip of either arm. On overlays, realsource 19635
+    (339 px) and agilex-real 9489 (240 px) draw the arm right but were clicked on the other
+    arm: a label mix-up, not a drawing error.
+  - Clicks on an episode's first or last frame are dropped.
+  - Good is ≤ 20 px, bad is > 30 px; the 20-30 px band counts only in the residuals.
+- 1,377 scene cameras with a truth; 1,063 in passing datasets, of which 122 are > 30 px
+  (11 %), 5 % > 50 px and 2 % > 100 px.
+- Wrist cameras get no verdict from either detector (`nan` unless an episode rule fires). Their
+  mask scores do not follow their click error (AUC 0.53-0.60 on 80 wrist rows; 'First mask
+  calibration' below).
+
+**Detectors** (a camera is flagged when any rule fires; scene cameras of passing datasets,
+1,063; recall on bad cameras at > 30 / > 50 / > 100 px; residual = the share > 30 / > 50 /
+> 100 px among the unflagged):
+
+| detector | GPU | flagged | recall > 30 / > 50 / > 100 | false flags (≤ 20 px) | residual > 30 / > 50 / > 100 |
+|---|---|---|---|---|---|
+| none | — | 0 % | — | — | 11 % / 5 % / 2 % |
+| `valid`: sync or frozen | no | 4 % | 11 / 17 / 18 % | 3 % | 11 / 4 / 1 % |
+| gates: fit check, setup fallback, `r4r correct` past its gate | no | 7 % | 11 / 19 / 12 % | 6 % | 11 / 4 / 2 % |
+| `valid` + gates | no | 11 % | 20 / 33 / 24 % | 9 % | 10 / 4 / 1 % |
+| `r4r check` camera estimate > 20 px | no | 22 % | 48 / 62 / 88 % | 16 % | 8 / 2 / 0 % |
+| **`valid` + gates + estimate > 20 px (chosen)** | **no** | **28 %** | **57 / 75 / 88 %** | **22 %** | **7 / 2 / 0 %** |
+| `valid` + gates + estimate > 10 px | no | 48 % | 74 / 85 / 88 % | 41 % | 6 / 1 / 0 % |
+| masks: `mask_m2d` > 3 px | yes | 27 % | 54 / 71 / 88 % | 21 % | 7 / 2 / 0 % |
+| `valid` + gates + `mask_m2d` > 3 px | yes | 32 % | 61 / 79 / 88 % | 27 % | 7 / 2 / 0 % |
+| `valid` + gates + `mask_m2d` > 2 px | yes | 43 % | 74 / 87 / 100 % | 37 % | 5 / 1 / 0 % |
+| `valid` + gates + estimate > 20 px + `mask_m2d` > 3 px | yes | 40 % | 70 / 85 / 88 % | 33 % | 6 / 1 / 0 % |
+| `valid` + gates + (estimate > 10 px and `mask_m2d` > 2 px) | yes | 31 % | 61 / 77 / 88 % | 25 % | 7 / 2 / 0 % |
+
+- Over all 46 datasets (failing ones included, 1,377 cameras, 17 % > 30 px), the chosen rule
+  flags 32 %, catches 58 / 70 / 83 % and leaves 10 / 3 / 0 %. The mask rule (`valid` + gates +
+  `mask_m2d` > 3) flags 42 %, catches 72 / 82 / 92 % and leaves 8 / 2 / 0 %.
+- Per episode (an episode is bad when its worst scene camera is; flagged when any of them is),
+  passing datasets, 988 episodes: the chosen rule flags 30 %, catches 57 / 76 / 88 % and leaves
+  7 / 2 / 0 %. The masks flag 34 % and leave 7 / 2 / 0 %.
+- **The masks add little where the CPU estimate exists.** At equal flag rates the two are
+  within a few points of each other, and together they lower the > 30 px residual by one point
+  for 12 points more flags. 99.9 % of the clicked scene cameras have a CPU estimate. So SAM 3
+  runs by default only on scene cameras without one (`qa.masks: nocam`).
+- **No threshold reaches a near-zero residual at 30 px.** The floor is ~5-6 %, even when half
+  of the cameras are flagged. A click measures one frame, so a 30-50 px error is often a
+  fingertip at full reach, a jaw model or a lag that the silhouette does not show; two clicks
+  on different frames of one camera agree poorly (ρ 0.37). The detectors do find the gross
+  errors. Among the unflagged cameras of passing datasets, 2 % are over 50 px (5 % before) and
+  0 % over 100 px (2 % before; 15 of 17 > 100 px cameras are flagged).
+- A per-dataset mask threshold, chosen on half of the dataset's clicked episodes and tested on
+  the other half (`detect.py`, 2-fold, 20 splits), reaches ≤ 5 % residual on no dataset that
+  has bad cameras. The threshold stays pooled. A relative rule (`max(t, k × the dataset's median
+  mask_m2d)`) misses whole-setup errors and does worse.
+- **SAM 3 prompts for the gripper alone** ("gripper", "robot gripper") return empty masks; "robot
+  hand", "end effector" and "claw" cover less than "robot arm" and contain the click no more
+  often (20 frames, 5 datasets). There is no gripper-only mask; the mask QA stays on "robot arm".
+- **SAM 3 cost**: the input is fixed at 1008 px (smaller inputs fail in the model's position
+  embeddings), and the batch size changes nothing on the measured GPUs:
+
+  | GPU (HF flavour, $/h) | frames/s, bf16, batch 8 / 32 | $ per million frames |
+  |---|---|---|
+  | L4 (`l4x1`, 0.80) | 3.8 / 3.8 | 58 |
+  | A10G (`a10g-small`, 1.00) | 5.1 / 5.3 | 52 |
+  | L40S (`l40sx1`, 1.80) | 10.8 / 10.8 | 46 |
+  | H200 (`h200`, 5.00) | 30.6 / 33.3 | 42 |
+  | GH200 (cluster login node, shared, 100 % busy) | 10.9 / 11.1 | — |
+
+  `torch.compile` needs a C compiler that the HF image lacks (not measured). Six frames on every
+  scene camera of the passing and close real datasets (3.6 M camera-episodes, 21 M frames) would
+  cost ~$900 on H200, against ~$2 for the cameras without a CPU estimate. The shared SAM 3 batch
+  engine (another lane) will replace `r4r.checks.masks.segment`'s model loop.
+
+**Per dataset** (chosen rule; clicked scene cameras of the calibration set; small samples, so
+a 0 % is an upper bound of a few percent, not a zero):
+
+| dataset | status | scene cameras clicked (> 30 px, > 50 px) | flagged | recall > 30 px | false flags (≤ 20 px) | > 30 px among unflagged (before) | > 50 px among unflagged (before) |
+|---|---|---|---|---|---|---|---|
+| abc-130k/abc-640x480 | passing | 29 (1, 0) | 0 % | 0 % | 0 % | 3 % (3 %) | 0 % (0 %) |
+| abc-130k/abc-848x480 | passing | 22 (1, 0) | 5 % | 0 % | 5 % | 5 % (5 %) | 0 % (0 %) |
+| actionnet/actionnet | passing | 34 (0, 0) | 68 % | — | 66 % | 0 % (0 %) | 0 % (0 %) |
+| agibot-world/g1-cohort-04 | passing | 51 (10, 8) | 41 % | 80 % | 30 % | 7 % (20 %) | 3 % (16 %) |
+| agibot-world/g2-cohort-01 | passing | 57 (5, 2) | 14 % | 40 % | 9 % | 6 % (9 %) | 2 % (4 %) |
+| airoa-moma-5k/airoa-moma-5k | passing | 61 (9, 0) | 59 % | 78 % | 51 % | 8 % (15 %) | 0 % (0 %) |
+| dreamdojo-gr1/whole-body | passing | 48 (14, 1) | 58 % | 57 % | 52 % | 30 % (29 %) | 5 % (2 %) |
+| droid/droid | passing | 34 (1, 0) | 6 % | 0 % | 6 % | 3 % (3 %) | 0 % (0 %) |
+| galaxea-open-world/r1-lite | passing | 55 (6, 1) | 18 % | 50 % | 14 % | 7 % (11 %) | 0 % (2 %) |
+| molmoact2-yam/bimanual-yam | passing | 76 (6, 0) | 17 % | 50 % | 15 % | 5 % (8 %) | 0 % (0 %) |
+| open-x-embodiment/fractal20220817 | passing | 48 (2, 1) | 12 % | 0 % | 10 % | 5 % (4 %) | 2 % (2 %) |
+| open-x-embodiment/language-table | passing | 17 (1, 0) | 47 % | 100 % | 44 % | 0 % (6 %) | 0 % (0 %) |
+| openneodata/arx5 | passing | 65 (5, 1) | 12 % | 40 % | 11 % | 5 % (8 %) | 2 % (2 %) |
+| openneodata/ur5e | passing | 20 (0, 0) | 85 % | — | 81 % | 0 % (0 %) | 0 % (0 %) |
+| realsource-world/realsource-world | passing | 38 (6, 4) | 8 % | 0 % | 11 % | 17 % (16 %) | 11 % (11 %) |
+| robocoin/lane102-galbot-g1 | passing | 21 (1, 0) | 29 % | 100 % | 26 % | 0 % (5 %) | 0 % (0 %) |
+| robointer-droid/robointer-droid | passing | 44 (2, 1) | 30 % | 50 % | 28 % | 3 % (5 %) | 0 % (2 %) |
+| robomind/agilex-real | passing | 30 (4, 0) | 3 % | 0 % | 4 % | 14 % (13 %) | 0 % (0 %) |
+| robomind/ur5e-real | passing | 17 (2, 1) | 65 % | 0 % | 73 % | 33 % (12 %) | 17 % (6 %) |
+| robomind2/agilex-5b28c0d50bec | passing | 80 (34, 31) | 86 % | 94 % | 78 % | 18 % (42 %) | 18 % (39 %) |
+| robomind2/dual-franka-real-all-tasks | passing | 58 (0, 0) | 0 % | — | 0 % | 0 % (0 %) | 0 % (0 %) |
+| rw-rl/r1lite-plug-charger-to-power-strip | passing | 20 (0, 0) | 25 % | — | 8 % | 0 % (0 %) | 0 % (0 %) |
+| rw-rl/r1lite-spray-bottle-head-install | passing | 21 (2, 0) | 48 % | 0 % | 44 % | 18 % (10 %) | 0 % (0 %) |
+| rw-rl/r1lite-tissue-box-replace | passing | 12 (2, 0) | 8 % | 50 % | 0 % | 9 % (17 %) | 0 % (0 %) |
+| trex/trex | passing | 25 (0, 0) | 4 % | — | 4 % | 0 % (0 %) | 0 % (0 %) |
+| xvla-soft-fold/xvla-soft-fold | passing | 79 (8, 1) | 0 % | 0 % | 0 % | 10 % (10 %) | 1 % (1 %) |
+| agibot-world/g2-cohort-02 | close | 20 (7, 4) | 45 % | 86 % | 18 % | 9 % (35 %) | 9 % (20 %) |
+| deco50/body35 | close | 9 (2, 1) | 89 % | 100 % | 100 % | 0 % (22 %) | 0 % (11 %) |
+| hiw-500/hiw-500 | close | 22 (4, 0) | 55 % | 25 % | 69 % | 30 % (18 %) | 0 % (0 %) |
+| humanoid-everyday/h1 | close | 8 (2, 1) | 88 % | 50 % | 100 % | 100 % (25 %) | 0 % (12 %) |
+| robocoin/lane02-agilex-cobot-magic | close | 80 (40, 22) | 38 % | 65 % | 7 % | 28 % (50 %) | 14 % (28 %) |
+| robocoin/lane100-leju-kuavo-4 | close | 14 (14, 7) | 100 % | 100 % | — | — (100 %) | — (50 %) |
+| robocoin/lane104-agilex-cobot-magic | close | 38 (14, 6) | 50 % | 43 % | 50 % | 42 % (37 %) | 16 % (16 %) |
+| deco50/core28 | ? | 10 (4, 2) | 50 % | 25 % | 75 % | 60 % (40 %) | 40 % (20 %) |
+| habit/habit | ? | 9 (3, 0) | 56 % | 67 % | 50 % | 25 % (33 %) | 0 % (0 %) |
+| primebot-challenge/official_data--robot_data--full_task_batch1_train | ? | 8 (0, 0) | 0 % | — | 0 % | 0 % (0 %) | 0 % (0 %) |
+| primebot-challenge/official_data--robot_data--partial_task_batch3_train | ? | 8 (0, 0) | 0 % | — | 0 % | 0 % (0 %) | 0 % (0 %) |
+| rdt-ft-data/rdt-ft-data | ? | 8 (4, 2) | 62 % | 75 % | 100 % | 33 % (50 %) | 0 % (25 %) |
+| robocoin/lane103-aloha | ? | 80 (16, 7) | 26 % | 25 % | 27 % | 20 % (20 %) | 8 % (9 %) |
+
+- The flag rate depends on the dataset more than on its error. Humanoid and mobile heads,
+  where the estimate moves with the body, flag much more than their bad share: ActionNet 68 %,
+  openneodata ur5e 85 % (third view mostly NaN), ur5e-real 65 %, airoa 59 %. Static views flag
+  little: abc 0-5 %, DROID 6 %, dual-franka 0 %, xvla 0 %.
+- Residuals over 10 % among the unflagged in passing datasets: realsource 17 % (6 bad, none
+  flagged: right-arm reach tail, `docs/production.md`), 5b28 18 % (the ARX group and the
+  unrecorded right arm of auto-20223; 86 % flagged), agilex-real 14 %, ur5e-real 33 % (n 17),
+  dreamdojo 30 % (the reaching hands, p90 40-49 px), r1lite spray 18 % (n 21). They are a
+  per-frame tail of a passing dataset, not gross errors: the > 50 px residual is ≤ 5 % on all
+  of them but realsource (11 %) and 5b28 (18 %).
+- Truth and detector are scene-camera only: wrist views get `nan` (unless an episode rule
+  fires), so a wrong wrist mount is not caught per episode. It is a dataset-level error that
+  the status validation measures.
+
+**What a user gets.** `meta/r4r.json` `qa` per episode and camera (`docs/output-spec.md`):
+`flagged` with its reasons (`sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`),
+`ok`, or `nan`. Dropping the flagged cameras of a passing dataset loses ~28 % of its scene
+cameras. In this calibration it removes 57 % of the > 30 px, 75 % of the > 50 px and 88 % of
+the > 100 px errors: 7 % of the kept cameras are > 30 px (11 % before) and 2 % > 50 px (5 %).
+
+### First mask calibration (2026-11-18, afternoon; priors of that time, labelled-arm truth)
+
+The goal: a statistical statement over every episode of a dataset, not only its clicked ones.
+That needs a cheap automatic check, run on large random samples or on every episode, that
+predicts the click error. Code: `src/r4r/checks/masks.py`, the `qa` step of `r4r produce`,
+`experiments/qa/` (calibration, picks, sample runs, statistics). Superseded by the tables above (current priors, nearest-arm truth, the CPU rule).
+
+**The check** (`r4r.checks.masks`). Per scene camera of an episode:
+- 6 frames spread over the episode, never the first or last, where a TCP is drawn in view;
+- SAM 3 ("robot arm", bf16) masks them on a GPU, in its own environment;
+- the robot is drawn from the production shard (`r4r.checks.render`, the lens as written) at
+  512 px wide and compared with the mask. Scores, in px at 512 or shares:
+
+| score | what |
+|---|---|
+| `mask_m2d` | mean distance from the mask's pixels to the drawn robot (capped at 64): real robot with nothing drawn on it |
+| `mask_distal` | mean distance from the drawn gripper (bodies within 12 cm of a TCP) to the mask |
+| `mask_tip` | distance from the drawn TCP to the mask |
+| `mask_shift` | 2D shift of the drawn robot that best matches the masks (pooled over frames) |
+| `mask_iou`, `mask_precision` | 1 − IoU, 1 − share of drawn pixels on the mask |
+| `mask_chamfer` | mean of drawn → mask and mask → drawn |
+
+Wrist views are left out by default: their scores do not follow their click error (AUC
+0.53-0.60 on 80 wrist rows).
+
+**Calibration set.** Every click and target file in the r4r archives, the r4r cache and the
+audit tree (1,656 files) was harvested. Targets were deduplicated, with checked clicks
+(`click_checked`) preferred. Datasets with at least 14 clicked episodes whose videos are local
+were kept: 30 datasets, 1,124 episodes (up to 60 per dataset), 1,130 scene-camera rows. 46 %
+of these rows rest on checked clicks. Each dataset's clicked episodes went through `r4r
+produce` (setup stages skipped; `r4r check` ran on the first 15 datasets). The clicks were
+redrawn on those shards (`r4r.viz.clicks redraw`). The truth per (episode, camera) is the median
+click error at 512 px. Many sets are failing or older ones (lane02, lane103, lane104, 5b28
+before its fix, xvla), so 18 % of the episodes are over 30 px.
+
+**How well each score predicts the click error** (Spearman ρ; AUC for a click error > 30 px).
+
+| score | scene cameras (1,119): ρ / AUC > 30 / AUC > 20 | episodes, worst scene camera (1,106): ρ / AUC > 30 / > 50 / > 100 | on the clicked frames themselves (912): ρ / AUC > 30 |
+|---|---|---|---|
+| **`mask_m2d`** | **0.34 / 0.72 / 0.69** | **0.32 / 0.68 / 0.75 / 0.85** | 0.38 / 0.75 |
+| `mask_shift` | 0.36 / 0.70 / 0.68 | 0.34 / 0.66 / 0.71 / 0.81 | 0.40 / 0.75 |
+| `mask_iou` | 0.32 / 0.70 / 0.68 | 0.20 / 0.60 / 0.64 / 0.68 | 0.38 / 0.72 |
+| `mask_chamfer` | 0.28 / 0.68 / 0.67 | 0.17 / 0.59 / 0.63 / 0.70 | 0.32 / 0.71 |
+| `mask_distal` | 0.24 / 0.64 / 0.63 | 0.11 / 0.55 / 0.59 / 0.62 | 0.27 / 0.65 |
+| `mask_precision` | 0.24 / 0.64 / 0.64 | 0.13 / 0.56 / 0.58 / 0.59 | 0.26 / 0.65 |
+| `mask_tip` | 0.12 / 0.56 / 0.54 | 0.07 / 0.52 / 0.54 / 0.59 | 0.13 / 0.58 |
+| `r4r check` camera estimate (`camera`: motion, else edge shift; 678 rows) | 0.35 / 0.70 / 0.69 | 0.24 / 0.61 / 0.65 / 0.70 | — |
+| `r4r check` motion / edge | 0.33 / 0.69, 0.32 / 0.67 | 0.24 / 0.61, 0.25 / 0.60 | — |
+| `r4r check` sync (1 − ρ) | 0.04 / 0.51 | 0.03 / 0.49 | — |
+
+- A logistic combination of the mask scores, fitted leaving one dataset out, gives AUC 0.71
+  (> 30 px) and 0.72 (> 50 px): no gain over `mask_m2d` alone.
+- `r4r check`'s per-episode camera estimate (the `camera` row of `checks.parquet`) is as good as
+  `mask_m2d` per camera (0.70) but weaker per episode (0.61, and 0.70 for > 100 px against
+  0.85). It needs no GPU. It is not wired into the flags; `mask_m2d` is.
+- A threshold relative to each dataset's median (`max(3 px, 2 × median)`) flags 15 % instead of
+  35 %, but catches 47 % of the > 100 px episodes instead of 88 %: most gross errors are a whole
+  setup or dataset wrong (lane104, lane02, 5b28 stations), and a relative rule cannot see them.
+
+**Why no score reaches a high AUC at 30 px: a click measures one frame.** Two clicks on the same
+frame (two arms or jaws) agree well: ρ 0.83 (168 pairs). Two clicks on different frames of the
+same episode and camera agree poorly: ρ 0.37, AUC 0.60 for > 30 px (25 pairs). The error moves
+within an episode: reach, depth of the TCP, lag, the jaw model. Scored on the clicked frames
+themselves, the mask scores reach only 0.75: a 20-30 px click error is often a fingertip error
+the silhouette does not show (the jaw model, a gripper close to the lens, cables). The masks see
+gross errors: an arm drawn elsewhere, an unrecorded arm, a wrong setup camera. Example: 5b28
+episodes 20300-20410 (station auto-20223, right arm not recorded): clicks 140-270 px, `mask_m2d`
+7-11 px.
+
+**Threshold.** The flag is set on the episode's worst scene camera, `mask_m2d` > 3 px at 512
+(`QaConfig.flag_method`, `flag_px`; per dataset `qa.flag_px` in `priors/production.json`).
+Calibration set, per episode:
+
+| `mask_m2d` over | flagged | recall > 30 px | > 50 px | > 100 px | flagged that are > 30 px | unflagged: share > 30 px, median |
+|---|---|---|---|---|---|---|
+| 2 px | 49 % | 68 % | 76 % | 90 % | 26 % | 11.6 %, 10.1 px |
+| **3 px** | **35 %** | **57 %** | **70 %** | **88 %** | 30 % | 12.4 %, 10.8 px |
+| 5 px | 22 % | 46 % | 60 % | 80 % | 38 % | 12.9 %, 11.1 px |
+| 10 px | 9 % | 23 % | 31 % | 45 % | 46 % | 15.7 %, 12.1 px |
+
+The flag rate differs per dataset with the masks. Humanoid and mobile heads, where SAM's "robot
+arm" covers body parts and other robots (ActionNet 88 %, hiw-500 95 % at 3 px), score high even
+where the clicks pass. Fixed arms and static views score low (dual-franka 0 %, abc 0-14 %,
+DROID 24 %). So `qa_flagged` means *review*; it does not mark an episode invalid (`valid` in
+`meta/r4r.json` stays on the sync and frozen flags).
+
+**Cost** (GH200 shared with other jobs, 4 CPU threads, loaded login node):
+- GPU: 0.096 s per masked frame (20,217 frames over 32 runs), plus ~10 s to load SAM 3 per
+  shard. At 6 frames per scene camera, that is 0.6 GPU-s per episode with one scene camera and
+  ~1.2 with two. G1 has 4 scene cameras (head and back fisheyes): 2.4 GPU-s.
+- CPU: ~1 s per episode with one scene camera (HSR sample: 0.97 CPU-s, against 0.52 for
+  `r4r check` and 0.18 for the frozen check). G1 with 6 cameras scored took 8 s; wrists are now
+  off. Frame decode is in the GPU job's wall time.
+
 ## Automatic per-episode checks (2026-11-16)
 
 The question was whether some cheap CPU check, independent of the solve, can replace clicking
@@ -3126,3 +3376,57 @@ Six RoboCOIN roots of one robot in two variants (196 h). Details, fits and tips:
 - **Production sample** (`r4r produce`, 41 never-used episodes, the configured route): every episode fast, none
   failed; 7.7-8.3 CPU-s and 4.5-5.6 GPU-s per episode on A, 4.1-5.1 CPU-s and 7-12 GPU-s on B (GPU is the mask QA
   with SAM 3 loaded per small shard).
+
+## HF calibration passes: fresh checked clicks (2026-11-18, evening)
+
+The HF Jobs silhouette passes of branch `calib-passes` (masks on l4x1, fits on cpu-upgrade; written
+where the gate passed) checked on never-used episodes before merging. Per dataset: random written
+stations that main did not have, 2 episodes each, outside every fit, held, second-sample and lag
+sample (and Kai0 rounds 7-8, lane02's earlier used list); plus 2-3 gate-flagged stations scored
+with their stored rejected pose. Targets per arm: Kai0 widest-open moments (round 7), lane02 and
+molmoact2 facing moments; never a first or last frame. A fresh blind reader agent per dataset
+(`r4r.viz.reader` pass 1, pass 2, check, identity; nothing drawn, targets stripped of drawn points
+and group). Own-arm error at 512 px. Before = main's priors on the same clicks. Tools, plans and
+per-click scores: `experiments/calibval/`; archive `/e/project1/reformo/blanchon1/archives/calibval-2026-11-18.tar`.
+
+| dataset | written by the pass | stations clicked | before (main) | after (calib-passes) | verdict |
+|---|---|---|---|---|---|
+| Kai0 task_a--base (+ advantage, same videos) | 309 of 365 files, 25.4 h | 12 files, 20 episodes | top_head NaN | **18.2 px** (n 37, p90 62.3, 27 % > 30) | passes, long tail |
+| Kai0 task_a--dagger | 358 of 415 files, 18.4 h | 11 files, 21 episodes | top_head NaN | **15.7 px** (n 42, p90 29.3, 10 % > 30) | passes |
+| molmoact2 bimanual-yam (top) | 395 of 412 runs, 586 h | 14 runs, 26 episodes | 14.9 px light route (p90 43.1, 17 % > 30) | **5.4 px** (n 65, p90 12.1, 2 % > 30; 55 better, 6 worse) | passes |
+| robocoin lane02 (cam_high) | 79 of 255 setups (+ time_offset in 211), 38.6 h | 12 setups, 23 episodes | 34.3 px dataset camera (p90 71.6, 58 % > 30) | **14.5 px** (n 55, p90 32.6, 13 % > 30; 42 better, 11 worse) | written part passes; dataset close |
+
+Readers: 120 / 116 / 168 / 112 targets, 40 / 55 / 73 / 66 checked identified clicks (Kai0 base,
+dagger, molmoact2 in two draws, lane02); most nulls are jaws in cloth, held objects or blur. The
+Kai0 base tail is per episode, not arm identity: on every tail click the other arm is 130-520 px
+away. Kai0 at 640 native: 22.8 / 19.6 px.
+
+**Gate reliability** (rejected poses of flagged stations against the written ones):
+
+| dataset | written: stations with median > 30 px | flagged, rejected pose: n / median | flagged stations > 30 px |
+|---|---|---|---|
+| Kai0 task_a--base | 2 of 12 (each n 1) | 3 / 37.2 (2 files) | 1 of 2 |
+| Kai0 task_a--dagger | 1 of 11 (30.3, n 2) | 13 / 24.7 (3 files) | 0 of 3 (2 at 27-28) |
+| lane02 | 3 of 12 (30.6-35.9) | 11 / 23.7 (3 setups) | 1 of 3 (127.5, n 1) |
+| molmoact2 | 0 of 14 | 8 / 8.4 (2 runs) | 0 of 2 |
+
+- On Kai0 and lane02 the gate separates on average (flagged poses 6-19 px worse) but lets through
+  about 1 in 6 setups over 30 px and rejects some fits that are fine (Kai0 c0-f014 14.3 px).
+- On molmoact2 the gate is conservative: both flagged runs would pass the bar (8.4 px), so writing
+  the rejected poses of its 17 flagged runs (32.8 h) is probably safe; not done here.
+- Flagged samples are thin (8-13 clicks per dataset): an estimate, not a measured rate.
+
+**Merged into main:** all four parts (the priors of `calib-passes`). Status: Kai0 task_a--base,
+task_a--advantage, task_a--dagger and molmoact2 passing; lane02 close (failing before): 61.9 h on
+per-setup cameras, 52.0 h still on the dataset camera (gate-flagged 39.7 h, never tried 12.3 h),
+which is not representative of the clicked part. Inventory rows of these five roots refreshed:
+`archives/status-2026-11-18/inventory-calibval-2026-11-18.csv`.
+
+**molmoact2 gate-flagged runs written (2026-11-18, later).** The 17 runs the gate flagged (32.8 h)
+were scored with their stored rejected poses on 24 never-used episodes of 12 of them (seed 1191;
+excluded: fits, held, the earlier flagged episodes), facing targets, a fresh blind reader (pass 1,
+pass 2, check, identity): 27 checked own-arm clicks on 9 runs, **9.3 px** (p90 21.0, 4 % > 30)
+against 14.0 px on the per-episode light route (p90 22.4). Under the bar, so the rejected poses are
+written for all 17 runs (held 2 cm / 2 deg, `fitted.accepted` says why); those episodes now route
+fast. With the earlier 8 clicks: 35 clicks, every flagged run that was clicked under 20 px except
+auto-31449 (11.1, one click at 51.5). Archive: `archives/calibval-late-2026-11-18.tar`.

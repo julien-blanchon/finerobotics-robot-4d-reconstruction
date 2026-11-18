@@ -87,7 +87,7 @@ def run(
     import pyarrow.parquet as pq
     import torch
 
-    from r4r.data.lerobot import keyframes
+    from r4r.data.lerobot import keep_open, keyframes
     from r4r.sam3_engine import Sam3Engine, defaults, stream
 
     began = time.perf_counter()
@@ -96,6 +96,7 @@ def run(
     episodes = sorted(selection)
 
     def decode(e: int) -> torch.Tensor:
+        keep_open(8)  # in each decode process: episodes of one file share its open container
         return keyframes(root, e, selection[e], [camera])[camera].permute(0, 2, 3, 1).contiguous()
 
     load = time.perf_counter() - began

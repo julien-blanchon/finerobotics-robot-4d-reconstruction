@@ -98,7 +98,7 @@ def _masks(engine: Sam3Engine, prompt: str, soft: bool) -> Callable[[np.ndarray]
 
 def main() -> None:
     from r4r.cli import dataset_root
-    from r4r.data.lerobot import keyframes
+    from r4r.data.lerobot import keep_open, keyframes
     from r4r.sam3_engine import stream
 
     args = sys.argv[1:]
@@ -121,6 +121,7 @@ def main() -> None:
     def decode(key: tuple[str, int]) -> np.ndarray:
         setup, episode = key
         frames = todo[setup][str(episode)]
+        keep_open(8)  # in each decode process: episodes of one file share its open container
         return keyframes(root, episode, frames, [camera])[camera].permute(0, 2, 3, 1).numpy()
 
     # Episodes are decoded by worker processes ahead of the GPU and batched across episodes

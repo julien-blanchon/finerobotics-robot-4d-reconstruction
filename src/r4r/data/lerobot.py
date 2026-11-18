@@ -394,6 +394,39 @@ def camera_view(image: np.ndarray, prior: CameraPrior | None) -> np.ndarray:
     return image
 
 
+# Video containers kept open between `seek_frames` calls, most recent last (`keep_open`)
+_OPEN: dict[str, object] = {}
+_KEEP = 0
+
+
+def keep_open(count: int) -> None:
+    """Keep the last `count` video files open between `seek_frames` calls in this process (0:
+    close each after use, the default). Episodes stored in one file then share its open and
+    index parse: on a remote mount (HF Jobs) that is a round trip per episode saved."""
+
+    global _KEEP
+    _KEEP = count
+    while len(_OPEN) > count:
+        _OPEN.pop(next(iter(_OPEN))).close()  # type: ignore[attr-defined]
+
+
+def _container(path: Path) -> tuple[object, bool]:
+    """An open container for `path` and whether the caller closes it."""
+
+    import av
+
+    key = str(path)
+    if not _KEEP:
+        return av.open(key), True
+    if key in _OPEN:
+        _OPEN[key] = _OPEN.pop(key)  # most recent last
+    else:
+        _OPEN[key] = av.open(key)
+        while len(_OPEN) > _KEEP:
+            _OPEN.pop(next(iter(_OPEN))).close()  # type: ignore[attr-defined]
+    return _OPEN[key], False
+
+
 def seek_frames(
     path: Path,
     times: Sequence[float],
@@ -406,12 +439,12 @@ def seek_frames(
     forward; a time less than `gap` seconds ahead is reached by decoding on, without a seek.
     `view`: a camera prior whose `crop` and `size` apply to every frame as it is decoded."""
 
-    import av
     import numpy as np
 
     images = []
-    with av.open(str(path)) as container:
-        stream = container.streams.video[0]
+    container, owned = _container(path)
+    try:
+        stream = container.streams.video[0]  # type: ignore[attr-defined]
         if view is not None and view.cropped:
             stream.thread_type = "AUTO"  # large (4K) videos: decode on several threads
         base = float(stream.time_base or 1.0)
@@ -429,6 +462,9 @@ def seek_frames(
             if image is None:
                 raise ValueError(f"{path}: no frame at {time:.3f} s")
             images.append(camera_view(image.to_ndarray(format="rgb24"), view))
+    finally:
+        if owned:
+            container.close()  # type: ignore[attr-defined]
     return rearrange(torch.from_numpy(np.stack(images)), "n h w c -> n c h w")
 
 

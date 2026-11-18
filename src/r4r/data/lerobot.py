@@ -518,12 +518,13 @@ def _bridged(
     step: Tensor[[int, 6]],
 ) -> tuple[Tensor[[int, 3, 3]], Tensor[[int, 3]]]:
     """A pose recorded per tracking chunk (`chunks[0]` its chunk id per frame, each chunk in its
-    own world frame) moved into the reference chunk: the most common id over all `chunks`. At each chunk change k -> k+1 the last pose
-    of the old chunk (frame i <= k) is carried to the first pose of the new one (frame j > k)
-    by the recorded local steps i..j-1 (`step`: translation in the device's frame, rotation
-    vector), at most `BRIDGE_FRAMES` of them, all finite; that gives the new chunk's frame in the
-    old one. Chunks are joined to the reference through these links, the first link found per
-    pair; frames of a chunk never joined, or of no chunk (id < 0), are NaN."""
+    own world frame) moved into the reference chunk: the most common id over all `chunks`. At
+    each chunk change k -> k+1 the last pose of the old chunk (frame i <= k) is carried to the
+    first pose of the new one (frame j > k) by the recorded local steps i..j-1 (`step`:
+    translation in the device's frame, rotation vector), at most `BRIDGE_FRAMES` of them, all
+    finite; that gives the new chunk's frame in the old one. Chunks are joined to the reference
+    through these links, the first link found per pair; frames of a chunk never joined, or of no
+    chunk (id < 0), are NaN."""
 
     own = chunks[0]
     votes = torch.cat(chunks)

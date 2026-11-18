@@ -384,7 +384,7 @@ cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
 |---|---|---|---|
 | G1 g1-cohort-04 | local `r4r produce`, worktree code, same classifier, DINO on CPU | 10 episodes | routes, sync flags, corrections applied identical; corrected top_head ≤ 0.34° apart (median 0.04°; gate 6°) |
 | abc-640x480 | local run and the production archive | 10 | flags identical (one sync ρ 0.857 against 0.828, both unflagged); held cameras identical; the 3 light-route top cameras ≤ 6.5 mm / 0.4° apart |
-| DROID | local run (= the production archive) | 10 | 7 identical; **3 change route** (fit check: 46930 HF light / local fast, 63691 and 67013 HF fast / local light) |
+| DROID | local run (= the production archive) | 10 | 7 identical; **3 change route** (fit check: 46930 HF light / local fast, 63691 and 67013 HF fast / local light); **after the fix (below): the 10 agree, 199 of 200** |
 | Kai0 task_a | local stage on the same 2 files (HF mirror of their videos) | 2 files | c0-f011 fails on both (precision 0.69); c0-f120 passes on HF (IoU 0.46 L4, 0.41 T4) and fails locally (IoU 0.37, then 0.39 on a rerun): on the gate, and the local reruns differ from each other; cameras 1-2 cm apart |
 | arx5 | local stage | 1 setup | same verdict (auto-104, scatter 6.7 px), cameras 1.7 cm apart |
 | lane02 | the 3 hand-written lag-aware setups, blocks removed and refitted | 3 setups | lag -9 frames on all three, as written; sample-A cameras 0.5 / 0.8 / 2.1 cm from the written ones |
@@ -392,10 +392,23 @@ cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
 - **Why outputs are not bit-identical:** the decoded frames differ by up to 2 grey levels per
   pixel between the x86 jobs and the aarch64 nodes (mean 0.7; YUV to RGB rounding, same frames,
   same files). Fits on a few pixels move by millimetres (the light route, `r4r correct`).
-  **DROID's fit check is not robust to it:** its `check_px` changes from 7.6 to 87 px (63691)
+  **DROID's fit check was not robust to it:** its `check_px` changes from 7.6 to 87 px (63691)
   and 3.6 to 10.0 px (33936) with that noise, so the fast/light choice of borderline episodes
-  depends on the machine. That is a property of the check, not of HF: any change of decoder
-  would do the same. SAM 3 masks also vary between runs on the same GPU (Kai0 c0-f120:
+  depended on the machine (a property of the check, not of HF). **Fixed (2026-11-18, DROID's
+  `fit_check: {"confirm_px": 15}`):** the sensitive part is the exterior pair's match set: 13-60
+  matches, often half of them wrong (30-130 px off the record *and* off the light-solved poses:
+  `check_after_px` ≈ `check_px` on flagged episodes), so the median sits between the two modes.
+  On 46 episodes × 4 draws of ±1 grey level of decode noise, the median verdict flipped on 18;
+  a 25 % quantile or a median over moments flipped too (no threshold with a margin). Now a
+  flagged episode keeps its records unless the light solve brings the matches closer by more than
+  15 px, the median of the per-match paired differences (`rago.light.gain`): wrong matches cancel.
+  Records that fit (light solve 1-5 cm away) gain -7 to 13 px, episode 3066 (record 11 cm off)
+  23-59 px. On the 200 pilot episodes, HF (x86) and JUPITER: same route on 199 (all 10 of the
+  comparison above; light 1 and 2 of 200 instead of 57), gains 1.4 px apart (median); 12186
+  differs (gain 35 local / 12 HF: its light solve itself moves). The light solve still runs on
+  every flagged episode, so the cost is unchanged. Records with a subtler error are no longer
+  sent to the light route (18496 exterior 1, 6 cm off: gain -15 to 10 px); the median flagged it
+  together with about a third of the episodes whose records fit. SAM 3 masks also vary between runs on the same GPU (Kai0 c0-f120:
   0.37 / 0.39 IoU locally); a setup near its gate can flip.
 - **Found and fixed on the way:** the priors' robot descriptions name their meshes by absolute
   cluster path (3,329 references into the delivery tree, 91 into scratch); without them a job
@@ -408,12 +421,15 @@ cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
   written (IoU 0.68-0.77, scatter 2.7-5.9 px); runs need their keys first: `r4r stations
   molmoact2-yam/datasets/bimanual-yam top --write` over every episode (29 CPU-min on the
   cluster; the pilot keyed episodes 3,000-6,999, which left the 22 fitted runs' keys unchanged).
-- **lane02:** 1 of 6 written. The lag stage reproduces the hand run (-9 frames); the
-  silhouette fits land within 0.5-2.1 cm of the written cameras, but the stage's second-sample
-  check (`agree_px`, the workspace grid of `setup_silhouette.WORKSPACE`, a box set for arx5)
-  gives 21-33 px for setups whose jaws the hand run found 3-5 px apart, so it rejects them.
-  Before lane02's pass, the check needs a lane02 workspace or the jaw-based distance of the hand
-  run.
+- **lane02:** 1 of 6 written at first: the second-sample check (`agree_px`) compared the two
+  fits over a box set for arx5, which lies 0.5-0.8 m below lane02's jaws (21-33 px for setups the
+  hand run found 3-5 px apart). The box is now per dataset (`gate.workspace`, required with
+  `agree_px`; arx5 keeps its box; lane02's is the 5-95 % range of both arms' jaw bodies seen by
+  cam_high over 18 episodes of the 6 setups, `[[0.45, 0.72], [-0.25, 0.2], [0.8, 1.03]]`), and
+  the record keeps the second fit's pose. Re-pilot on the same 6 setups and masks (fits on
+  cpu-upgrade, $0.007): **4 of 6 written** (second samples 2.6-4.1 px apart; 628 and 3774 land
+  0.5 / 0.9 cm and 0.5 / 0.6° from the hand-written cameras); 7732 rejected (26 px apart),
+  12655 by its scatter (3.4 cm).
 - **arx5:** 0 of 6 written (held-out scatter 4.3-6.7 px against 4.2), as in its validation (1 of 3).
 
 ### Cost of every dataset on HF Jobs
@@ -431,7 +447,6 @@ fits on cpu-upgrade at the pilots' rates, for the setups or files not tried yet.
   `priors/production.json`.
 - **Prerequisite for molmoact2:** the run keys of every episode (`r4r stations ... --write`, 29
   CPU-min on the cluster, or one cpu-upgrade job).
-- **Before running lane02's pass:** its agreement check (above).
 - The rows without a pilot carry the factor of the measured routes (1.47-1.70); a dataset whose
   check or light solve behaves differently on x86 can differ by about that spread.
 

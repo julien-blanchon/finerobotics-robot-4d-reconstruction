@@ -3421,3 +3421,12 @@ task_a--advantage, task_a--dagger and molmoact2 passing; lane02 close (failing b
 per-setup cameras, 52.0 h still on the dataset camera (gate-flagged 39.7 h, never tried 12.3 h),
 which is not representative of the clicked part. Inventory rows of these five roots refreshed:
 `archives/status-2026-11-18/inventory-calibval-2026-11-18.csv`.
+
+**molmoact2 gate-flagged runs written (2026-11-18, later).** The 17 runs the gate flagged (32.8 h)
+were scored with their stored rejected poses on 24 never-used episodes of 12 of them (seed 1191;
+excluded: fits, held, the earlier flagged episodes), facing targets, a fresh blind reader (pass 1,
+pass 2, check, identity): 27 checked own-arm clicks on 9 runs, **9.3 px** (p90 21.0, 4 % > 30)
+against 14.0 px on the per-episode light route (p90 22.4). Under the bar, so the rejected poses are
+written for all 17 runs (held 2 cm / 2 deg, `fitted.accepted` says why); those episodes now route
+fast. With the earlier 8 clicks: 35 clicks, every flagged run that was clicked under 20 px except
+auto-31449 (11.1, one click at 51.5). Archive: `archives/calibval-late-2026-11-18.tar`.

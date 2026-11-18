@@ -4,6 +4,13 @@ The route comes from the dataset's priors (cameras, stations, groups, per-episod
 every episode gets its cameras) and from `priors/production.json` (which per-episode steps run
 after the reconstruction). Nothing is chosen by hand at run time and nothing asks for input:
 
+0. **setup** (config): stages that fill what the route reads before any episode is
+   reconstructed, for the episodes, files or setups that have none yet (`SETUP_STAGES`: a
+   per-episode arm offset, a per-file or per-setup static camera). Each stage is gated and
+   writes into the dataset's priors (episodes table, `stations`) under a lock in the output
+   directory; what fails its gate is recorded as tried and stays NaN or unapplied, so a later
+   run does not try it again. A stage whose unit spans shards (a setup) runs once, under the
+   lock, for the whole selection.
 1. **reconstruct** (`r4r reconstruct --uncalibrated nan`): every episode by its route (fast,
    light); a camera its setup leaves uncalibrated is written NaN, an episode whose robot is not
    calibrated is recorded as failed with the reason.
@@ -63,7 +70,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 CONFIG_NAME = "production.json"
-STEPS = ("reconstruct", "nan_cameras", "correct", "check", "frozen")
+STEPS = ("setup", "reconstruct", "nan_cameras", "correct", "check", "frozen")
+# Setup stages (`setup` in the config): name -> `module:function`, called as
+# `function(context, options)` (`SetupContext`), imported only when a dataset uses it
+SETUP_STAGES = {
+    "arm_offsets": "r4r.arm_offsets:produce_stage",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,10 +89,42 @@ class Correction:
 
 
 @dataclass(frozen=True, slots=True)
+class Setup:
+    """One setup stage (`SETUP_STAGES`) and its options, as the config gives them."""
+
+    stage: str
+    options: tuple[tuple[str, object], ...] = ()
+
+    @classmethod
+    def parse(cls, raw: dict[str, object]) -> Setup:
+        stage = str(raw["stage"])
+        if stage not in SETUP_STAGES:
+            raise ValueError(f"setup stage {stage!r}: known {sorted(SETUP_STAGES)}")
+        return cls(stage, tuple(sorted((k, v) for k, v in raw.items() if k != "stage")))
+
+
+@dataclass(frozen=True, slots=True)
+class SetupContext:
+    """What a setup stage gets: the dataset, this worker's episodes (its shards), the whole
+    selection (stages whose unit spans shards), the output directory for its records, the
+    device and the GPU runner of `r4r produce`."""
+
+    dataset: str
+    root: Path
+    target: Path
+    episodes: tuple[int, ...]
+    selection: tuple[int, ...]
+    device: str
+    threads: int
+    gpu: Callable[[list[str]], None]
+
+
+@dataclass(frozen=True, slots=True)
 class Steps:
     """A dataset's production steps after `r4r reconstruct` (`priors/production.json`)."""
 
     key: str | None = None  # the config entry that matched (None: defaults)
+    setup: tuple[Setup, ...] = ()
     correct: tuple[Correction, ...] = ()
     check: bool | None = None  # None: real datasets only
     sync_windows: bool = False
@@ -110,6 +154,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 raise ValueError(f"{path}: {key}: unknown fields {sorted(unknown)}")
             return Steps(
                 key=key,
+                setup=tuple(Setup.parse(x) for x in entry.get("setup", ())),
                 correct=tuple(Correction(**c) for c in entry.get("correct", ())),
                 check=entry.get("check"),
                 sync_windows=bool(entry.get("sync_windows", False)),
@@ -273,6 +318,24 @@ class Produce:
         clocks = {s: _Clock() for s in STEPS}
         print(f"{name}: {len(selection)} episodes, shards {mine} of worker {worker}/{workers}")
         print(json.dumps(_steps_json(steps)))
+        unknown = set(self.skip) - set(STEPS)
+        if unknown:
+            raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
+        if "setup" not in self.skip:
+            size = self.shard_size
+            context = SetupContext(
+                self.dataset,
+                root,
+                target,
+                tuple(e for k in mine for e in selection[k * size : (k + 1) * size]),
+                tuple(selection),
+                self.device,
+                self.threads,
+                lambda args: self._gpu(args, clocks["setup"]),
+            )
+            for stage in steps.setup:
+                with _timed(clocks["setup"]):
+                    run_setup(stage, context)
         with _timed(clocks["reconstruct"]):
             Reconstruct(
                 self.dataset,
@@ -283,9 +346,6 @@ class Produce:
                 uncalibrated="nan",
             ).run()
         paths = [shard_path(target, k) for k in mine]
-        unknown = set(self.skip) - set(STEPS)
-        if unknown:
-            raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
         if "reconstruct" in self.skip:
             raise SystemExit("--skip reconstruct: every other step reads its shards")
         steps = dataclasses.replace(
@@ -426,9 +486,20 @@ def output_parts(root: Path, selection: list[int], out: Path) -> list[tuple[Path
     ]
 
 
+def run_setup(stage: Setup, context: SetupContext) -> None:
+    """One setup stage (`SETUP_STAGES`), imported when used."""
+
+    import importlib
+
+    module, function = SETUP_STAGES[stage.stage].split(":")
+    print(f"setup {stage.stage}: {len(context.episodes)} episodes of this worker")
+    getattr(importlib.import_module(module), function)(context, dict(stage.options))
+
+
 def _steps_json(steps: Steps) -> dict[str, object]:
     return {
         "config": steps.key,
+        "setup": [s.stage for s in steps.setup],
         "correct": [c.camera for c in steps.correct],
         "check": steps.check,
         "sync_windows": steps.sync_windows,

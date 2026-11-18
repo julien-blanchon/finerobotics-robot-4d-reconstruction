@@ -519,6 +519,18 @@ class DatasetPriors:
             summed[joint] = summed.get(joint, 0.0) + float(value)
         return replace(self, kinematics=replace(kinematics, offsets=summed))
 
+    def with_time_offset(self, frames: float) -> DatasetPriors:
+        """These priors with an episode's own video/joint time offset (frames) added to
+        `kinematics.time_offset` (`EpisodeRecord.time_offset`)."""
+
+        if not frames:
+            return self
+        from dataclasses import replace
+
+        kinematics = self.kinematics or KinematicsPrior()
+        shifted = replace(kinematics, time_offset=kinematics.time_offset + frames)
+        return replace(self, kinematics=shifted)
+
     def with_body_corrections(self, corrections: Mapping[str, tuple[float, ...]]) -> DatasetPriors:
         """These priors with an episode's own root corrections (`EpisodeRecord.body_corrections`:
         body → x, y, z, qw, qx, qy, qz) applied after each body's fitted correction (in the
@@ -1063,6 +1075,9 @@ class EpisodeRecord:
     # This episode's root corrections (`root.<body>` columns: x, y, z, qw, qx, qy, qz) of free
     # bodies of the priors (e.g. an arm base), applied after the body's fitted correction
     body_corrections: dict[str, tuple[float, ...]] = field(default_factory=dict)
+    # This episode's video/joint time offset (`time_offset` column, frames at the dataset's
+    # rate), added to the priors' `kinematics.time_offset` (e.g. a lag measured per session)
+    time_offset: float = 0.0
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1079,9 +1094,10 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
     an optional `station`, optional per-camera setup keys `station.<camera>` (episode-level,
     like `station`), optional joint offsets `offset.<joint>` (episode-level, rad or m, added to
     `kinematics.offsets`), optional root corrections `root.<body>` (episode-level, 7 values
-    x, y, z, qw, qx, qy, qz of a free body, after its fitted correction) and optional pose
-    columns `x, y, z, qw, qx, qy, qz`; null values mean unknown (a row may carry only a pose,
-    or only intrinsics).
+    x, y, z, qw, qx, qy, qz of a free body, after its fitted correction), an optional time
+    offset `time_offset` (episode-level, frames, added to `kinematics.time_offset`) and
+    optional pose columns `x, y, z, qw, qx, qy, qz`; null values mean unknown (a row may carry
+    only a pose, or only intrinsics).
     """
 
     path = episode_table_path(root)
@@ -1112,6 +1128,7 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         camera_stations(rows),
         episode_joint_offsets(rows),
         episode_body_corrections(rows),
+        next((float(r["time_offset"]) for r in rows if r.get("time_offset") is not None), 0.0),
     )
 
 

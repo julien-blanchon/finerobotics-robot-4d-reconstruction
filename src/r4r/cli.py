@@ -1415,6 +1415,8 @@ class Reconstruct:
             summary["joint_offsets"] = record.joint_offsets
         if record is not None and record.body_corrections:
             summary["root_corrections"] = {k: list(v) for k, v in record.body_corrections.items()}
+        if record is not None and record.time_offset:  # on top of the layout's `lag`
+            summary["time_offset"] = record.time_offset
         lacking = uncalibrated_cameras(unknowns, rig.names)
         if self.solve or (unknowns.route == "full" and self.uncalibrated == "solve"):
             return self._solved(number, summary | {"missing": list(unknowns.missing)})

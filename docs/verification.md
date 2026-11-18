@@ -2815,6 +2815,43 @@ held-out fresh set. Jaw points at the pad centre, as in the mount entry.
 - **Not written**: the far arm does not hold on the training sets, and the LOEO pick wrecks it.
   Wrists stay *close*.
 
+## lane02 per-setup head camera: the video lags the state (2026-11-18)
+
+robocoin lane02 (114 h): its cam_high sits differently in each of 560 setups without a camera
+(`station.cam_high_rgb`). Details, per-setup tables and costs: `priors/onboarding/agilex__cobot_magic.md`,
+"lane02 per-setup cam_high". Work: `/e/project1/reformo/blanchon1/archives/r4r-lane02-setups-2026-11-18.tar`.
+
+**Validation set.** 20 never-used setups (≥ 13 episodes, drawn by hours), 6 never-used episodes each.
+- Targets were chosen from the state and the dataset camera, never on a first or last frame.
+- Three blind readers, then a second blind check of every click and a third look at the hardest 15 with
+  the wrist view: 139 checked own-arm clicks in 19 setups.
+
+**Candidates** (median px at 512, n 139; gate: both disjoint samples pass the CLI flags and draw both arms'
+jaws within 8 px of each other):
+
+| method | clicks | gated setups with clicks: median, > 30 px |
+|---|---|---|
+| dataset camera | 47.7 (p90 119.8) | — |
+| `r4r mount` (DINO, rotation per setup) | 48.1 | its halves gate: 4 of 8 > 30 px |
+| silhouettes (8 frames per episode), mean of two samples | 31.0 | 6 setups, 2 > 30 px |
+| silhouettes + right base | 30.7 | 4 setups, 1 > 30 px |
+| dataset camera + the setup's lag | 36.6 | — |
+| **lag-aware silhouettes**, mean of two samples | **17.0** (p90 76.7) | **10 setups: 17.2 px (n 77), 1 > 30 px** |
+
+- **The video lags the joint state.** Most setups run 0.3 s (9 frames) behind; four are in sync.
+  - Two independent measures agree: the click error against the drawing shifted in time (minimum at −8
+    frames), and the windowed wrist-camera sync (`r4r.checks.windows`) per episode (216 of 316 informative
+    episodes at −0.30 s).
+  - It is constant within a setup. Facing frames catch the arms mid-motion, so they show it. The masks
+    lagged their state too, which biased the silhouette fits: two samples agreed and both missed by 40 px.
+- New per-episode column `time_offset` (frames, added to `kinematics.time_offset`). Written for the 19
+  sample setups with a measured lag. The cameras of the 11 gated setups are written too.
+- End to end on the sample: 47.7 → 22.8 px (n 139). The written setups are at 17.2: **close**, not passing.
+- A common camera correction on top of the per-setup cameras, fitted to the clicks leave-one-setup-out,
+  does not gain (17.0 → 18.0).
+- An episode's first and last frames are now left out of the silhouette frame candidates and the sync
+  windows.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

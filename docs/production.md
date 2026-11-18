@@ -46,7 +46,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `qa`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -291,7 +291,9 @@ spec](output-spec.md)). Calibration against checked clicks:
 - **The rule (CPU, no GPU):** a camera is flagged when its episode is not `valid` (sync or
   frozen), the light route's fit check flags it, its setup took the dataset fallback,
   `r4r correct` found a turn past its gate, or `r4r check`'s camera error estimate is over
-  20 px at 512 px wide (`qa.check_px`). Wrist cameras are judged only by the episode rules.
+  20 px at 512 px wide (`qa.check_px`), or (since the late run of 2026-11-18) its per-camera
+  `risk` is over `qa.risk_p` (section below). Wrist cameras are judged only by the episode
+  rules.
 - **SAM 3** runs only on scene cameras without a CPU estimate (`qa.masks: nocam`; 0.1 % of the
   calibration's scene cameras); its `mask_m2d` > 3 px (`qa.flag_px`) flags those. Where both
   exist, the masks add one point of residual for 12 points more flags, so they are not run
@@ -349,6 +351,39 @@ spec](output-spec.md)). Calibration against checked clicks:
 | robocoin/lane02-agilex-cobot-magic | close | 80 | 38 % | 28 % (50 %) | 14 % (28 %) | 3.7 | 0.004 | 16,258 | 0.06 |
 | robocoin/lane100-leju-kuavo-4 | close | 14 | 100 % | — (100 %) | — (50 %) | 9.7 | 0.010 | 16,485 | 0.17 |
 | robocoin/lane104-agilex-cobot-magic | close | 38 | 50 % | 42 % (37 %) | 16 % (16 %) | 3.3 | 0.003 | 8,537 | 0.03 |
+
+### Per-camera risk and the end-effector check (2026-11-18, late)
+
+Calibration, per-dataset tail and residuals: [verification](verification.md#error-tail-and-per-camera-risk-2026-11-18-late).
+
+- **Risk (on by default, CPU):** the `qa` step writes, per scene camera, the farthest reach of a
+  TCP drawn in it (`reach` rows, `r4r.checks.tips.reach_rows`); at finalize every scene camera
+  gets `risk` = p(click error > 30 px at 512) from `r4r check`'s estimate, that reach and the
+  dataset's calibrated tail (`priors/qa-risk.json`), and the reason `risk` when it is over
+  `qa.risk_p` (default 0.109). Passing datasets, held-out halves: the flagged share goes from
+  28 % (CPU rule) to 43 %; among the kept cameras 5.1 % are over 30 px (6.5 % before) and 1.0 %
+  over 50 px (1.6 %); recall 73 % / 88 % (57 / 76 %). `qa.risk_p` 0.053: 58 % flagged, 4.2 % /
+  0.8 % kept; 0.042: 65 %, 3.9 % / 0.8 %. A dataset not in the table takes the pooled tail
+  (0.11). `"risk_p": 1` reports the risk without flagging; `"risk": false` turns it off.
+- **Cost of the risk:** ~0.13 CPU-s per episode on the cluster (5b28 smoke run: `qa` 0.133
+  CPU-s per episode), no GPU; ~$0.6 for the 2.64 M episodes of the passing and close real
+  datasets on HF cpu-upgrade.
+- **End-effector check (off by default):** `qa.tips: K` masks, per camera, K frames (each arm's
+  farthest reach and nearest approach, then spread), one crop of 4 × 96 px (at 512) around each
+  drawn TCP, with the SAM 3 engine at `qa.tip_size` (336) px (`r4r.checks.tips.segment_crops`,
+  `python -m r4r.checks.tips segment`), scored per frame and arm into `tips-<k>.parquet`
+  (episode, camera, frame, arm, five float16 scores: ~40 bytes per row), and flags a camera
+  (`tips`) whose worst frame's `ee_m2r` is over `qa.tip_px`. It adds ~0.02 AUC to the risk on
+  the clicked frames and nothing per camera on its own frames, so it is not run.
+- **Its cost, measured:** HF pilot `qatips-abc640-rtx` (rtx-pro-6000, abc-640x480, 238 episodes
+  done in 14 shards before cancelling, `qa.tips: 4`): 15.9 crops per episode (top and two
+  wrists), 3,780 crops in 218 s of mask time plus 102 s of model loads, i.e. 1.3 GPU-process-s
+  per episode with a compile and a load per small shard: **$0.51 per 1k episodes as run**. At
+  the engine's steady rate (284 crops/s compiled at 336, 'SAM 3 engine' above) with 1,000-episode
+  shards: **$0.043 per 1k abc episodes**; ~5.6 crops per scene camera-episode at 4 frames, so
+  ~$54 for the 3.6 M scene camera-episodes of the passing and close real datasets (wrists
+  extra), above the ~$50 total target for no per-camera gain. Pilot spend ~$0.64 (one job,
+  cancelled). Run log: `archives/qa-tail-2026-11-18.tar`.
 
 ## Hugging Face Jobs: runner, pilots and cost (2026-11-18)
 
@@ -804,7 +839,12 @@ except RealOmni's `crosshand` step (the hands' relative placement from the wrist
 |---|---|---|---|---|---|---|---|
 | realomni-10kh/realomni-10kh | passing, 9,011 | both hands' records (one VIO world), lens build per episode and hand (`lens_group` setup stage); robot1 placed relative to robot0 per episode and over time by the `crosshand` step (`r4r.crosshand`: a distilled CPU segmenter finds the other gripper in each wrist view, its drawn silhouette is aligned to it, a windowed robust fit moves robot1) | `lens_group` (8 frames per camera), `crosshand` (CPU, every 16th frame with the other gripper in view, ~120 per episode), check, frozen | crosshand 7.9 (JUPITER, 1 thread; stride 8: 13.5, HF cpu-upgrade 18.7 vCPU-s); HF ≈ $0.017 per 1k episodes, ≈ $11 for the dataset | 1,430 (crosshand) | cameras below the lens gate NaN; lost-pose frames NaN per hand; `crosshand_flagged` (odd/even split > 16 px, coverage, count): 30 % of episodes, correction kept | fresh checked cross-hand fingertips **9.4 px** at stride 8, **10.3 px** (p90 40.7) at the default stride 16 (n 59, 47 never-used episodes; before 21.8), own 10.4 px (n 45); flag precision 38-42 % on clicks > 20 px (umi.md, 'RealOmni cross-hand correction') |
 | hifi-umi-2k/hifi-umi-2k | passing, 2,137 | both hands in one world, four fisheyes held, jaws from `gripper_angle_rad` | check, frozen | minutes for the dataset (16 episodes in 2.8 s) | — | head stereo ignored | cross-hand 7.1 px (n 15), left gripper 7.5 px (n 56) |
+| soft-yubi-100h (54 roots) | passing, 99 | both hands' records (one Quest frame per session), wrist fisheyes held at 640x480, jaws from the gripper column; `top` ignored (worn, no pose) | check, frozen | 0.74 (reconstruct 0.03, check 0.49, frozen 0.21; `r4r produce`, 5 episodes, 4 threads) | 10.5 | none (`top` left out) | fresh checked clicks 14.2 px (n 120, 52 episodes in 4 never-used tasks): own jaw tips 14.2 (n 88), cross-hand 14.1 (n 32) |
+| diverseumi-sample100 (5 roots) | not in production, 100 | per hand as validated (wrist fisheyes held, jaws, SLAM chunks bridged by the recorded steps) | — | 0.74 (reconstruct 0.07, check 0.60, frozen 0.07; `r4r produce`, 5 episodes, 4 threads) | 2.5 if produced | — | fresh checked own jaw tips 4.0 px (n 80, 23 episodes); the two wrists are in separate SLAM frames in the finerobotics revision (cross-hand 110 px), so both hands cannot be written in one episode frame; needs the later upstream release's shared world frame (also gives the `exo` pose) |
 | openneodata/umi-single | unvalidated, 1,095 | the hand's record (re-based on its start), wrist fisheye held (290.9 px, lag +1), TCP and opening from checked clicks | check, frozen | 0.46 (reconstruct 0.09, check 0.28, frozen 0.09; `r4r produce`, 3 episodes, 4 threads) | 5.9 | none | fresh checked own-fingertip clicks 16.0 px (n 40, 26 episodes); trajectory without a second view |
+| daimon-infinity/ugripper-left, ugripper-right | unvalidated, 1,063 | the hand's record (quat_xyzw), wrist fisheye held (crop of the letterboxed 512x384, majority mount, lag 0), jaws in the camera frame from checked clicks, per-device encoder offsets from the episodes table (`device_id`) | check, frozen | 0.71 (reconstruct 0.06, check 0.39, frozen 0.27; `r4r produce`, 5 episodes, 4 threads) | 49 | none (an unknown device takes no offset) | fresh checked own-jaw clicks 9.8 px (n 89, 45 episodes; left 9.9, right 9.8); trajectory without a second view; per-device mounts up to ~7 deg apart, not modelled |
+| daimon-infinity/dual-ugripper | not in production, 20 | per hand as the single roots (dual mounts fitted) | — | — | — | — | own jaws 10.2 px (n 54) but cross-hand 64.8 px (n 24): the two hands' recorded frames disagree (IMU gravity 20-45 deg apart) |
+| iumi/iumi | not in production, 1,169 | each side's record is the lens pose (`T_w_cam`), lens from the per-body source calibration (Mei converted to Kannala-Brandt), jaws from checked clicks | (check, frozen) | 0.67 measured (reconstruct 0.08, check 0.51, frozen 0.08; 5 episodes) | (17) | — | fresh checked own-jaw clicks 5.3 px (n 101, 56 episodes); each side is in its own world and one transform per episode does not relate them (cross-hand LOO 51-58 px, n 60): the two hands cannot share an episode frame |
 | openneodata/umi-dual | not in production, 1,909 | per hand as umi-single | — | — | — | — | each hand re-based on its own start: the hands' relative placement is not recorded, so the two chains cannot be written in one episode frame; fresh checked own-fingertip clicks per hand 15.9 px (n 54, 34 episodes) |
 
 ## Asked about, outside the passing and close rows

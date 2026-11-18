@@ -122,6 +122,10 @@ class Qa:
     flag_px: float | None = None  # default: `r4r.checks.masks.QaConfig.flag_px`
     check_px: float | None = None  # default: `QaConfig.check_px` (the CPU rule)
     masks: str = "nocam"  # SAM 3 on `none`, `nocam` (cameras without a CPU estimate) or `all`
+    tips: int | None = None  # end-effector check frames per camera (default `QaConfig.tips`)
+    tip_px: float | None = None  # default: `QaConfig.tip_px`
+    risk: bool | None = None  # the per-camera risk (default `QaConfig.risk`)
+    risk_p: float | None = None  # its flag threshold (default `QaConfig.risk_p`; 1: report only)
 
     def config(self) -> QaConfig:
         from r4r.checks.masks import QaConfig
@@ -131,6 +135,14 @@ class Qa:
             base = dataclasses.replace(base, flag_px=self.flag_px)
         if self.check_px is not None:
             base = dataclasses.replace(base, check_px=self.check_px)
+        if self.tips is not None:
+            base = dataclasses.replace(base, tips=self.tips)
+        if self.tip_px is not None:
+            base = dataclasses.replace(base, tip_px=self.tip_px)
+        if self.risk is not None:
+            base = dataclasses.replace(base, risk=self.risk)
+        if self.risk_p is not None:
+            base = dataclasses.replace(base, risk_p=self.risk_p)
         return base
 
     @classmethod
@@ -187,6 +199,9 @@ class Steps:
     check: bool | None = None  # None: real datasets only
     sync_windows: bool = False
     frozen: bool | None = None  # None: real datasets only
+    # The frozen check also flags one arm's exactly constant state while its wrist view moves
+    # (`r4r.checks.frozen`, stale arm)
+    frozen_stale_arm: bool = False
     # The mask QA (`Qa`); `qa_set` False: not in the config (real datasets only, defaults)
     qa: Qa | None = None
     qa_set: bool = False
@@ -228,6 +243,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 check=entry.get("check"),
                 sync_windows=bool(entry.get("sync_windows", False)),
                 frozen=entry.get("frozen"),
+                frozen_stale_arm=bool(entry.get("frozen_stale_arm", False)),
                 qa=Qa.parse(entry.get("qa")),
                 qa_set="qa" in entry,
                 nan_cameras=tuple(entry.get("nan_cameras", ())),
@@ -447,7 +463,7 @@ class Produce:
         if steps.frozen if steps.frozen is not None else real:
             with _timed(clocks["frozen"]):
                 for path in paths:
-                    frozen_shard(self.dataset, root, path)
+                    frozen_shard(self.dataset, root, path, steps.frozen_stale_arm)
         qa = None if "qa" in self.skip else (steps.qa if steps.qa_set else (Qa() if real else None))
         if qa is not None:
             with _timed(clocks["qa"]):
@@ -566,8 +582,13 @@ class Produce:
         if out.exists() or not path.exists():
             return
         config = qa.config()
-        if config.masks == "none":
-            write_rows([], out)
+        extra: list[dict] = []
+        if config.risk:
+            from r4r.checks.tips import reach_rows
+
+            extra = reach_rows(path, self.dataset)
+        if config.masks == "none" and not config.tips:
+            write_rows(extra, out)
             return
         skip: set[tuple[int, str]] = set()
         checks = path.with_name(path.name.replace("shard-", "checks-"))
@@ -578,32 +599,56 @@ class Produce:
 
             widths = video_widths(dataset_root(self.dataset))
             skip = set(check_estimates(pq.read_table(checks).to_pylist(), widths))
-        chosen = path.with_name(
-            path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json")
-        )
-        masks = path.with_name(path.name.replace("shard-", "qa-masks-").replace(".parquet", ".npz"))
-        if not masks.exists():
+        named = path.name.replace(".parquet", "")
+        chosen = path.with_name(named.replace("shard-", "qa-frames-") + ".json")
+        masks = path.with_name(named.replace("shard-", "qa-masks-") + ".npz")
+        if config.masks != "none" and not masks.exists():
             selection = select(path, self.dataset, config, skip)
-            if not selection:  # every scene camera judged by the CPU estimate: no GPU job
-                write_rows([], out)
-                return
-            chosen.write_text(json.dumps(selection))
-            python = os.environ.get("R4R_SAM3_PYTHON", "")
-            if not python:
-                raise SystemExit("qa: set R4R_SAM3_PYTHON (the SAM 3 environment) or --skip qa")
-            src = str(Path(__file__).resolve().parents[1])
-            args = [python, "-m", "r4r.checks.masks", "segment", self.dataset, str(chosen)]
-            args += [str(masks), "--prompt", qa.prompt]
-            began = time.perf_counter()
-            if self.gpu_run:
-                line = f"cd {shlex.quote(str(Path.cwd()))} && env PYTHONPATH={shlex.quote(src)} "
-                line += f"HF_HUB_OFFLINE=1 {shlex.join(args)}"
-                subprocess.run([*shlex.split(self.gpu_run), line], check=True)
-            else:
-                env = dict(os.environ, PYTHONPATH=src, HF_HUB_OFFLINE="1")
-                subprocess.run(args, env=env, check=True)
-            clock.gpu_wall += time.perf_counter() - began
-        write_rows(score(path, masks, self.dataset, config), out)
+            if selection:  # else every scene camera is judged by the CPU estimate
+                chosen.write_text(json.dumps(selection))
+                args = ["-m", "r4r.checks.masks", "segment", self.dataset, str(chosen)]
+                self._sam3([*args, str(masks), "--prompt", qa.prompt], clock)
+        tip_masks = None
+        if config.tips:
+            from r4r.checks.tips import select_crops
+
+            crops = path.with_name(named.replace("shard-", "tips-crops-") + ".json")
+            tip_masks = path.with_name(named.replace("shard-", "tips-masks-") + ".npz")
+            if not tip_masks.exists():
+                found = select_crops(path, self.dataset, config.tips, config.tip_wrists)
+                crops.write_text(json.dumps(found))
+                if found:
+                    args = ["-m", "r4r.checks.tips", "segment", self.dataset, str(crops)]
+                    self._sam3([*args, str(tip_masks), "--size", str(config.tip_size)], clock)
+        frames: list[dict] = []
+        rows = score(path, masks, self.dataset, config, skip, frames, tip_masks)
+        write_rows(rows + extra, out)
+        if config.tips:
+            import pyarrow.parquet as pq
+
+            from r4r.checks.tips import frame_table
+
+            pq.write_table(
+                frame_table(frames), path.with_name(named.replace("shard-", "tips-") + ".parquet")
+            )
+
+    def _sam3(self, args: list[str], clock: _Clock) -> None:
+        """A command in the SAM 3 environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` when
+        set; its wall time counts as GPU time."""
+
+        python = os.environ.get("R4R_SAM3_PYTHON", "")
+        if not python:
+            raise SystemExit("qa: set R4R_SAM3_PYTHON (the SAM 3 environment) or --skip qa")
+        src = str(Path(__file__).resolve().parents[1])
+        began = time.perf_counter()
+        if self.gpu_run:
+            line = f"cd {shlex.quote(str(Path.cwd()))} && env PYTHONPATH={shlex.quote(src)} "
+            line += f"HF_HUB_OFFLINE=1 {shlex.join([python, *args])}"
+            subprocess.run([*shlex.split(self.gpu_run), line], check=True)
+        else:
+            env = dict(os.environ, PYTHONPATH=src, HF_HUB_OFFLINE="1")
+            subprocess.run([python, *args], env=env, check=True)
+        clock.gpu_wall += time.perf_counter() - began
 
     def _gpu(self, args: list[str], clock: _Clock, onetime: bool = False) -> None:
         """One `r4r` command that uses the GPU: through `--gpu-run`, else in this process. Its
@@ -781,19 +826,21 @@ def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool) -> Non
     write_rows(rows, out)
 
 
-def frozen_shard(dataset: str, root: Path, path: Path) -> None:
+def frozen_shard(dataset: str, root: Path, path: Path, stale_arm: bool = False) -> None:
     """The frozen-state check (`r4r.checks.frozen.check_row`, the row `r4r check` adds) of one
     shard's reconstructed episodes into `frozen-<k>.parquet`, in the check table's columns
-    (skipped once written)."""
+    (skipped once written); `stale_arm`: the stale-arm rule too."""
 
     from r4r.checks.eval import write_rows
-    from r4r.checks.frozen import check_row
+    from r4r.checks.frozen import FrozenConfig, check_row
 
     out = path.with_name(path.name.replace("shard-", "frozen-"))
     if out.exists() or not path.exists():
         return
     rows = [
-        check_row(root, int(r["episode"]), dataset) for r in _episodes_of(path) if "error" not in r
+        check_row(root, int(r["episode"]), dataset, FrozenConfig(stale_arm=stale_arm))
+        for r in _episodes_of(path)
+        if "error" not in r
     ]
     write_rows(rows, out)
 
@@ -846,6 +893,9 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         qa = episode_flags(listed, config)
         for row in listed:
             qa_rows.setdefault(int(row["episode"]), []).append(row)
+    from r4r.checks.masks import risk_table
+
+    risks = risk_table() if config.risk else None
     keying = _keying(root)
     flags, seconds, verdicts = [], [], []
     for path in expected:
@@ -886,7 +936,13 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
             # Per camera: ok / flagged (with the reasons) / nan (`camera_verdicts`; without
             # the mask QA, only the episode-level rules can flag)
             judged = camera_verdicts(
-                r, flags[-1], qa_rows.get(number, []), config, estimates.get(number, {})
+                r,
+                flags[-1],
+                qa_rows.get(number, []),
+                config,
+                estimates.get(number, {}),
+                risks,
+                f"{root.parent.parent.name}/{root.name}",
             )
             flags[-1]["qa_cameras"] = ";".join(f"{c}={v['verdict']}" for c, v in judged.items())
             verdicts += [{"episode": number, "camera": c} | v for c, v in judged.items()]

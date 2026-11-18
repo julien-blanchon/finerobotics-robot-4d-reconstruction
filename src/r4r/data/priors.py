@@ -36,7 +36,9 @@ dataset's own features, e.g. by `state_feature`: `{"side_table":
 "/e/scratch/.../panda-omron-mobile.side", "state_feature": ["observation.state",
 "upstream.arm_qpos"]}` with `joints` indexing the concatenated columns. `ik` says where a
 dataset without joint states records each arm's end-effector pose; `r4r ik` writes the joints
-inverse kinematics recovers into the side table (`r4r.ik`).
+inverse kinematics recovers into the side table (`r4r.ik`). `video_starts` names a parquet file
+of corrected `from_timestamp`s for episodes whose video segment the delivery misplaces
+(`r4r video-order`, `r4r.data.video_order`).
 `description` replaces the delivered robot description by a corrected one kept under
 `priors/` (fixes to the URDF/MJCF itself: wrong joints, frames, meshes). `joints` add or
 replace (by URDF joint name) entries of the state mapping; `removed_joints`
@@ -111,6 +113,12 @@ record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orie
 `r4r.geometry.rotations.from_columns`. Each entry appends six columns to the joint state, after
 the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
 Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
+A pose recorded per tracking chunk, each chunk in its own world frame, adds `"chunks":
+["<own chunk-id feature>"]` and `"step": {"feature": "action", "columns":
+[0, 1, 2, 3, 4, 5]}` (the local step from frame k to k+1, translation then rotation vector in the
+device's frame at k): every chunk is moved into the pose's reference chunk (the most common
+over the `chunks` features) by chaining the steps across each chunk change
+(`r4r.data.lerobot._bridged`); a chunk no step reaches is NaN.
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
@@ -146,13 +154,14 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
-"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the dataset's (entry by entry;
+"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the
+dataset's (entry by entry;
 `kinematics` field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig
 --write` puts there for a station's episodes; `ee` arm by arm, replacing that arm's whole entry;
 `joints` by `urdf_joint`, replacing the dataset's maps of those joints: a setup with another
 gripper model; `description` that setup's own description; `base_odometry` that setup's own
-base motion source, replacing the dataset's: a walking station of a robot that also stands) for the episodes whose `station`
-(episodes table) names them.
+base motion source, replacing the dataset's: a walking station of a robot that also stands) for
+the episodes whose `station` (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
 its common `station`'s; only that camera's entry of the block is read (bodies come from the
@@ -405,6 +414,13 @@ class FloatingPose:
     orientation: tuple[int, ...]
     rotation: str
     scale: float = 1.0
+    # Poses recorded per tracking chunk, each chunk in its own world frame (DiverseUMI's SLAM
+    # chunks): `chunks` names the chunk-id features, this pose's own first (any others only vote
+    # for the reference chunk); `step` (feature, six column indices) is the recorded local step
+    # from frame k to k+1, translation `R_k^T (p_{k+1} - p_k)` then rotation vector of
+    # `R_k^T R_{k+1}`, valid across a chunk change
+    chunks: tuple[str, ...] = ()
+    step: tuple[str, tuple[int, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,6 +484,9 @@ class DatasetPriors:
     state_feature: str | tuple[str, ...] | None = None  # several: concatenated
     # Features kept outside the delivery (`r4r.data.tables.SideTable`): a directory
     side_table: str | None = None
+    # Corrected video starts of episodes the delivery misplaces in their video files
+    # (`r4r.data.video_order`): a parquet file, relative to `priors/` unless absolute
+    video_starts: str | None = None
     # Recorded end-effector poses that `r4r ik` turns into joint states (`r4r.ik`): per arm
     ik: dict[str, JsonObject] = field(default_factory=dict)
     # Recorded end-effector poses of a dataset with joint states, checked against forward
@@ -507,6 +526,12 @@ class DatasetPriors:
         """The side table's directory (`side_table`, relative to `priors/` unless absolute)."""
 
         return None if self.side_table is None else PRIORS / self.side_table
+
+    @property
+    def video_starts_path(self) -> Path | None:
+        """The corrected video starts (`video_starts`, relative to `priors/` unless absolute)."""
+
+        return None if self.video_starts is None else PRIORS / self.video_starts
 
     @property
     def replaced(self) -> frozenset[str]:
@@ -768,6 +793,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         description=raw.get("description"),
         state_feature=_feature(raw.get("state_feature")),
         side_table=raw.get("side_table"),
+        video_starts=raw.get("video_starts"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         floating=tuple(
@@ -777,6 +803,8 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 tuple(f["orientation"]),
                 f["rotation"],
                 float(f.get("scale", 1.0)),
+                tuple(f.get("chunks", ())),
+                (f["step"]["feature"], tuple(f["step"]["columns"])) if "step" in f else None,
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

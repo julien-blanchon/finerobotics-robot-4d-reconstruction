@@ -273,6 +273,31 @@ def fit_setup[NQ: IntVar](
     return SetupFit(tuple(single), agree, pooled)
 
 
+def without_lost_frames[NQ: IntVar](
+    qpos: Tensor[[int, NQ]], tracks: Tracks[int, int, 1]
+) -> tuple[Tensor[[int, NQ]], Tracks[int, int, 1]]:
+    """One episode's joint positions and tracks without the frames whose joints are not finite
+    (a tracked device lost: floating chains are NaN there): their observations are dropped and
+    their joints filled from the nearest finite frame, so they constrain nothing."""
+
+    finite = qpos.isfinite().all(1)
+    if bool(finite.all()) or not bool(finite.any()):
+        return qpos, tracks
+    steps = torch.arange(len(qpos), device=qpos.device)
+    good = steps[finite]
+    nearest = good[(steps[:, None] - good[None]).abs().argmin(1)]
+    keep = finite[tracks.view_time[tracks.view]]
+    kept = replace(
+        tracks,
+        track=tracks.track[keep],
+        view=tracks.view[keep],
+        pixel=tracks.pixel[keep],
+        weight=tracks.weight[keep],
+        moving=tracks.moving[keep],
+    )
+    return qpos[nearest], kept
+
+
 def pool[NQ: IntVar](
     episodes: list[tuple[Tensor[[int, NQ]], Tracks[int, int, 1]]],
 ) -> tuple[Tensor[[int, NQ]], Tracks[int, int, 1], Tensor[[int]]]:

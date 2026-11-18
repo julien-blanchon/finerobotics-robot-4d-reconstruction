@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from r4r.rago.robot import Robot
-    from r4r.types import XYZ, Mat3x3, Mat4x4, XYZW
+    from r4r.types import XYZ, XYZW, Mat3x3, Mat4x4
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,9 +123,7 @@ def contact_weights[T: IntVar, NFoot: IntVar](
     support = raw.sum(-1)
     # No foot both loaded and down: fall back on the lowest feet (the gate alone)
     fallback = down / down.sum(-1, keepdim=True).clamp(min=1e-9)
-    weights = torch.where(
-        support[:, None] > 1e-6, raw / support[:, None].clamp(min=1e-9), fallback
-    )
+    weights = torch.where(support[:, None] > 1e-6, raw / support[:, None].clamp(min=1e-9), fallback)
     return weights, support
 
 

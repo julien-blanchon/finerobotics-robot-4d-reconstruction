@@ -152,13 +152,14 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
-"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the dataset's (entry by entry;
+"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the
+dataset's (entry by entry;
 `kinematics` field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig
 --write` puts there for a station's episodes; `ee` arm by arm, replacing that arm's whole entry;
 `joints` by `urdf_joint`, replacing the dataset's maps of those joints: a setup with another
 gripper model; `description` that setup's own description; `base_odometry` that setup's own
-base motion source, replacing the dataset's: a walking station of a robot that also stands) for the episodes whose `station`
-(episodes table) names them.
+base motion source, replacing the dataset's: a walking station of a robot that also stands) for
+the episodes whose `station` (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
 its common `station`'s; only that camera's entry of the block is read (bodies come from the

@@ -85,7 +85,8 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
         (partial / "meta" / "robot").symlink_to((root / "meta" / "robot").resolve())
     if (root / "videos").exists():
         (partial / "videos").symlink_to((root / "videos").resolve())
-    _write_side_file(partial, root, layout, records, done, _checks(shards[0].parent))
+    directory = shards[0].parent
+    _write_side_file(partial, root, layout, records, done, _checks(directory), _verdicts(directory))
     partial.rename(target)
     return target
 
@@ -129,6 +130,25 @@ def _checks(directory: Path) -> dict[int, JsonObject]:
             "sync_flagged": flagged,
             "frozen": episode_frozen(found),
             "cameras": cameras,
+        }
+    return out
+
+
+def _verdicts(directory: Path) -> dict[int, JsonObject]:
+    """Per source episode, the per-camera QA verdicts of `r4r produce` (`verdicts.parquet`:
+    `ok`, `flagged` with its reasons, `nan`; `r4r.checks.masks.camera_verdicts`), none when
+    the reconstruction did not come from `r4r produce`."""
+
+    path = directory / "verdicts.parquet"
+    if not path.exists():
+        return {}
+    out: dict[int, JsonObject] = {}
+    for row in pq.read_table(path).to_pylist():
+        cameras = out.setdefault(int(row["episode"]), {})
+        cameras[row["camera"]] = {
+            "verdict": row["verdict"],
+            "reasons": [r for r in str(row.get("reasons") or "").split(",") if r],
+            "qa_px": row.get("qa_px"),
         }
     return out
 
@@ -385,10 +405,11 @@ def _write_side_file(
     records: dict[int, JsonObject],
     done: list[int],
     checks: dict[int, JsonObject],
+    verdicts: dict[int, JsonObject] | None = None,
 ) -> None:
     """`meta/r4r.json`: per dataset, provenance (r4r commit, priors hash, date), the state
     mapping and the action's treatment; per episode, quality (route, median px, track share,
-    fit check, `r4r check` results and their verdict `valid`)."""
+    fit check, `r4r check` results and their verdict `valid`, the per-camera QA verdicts `qa`)."""
 
     from r4r.data.priors import episode_table_path, priors_path
 
@@ -408,6 +429,7 @@ def _write_side_file(
             "corrections": r.get("corrections"),
             "checks": checks.get(source),
             "valid": valid(checks.get(source)),
+            "qa": (verdicts or {}).get(source),
         }
 
     episodes = [quality(n, s) for n, s in enumerate(done)]

@@ -45,7 +45,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the mask QA (`r4r.checks.masks`): per scene camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet` ([verification](verification.md#per-episode-qa-from-robot-masks-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px}`; `--skip qa` |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `qa`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -55,7 +55,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
   Real datasets are those whose `meta/episodes` does not say simulated; simulated ones that do
   not say so are listed in the config without checks.
   `r4r merge DATASET OUT DEST` turns the shards into the LeRobot twin.
-- **`flags.parquet`**, per episode: `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
+- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
   (cameras NaN), `fit_flagged`, `sync_rho` / `sync_flagged`, `frozen`, `corrected` (corrections
   applied), `setup` (its keys) and `fallback`: the episode's key has no block in the priors (a new
   or unknown unit, station or session) or the table keys other episodes but not this one, so it
@@ -280,6 +280,75 @@ HF release failed (`observation.joint_pos` missing: that release renames the col
 `publisher.observation.*`); on the delivered data files all 10 run (fast). Production reads the
 delivery; a re-delivery from the current release would need the priors' joint map moved to the
 new names. Kuavo walking episodes fail by design (base not calibrated), with the reason.
+
+## Automatic per-episode error detector (2026-11-18)
+
+Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons) or
+`nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output
+spec](output-spec.md)). Calibration against checked clicks:
+[verification](verification.md#automatic-per-episode-error-detector-2026-11-18).
+
+- **The rule (CPU, no GPU):** a camera is flagged when its episode is not `valid` (sync or
+  frozen), the light route's fit check flags it, its setup took the dataset fallback,
+  `r4r correct` found a turn past its gate, or `r4r check`'s camera error estimate is over
+  20 px at 512 px wide (`qa.check_px`). Wrist cameras are judged only by the episode rules.
+- **SAM 3** runs only on scene cameras without a CPU estimate (`qa.masks: nocam`; 0.1 % of the
+  calibration's scene cameras); its `mask_m2d` > 3 px (`qa.flag_px`) flags those. Where both
+  exist, the masks add one point of residual for 12 points more flags, so they are not run
+  (`qa.masks: all` turns them on).
+- **What it buys, passing datasets** (1,063 clicked scene cameras): 28 % flagged; among the
+  unflagged, 7 % are > 30 px (11 % before), 2 % > 50 px (5 %) and 0 % > 100 px (2 %).
+  No threshold reaches a near-zero residual at 30 px (the floor is ~5-6 % with half the
+  cameras flagged): a 30-50 px click error is mostly a per-frame fingertip error the checks do
+  not see. Gross errors (> 100 px) are flagged: 15 of 17.
+- **Cost.** The rule reads `r4r check` (sync, camera estimate) and the frozen check, both
+  already production steps; finalize adds nothing measurable. Measured on HF Jobs cpu-upgrade
+  ($0.03/h for 8 vCPU, one thread per worker), `check` + `frozen` cost 0.4-67 CPU-s per episode
+  (AgiBot G1: 67 s, 8 cameras), **$0.007 per 1k episodes on average, $19.7 over the 2.64 M
+  episodes of the datasets below**; G1 alone is $12.0 of it. SAM 3 on the cameras without a CPU
+  estimate: ~43 k frames, ~$2 on H200 ($42 per million frames, 33 frames/s). SAM 3 on every
+  scene camera would be ~$900 (21 M frames at 6 per camera), outside the ~$50 budget.
+- **Per dataset** (the calibration sample: clicked episodes, re-run on the current priors;
+  small samples, so a 0 % is an upper bound of a few percent, not a zero). The projected
+  residual of a dataset is its sample's share among the unflagged; the flagged share is its
+  sample's (the clicked episodes are random episodes of the dataset, some sets on facing or
+  reaching frames, which are harder than average):
+
+| dataset | status | scene cameras in the sample | flagged | > 30 px among unflagged (before) | > 50 px among unflagged (before) | detector CPU-s per episode (`check` + `frozen`, HF cpu-upgrade, 1 thread) | $ per 1k episodes | episodes | $ all episodes |
+|---|---|---|---|---|---|---|---|---|---|
+| abc-130k/abc-640x480 | passing | 29 | 0 % | 3 % (3 %) | 0 % (0 %) | 5.4 | 0.006 | 74,346 | 0.41 |
+| abc-130k/abc-848x480 | passing | 22 | 5 % | 5 % (5 %) | 0 % (0 %) | 4.8 | 0.005 | 21,418 | 0.11 |
+| actionnet/actionnet | passing | 34 | 68 % | 0 % (0 %) | 0 % (0 %) | 12.4 | 0.013 | 32,008 | 0.41 |
+| agibot-world/g1-cohort-04 | passing | 51 | 41 % | 7 % (20 %) | 3 % (16 %) | 67.5 | 0.070 | 171,013 | 12.03 |
+| agibot-world/g2-cohort-01 | passing | 57 | 14 % | 6 % (9 %) | 2 % (4 %) | 36.3 | 0.038 | 29,145 | 1.10 |
+| airoa-moma-5k/airoa-moma-5k | passing | 61 | 59 % | 8 % (15 %) | 0 % (0 %) | 1.0 | 0.001 | 1,184,240 | 1.20 |
+| dreamdojo-gr1/whole-body | passing | 48 | 58 % | 30 % (29 %) | 5 % (2 %) | 5.3 | 0.006 | 22,143 | 0.12 |
+| droid/droid | passing | 34 | 6 % | 3 % (3 %) | 0 % (0 %) | 2.9 | 0.003 | 95,658 | 0.29 |
+| galaxea-open-world/r1-lite | passing | 55 | 18 % | 7 % (11 %) | 0 % (2 %) | 11.0 | 0.011 | 20,551 | 0.24 |
+| molmoact2-yam/bimanual-yam | passing | 76 | 17 % | 5 % (8 %) | 0 % (0 %) | 5.5 | 0.006 | 32,246 | 0.19 |
+| open-x-embodiment/fractal20220817 | passing | 48 | 12 % | 5 % (4 %) | 2 % (2 %) | 0.5 | 0.001 | 87,212 | 0.04 |
+| open-x-embodiment/language-table | passing | 17 | 47 % | 0 % (6 %) | 0 % (0 %) | 1.0 | 0.001 | 442,226 | 0.47 |
+| openneodata/arx5 | passing | 65 | 12 % | 5 % (8 %) | 2 % (2 %) | 4.6 | 0.005 | 31,993 | 0.15 |
+| openneodata/ur5e | passing | 20 | 85 % | 0 % (0 %) | 0 % (0 %) | 0.9 | 0.001 | 32,987 | 0.03 |
+| realsource-world/realsource-world | passing | 38 | 8 % | 17 % (16 %) | 11 % (11 %) | 11.9 | 0.012 | 26,211 | 0.33 |
+| robocoin/lane102-galbot-g1 | passing | 21 | 29 % | 0 % (5 %) | 0 % (0 %) | 4.2 | 0.004 | 3,551 | 0.02 |
+| robointer-droid/robointer-droid | passing | 44 | 30 % | 3 % (5 %) | 0 % (2 %) | 2.9 | 0.003 | 95,378 | 0.28 |
+| robomind/agilex-real | passing | 30 | 3 % | 14 % (13 %) | 0 % (0 %) | 2.1 | 0.002 | 9,899 | 0.02 |
+| robomind/ur5e-real | passing | 17 | 65 % | 33 % (12 %) | 17 % (6 %) | 1.9 | 0.002 | 25,721 | 0.05 |
+| robomind2/agilex-5b28c0d50bec | passing | 80 | 86 % | 18 % (42 %) | 18 % (39 %) | 2.0 | 0.002 | 21,678 | 0.05 |
+| robomind2/dual-franka-real-all-tasks | passing | 58 | 0 % | 0 % (0 %) | 0 % (0 %) | 10.0 | 0.010 | 78,516 | 0.82 |
+| rw-rl/r1lite-plug-charger-to-power-strip | passing | 20 | 25 % | 0 % (0 %) | 0 % (0 %) | 20.1 | 0.021 | 2,308 | 0.05 |
+| rw-rl/r1lite-spray-bottle-head-install | passing | 21 | 48 % | 18 % (10 %) | 0 % (0 %) | 19.2 | 0.020 | 3,053 | 0.06 |
+| rw-rl/r1lite-tissue-box-replace | passing | 12 | 8 % | 9 % (17 %) | 0 % (0 %) | 16.6 | 0.017 | 4,012 | 0.07 |
+| trex/trex | passing | 25 | 4 % | 0 % (0 %) | 0 % (0 %) | 10.9 | 0.011 | 5,464 | 0.06 |
+| xvla-soft-fold/xvla-soft-fold | passing | 79 | 0 % | 10 % (10 %) | 1 % (1 %) | 4.4 | 0.005 | 1,542 | 0.01 |
+| agibot-world/g2-cohort-02 | close | 20 | 45 % | 9 % (35 %) | 9 % (20 %) | 51.7 | 0.054 | 12,759 | 0.69 |
+| deco50/body35 | close | 9 | 89 % | 0 % (22 %) | 0 % (11 %) | 4.0 | 0.004 | 7,100 | 0.03 |
+| hiw-500/hiw-500 | close | 22 | 55 % | 30 % (18 %) | 0 % (0 %) | 2.4 | 0.003 | 24,094 | 0.06 |
+| humanoid-everyday/h1 | close | 8 | 88 % | 100 % (25 %) | 0 % (12 %) | 10.8 | 0.011 | 4,885 | 0.05 |
+| robocoin/lane02-agilex-cobot-magic | close | 80 | 38 % | 28 % (50 %) | 14 % (28 %) | 3.7 | 0.004 | 16,258 | 0.06 |
+| robocoin/lane100-leju-kuavo-4 | close | 14 | 100 % | — (100 %) | — (50 %) | 9.7 | 0.010 | 16,485 | 0.17 |
+| robocoin/lane104-agilex-cobot-magic | close | 38 | 50 % | 42 % (37 %) | 16 % (16 %) | 3.3 | 0.003 | 8,537 | 0.03 |
 
 ## Hugging Face Jobs: runner, pilots and cost (2026-11-18)
 

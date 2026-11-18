@@ -214,6 +214,27 @@ Quality and provenance, not features. The file can be dropped later.
   when `r4r check` did not run, or found no calibrated camera to measure sync on: unchecked, not
   valid.
 
+- **Per episode, `qa`** (`null` unless the reconstruction came from `r4r produce`): per camera,
+  the automatic QA verdict (`r4r.checks.masks.camera_verdicts`; calibration in
+  [`docs/verification.md`](verification.md), 'Automatic per-episode error detector'):
+  - `verdict`: `ok`, `flagged` or `nan`:
+    - `nan`: the camera is written NaN (not calibrated), or nothing judged it: a wrist view,
+      or a scene view without a masked frame where a TCP is drawn (and no episode-level rule
+      fired);
+    - `flagged`: at least one rule fired;
+    - `ok`: the mask QA scored the camera and no rule fired.
+  - `reasons` (when flagged): `sync` or `frozen` (the episode is not `valid`), `fit` (the
+    light route's fit check), `fallback` (the camera's setup has no block in the priors and
+    took the dataset-level values), `correct` (`r4r correct` found a turn past its gate), `qa`
+    (the mask QA: the mean distance from the SAM 3 robot mask to the drawn robot, `qa_px`, over
+    the dataset's `qa.flag_px`, default 3 px at 512 wide).
+  - `qa_px`: that distance (px at 512 wide, median over 6 frames), `null` when not scored.
+
+  A `flagged` camera is not written NaN: its columns stay as reconstructed, the verdict says
+  not to trust them without review. `r4r produce` also writes the verdicts as
+  `verdicts.parquet` (one row per episode and camera) and `flags.parquet` `qa_cameras`
+  (`camera=verdict;...`).
+
 - **Per episode, `corrections`** (`null` unless `r4r correct` ran before the merge): per
   corrected camera, `degrees` (the rotation found from the robot parts in its images), `parts`
   and `frames` (the evidence), `applied` (whether it passed the gate and moved the camera's pose

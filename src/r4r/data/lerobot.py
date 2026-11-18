@@ -472,8 +472,8 @@ def _measurements(
     odometry = priors.base_odometry
     recorded = odometry is not None and odometry.kind != "legged"  # legged: `legged_odometry`
     state = _columns(rows, feature)
-    if priors.floating:
-        state = torch.cat([state, *(_floating(rows, f) for f in priors.floating)], dim=1)
+    for pose in priors.floating:
+        state = torch.cat([state, _floating(rows, pose)], dim=1)
     return state, _base_motion(priors, rows) if recorded else None
 
 
@@ -787,6 +787,8 @@ def joint_action(root: Path) -> bool:
     opened = _root(root)
     if opened.priors.action == "joint_absolute":
         return True
+    if opened.priors.floating:  # joints past the state's columns come from recorded poses
+        return False
     features = opened.tables.features
     state = opened.priors.state_feature or _state_feature(opened.robot)
     action = features.get("action")

@@ -551,6 +551,11 @@ few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head)
 
 ## Lessons so far
 
+- Handheld grippers (UMI) have no joints, only a recorded device pose: the priors' `floating`
+  turns it into six joints of a floating chain (`priors/descriptions/umi/`), and the rest is the
+  usual flow. A wrong rotation reading (Euler order, rot6d rows vs columns) still fits the tracks;
+  it shows as a mount tens of cm off the device and a focal far from the lens's
+  (`priors/onboarding/umi.md`).
 - Joint states can be commanded rather than measured (xrobotwin): FK is off while the arm moves.
 - Simulators may randomise mounts and focals per episode (molmobot, interndata): declare
   episode-scope ranges, use the recorded values.

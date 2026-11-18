@@ -104,6 +104,7 @@ class Sam3Engine:
         dtype: torch.dtype | None = None,
         compile: bool | str = False,
         fp8: bool = False,
+        fuse: bool = True,
         model: str = MODEL,
     ) -> None:
         import torch
@@ -135,6 +136,8 @@ class Sam3Engine:
         self.model.text_encoder = None  # type: ignore[assignment]
         if self.device.startswith("cuda"):
             torch.cuda.empty_cache()
+        if fuse:
+            fused_vit(self.model.vision_encoder.backbone)
         if fp8:
             fp8_linears(self.model.vision_encoder.backbone)
         if self.device.startswith("cuda"):
@@ -503,6 +506,62 @@ def _in_order(parts: list, total: int) -> list[np.ndarray]:
         for i, value in zip(idx, values, strict=True):
             out[i] = value
     return out
+
+
+# -- a leaner backbone ---------------------------------------------------------------------------
+
+
+def fused_vit(backbone: torch.nn.Module) -> None:
+    """The same backbone with fewer kernels: each layer's q, k, v projections fused into one
+    linear layer, its rotary cos/sin computed once (they depend on the layer's grid only) and
+    `scaled_dot_product_attention` called directly. Same arithmetic (RoPE in fp32, as
+    `transformers`)."""
+
+    import types
+
+    import torch
+    import torch.nn.functional as fn
+    from transformers.models.sam3.modeling_sam3 import (  # type: ignore[pyrefly:missing-import]
+        rotate_pairwise,
+        window_partition,
+        window_unpartition,
+    )
+
+    def forward(self: torch.nn.Module, x: torch.Tensor, **_: object) -> torch.Tensor:
+        residual = x
+        h = self.layer_norm1(x)
+        if self.window_size > 0:
+            size = (h.shape[1], h.shape[2])
+            h, padded = window_partition(h, self.window_size)
+        b, rows, cols, width = h.shape
+        heads = self.attention.num_attention_heads
+        qkv = self.attention.qkv(h).view(b, rows * cols, 3, heads, width // heads)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)  # each [b, heads, n, head width]
+        cos, sin = self.rope_cos, self.rope_sin
+        qf, kf = q.float(), k.float()
+        q = (qf * cos + rotate_pairwise(qf) * sin).to(v.dtype)
+        k = (kf * cos + rotate_pairwise(kf) * sin).to(v.dtype)
+        o = fn.scaled_dot_product_attention(q, k, v, scale=self.attention.scaling)
+        o = self.attention.o_proj(o.transpose(1, 2).reshape(b, rows, cols, width))
+        if self.window_size > 0:
+            o = window_unpartition(o, self.window_size, padded, size)
+        x = residual + o
+        return x + self.mlp(self.layer_norm2(x))
+
+    for layer in backbone.layers:  # type: ignore[union-attr]
+        attention = layer.attention
+        q, k, v = attention.q_proj, attention.k_proj, attention.v_proj
+        qkv = torch.nn.Linear(q.in_features, 3 * q.out_features, device=q.weight.device)
+        qkv = qkv.to(q.weight.dtype)
+        with torch.no_grad():
+            qkv.weight.copy_(torch.cat([q.weight, k.weight, v.weight]))
+            qkv.bias.copy_(torch.cat([q.bias, k.bias, v.bias]))
+            cos, sin = layer.rotary_emb(q.weight, layer.position_ids)
+        attention.qkv = qkv
+        del attention.q_proj, attention.k_proj, attention.v_proj
+        layer.register_buffer("rope_cos", cos, persistent=False)
+        layer.register_buffer("rope_sin", sin, persistent=False)
+        layer.forward = types.MethodType(forward, layer)
 
 
 # -- fp8 --------------------------------------------------------------------------------------

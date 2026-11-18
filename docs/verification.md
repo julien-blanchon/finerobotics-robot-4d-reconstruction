@@ -2201,6 +2201,14 @@ with the CPU rule's flags kept:
   GPU; on HF cpu-upgrade that is ~$0.6 for the 2.64 M episodes of the passing and close real
   datasets.
 
+### 5b28 tail at its source (2026-11-19)
+Of the 5b28 row above (80 cameras, 42 % > 30 px): auto-20223's large errors are mostly stale arms (one
+arm's state exactly constant while its wrist view moves; 860 Piper episodes, 19.6 h), now failed by the
+frozen check (`frozen_stale_arm`): the earlier checked clicks go 41 -> 33 % > 30 px (n 179 -> 147). A
+fresh hard set (reach and facing, 32 own-arm clicks on 32 never-used episodes, checked): 13.0 px, p90
+45.1, 19 % > 30, 9 % > 50; per-episode silhouette cameras, joint offsets, focal and distortion leave it
+unchanged; prior 0.4059 -> 0.1757. `agilex__cobot_magic.md`, '5b28 tail at its source'.
+
 ## Automatic per-episode error detector (2026-11-18)
 
 *Extended the same night by the per-camera risk (reason `risk`, on by default), and an optional

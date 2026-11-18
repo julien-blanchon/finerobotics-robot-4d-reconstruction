@@ -1246,9 +1246,11 @@ def load(
 
 
 def candidates(steps: int, config: SilhouetteConfig) -> list[int]:
-    """The `frames` evenly spaced frame indices of an episode of `steps` frames."""
+    """The `frames` evenly spaced frame indices of an episode of `steps` frames, its first and
+    last frames left out (never used for a fit or a check)."""
 
-    return np.linspace(0, steps - 1, config.frames).round().astype(int).tolist()
+    first, last = (1, steps - 2) if steps > 2 else (0, steps - 1)
+    return sorted(set(np.linspace(first, last, config.frames).round().astype(int).tolist()))
 
 
 def segment_frames(root: Path, number: int, config: SilhouetteConfig) -> list[int] | None:

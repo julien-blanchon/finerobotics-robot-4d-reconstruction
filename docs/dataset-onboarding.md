@@ -145,7 +145,7 @@ cameras need clicks is not solved for those cameras.
 | units | degrees converted automatically; `normalised_percent` needs a range per joint | `joints[].from/to` |
 | description | wrong gripper, wrong arm, wrong arm mount or layout, link lengths, single-arm file for bimanual data, unreadable meshes; none delivered (no `meta/robot.json`: robocasa365, robotwin-unified) | `description`: corrected copy under `priors/descriptions/<embodiment>/` (a simulator's own URDF when there is one). A prior like any other: the agent fixes it itself and iterates until the overlay is right, never leaves it as a blocker. Without `robot.json` the state is `observation.state` and every joint comes from the priors' `joints` |
 | robot unknown, or `robot.json` wrong | no description and no robot name (sharpadex, lingyu), or a `robot.json` whose joint map, camera links, arm order or units disagree with the video | identify the robot (dataset card, paper, project page, upstream repo, the frames), take its MJCF/URDF from the vendor, ROS packages or a simulator repo, or rebuild it from published dimensions and the video; check FK against any recorded EE or tool pose. `robot.json` is a prior to verify like the rest: correct it in the priors (`joints`, camera `link`) |
-| timing | video/state lag (`r4r fit --shifts`); sub-frame part refined later | `state_shift`, `kinematics.time_offset_frames` |
+| timing | video/state lag (`r4r fit --shifts`); sub-frame part refined later; a lag that changes per session: the windowed wrist sync (`r4r.checks.windows`) per episode | `state_shift`, `kinematics.time_offset_frames`; per episode the episodes table's `time_offset` (frames) |
 | encoder offsets | small remaining errors, refined in every `r4r rig` bundle | `kinematics`: `joint_offset_deg`, `joint_offset_mm` |
 | camera link | metadata often wrong; `r4r links` gives still share and rotation residual per body | `cameras.<name>.mount`, `link` |
 | focal | recorded first (below), estimated last | `focal`, `focal_range` (0 by default); `principal` (cx, cy) for an off-centre principal point |
@@ -456,7 +456,7 @@ episodes.
 
 | what you see | likely cause | fix |
 |---|---|---|
-| right place, trailing the motion | time offset | `r4r fit --shifts`, `state_shift`, `kinematics.time_offset_frames` |
+| right place, trailing the motion | time offset | `r4r fit --shifts`, `state_shift`, `kinematics.time_offset_frames`; per session: `r4r.checks.windows`, episodes-table `time_offset` (lane02: 0.3 s in most setups) |
 | right at the base, wrong along the chain, in every camera | kinematics: mapping, sign, offset, sag, wrong description | fix the model (agent's work per dataset) |
 | right in some cameras, wrong in one | that camera's mount or pose | its link, start pose, range, a recorded calibration |
 | robot drawn tiny or huge | a camera far off, or the focal | the camera's start; the focal source |

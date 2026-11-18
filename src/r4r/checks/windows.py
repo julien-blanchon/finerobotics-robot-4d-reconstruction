@@ -70,7 +70,8 @@ def signals(
     from r4r.data.lerobot import keyframes
 
     every = max(1, round(fps / config.rate))
-    steps = np.arange(0, len(scene.frames), every)
+    # The episode's first and last frames are never used
+    steps = np.arange(1, len(scene.frames) - 1, every)
     names = [n for n, v in scene.views.items() if v.role == "wrist"]
     if not names or len(steps) < 2:
         return {}

@@ -93,6 +93,7 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
         if (root / "meta" / name).exists():
             shutil.copyfile(root / "meta" / name, partial / "meta" / name)
     _link_videos(root, info, episodes, partial)
+    _write_card(partial, provenance, robot_json)
     partial.rename(target)
     return target
 
@@ -792,6 +793,41 @@ def _write_stats(
         if parts:
             stats[name] = _stats(np.concatenate(parts))
     (target / "meta" / "stats.json").write_text(json.dumps(stats) + "\n")
+
+
+def _write_card(target: Path, provenance: dict, robot_json: JsonObject) -> None:
+    """`README.md`: LeRobot's dataset-card front matter (the data files, the LeRobot tag) and
+    what r4r added."""
+
+    cameras = ", ".join(f"`{c}`" for c in robot_json["cameras"])
+    effectors = ", ".join(f"`{a}`" for a in robot_json["effectors"])
+    text = f"""---
+task_categories:
+- robotics
+tags:
+- LeRobot
+- r4r
+configs:
+- config_name: default
+  data_files: data/*/*.parquet
+---
+
+# {provenance["source"]} with r4r outputs
+
+LeRobot v3 dataset `{provenance["source"]}` with r4r's per-frame camera poses, intrinsics and
+distortion ({cameras}), end effectors ({effectors}) and base poses in the episode frame, per-episode
+quality and QA verdicts (`meta/episodes`, `r4r/*`), and the corrected robot description with its
+exact forward kinematics (`meta/robot.json`, `meta/robot/*.urdf`). Format `{provenance["format"]}`
+(r4r commit `{provenance["commit"]}`, {provenance["date"]}): units metres and radians, poses
+`x y z qx qy qz qw`, OpenCV camera axes.
+
+Replay every kinematic value from the state and the metadata (numpy only):
+
+```bash
+python meta/robot/replay.py . --episodes 0
+```
+"""
+    (target / "README.md").write_text(text)
 
 
 def _link_videos(root: Path, info: dict, episodes: pa.Table, target: Path) -> None:

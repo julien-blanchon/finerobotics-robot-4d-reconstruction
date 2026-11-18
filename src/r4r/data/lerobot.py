@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, cast
 import torch
 from einops import rearrange
 
-from ..geometry import camera, se3
+from ..geometry import camera, rotations, se3
 from .episode import CameraStream, Episode, JointMap
 from .priors import (
     PRIORS,
@@ -28,6 +28,7 @@ from .priors import (
     CameraPrior,
     DatasetPriors,
     EpisodeRecord,
+    FloatingPose,
     IntrinsicsColumn,
     JsonObject,
     PoseColumn,
@@ -441,6 +442,7 @@ def _needed(
     cameras' recorded intrinsics and poses that no episodes table gives."""
 
     names = ["timestamp", *((feature,) if isinstance(feature, str) else feature)]
+    names += [f.feature for f in priors.floating]
     odometry = priors.base_odometry
     if odometry is not None:
         names += (odometry.feature,) if isinstance(odometry.feature, str) else odometry.feature
@@ -469,7 +471,20 @@ def _measurements(
     rows = {name: column[index] for name, column in every.items() if torch.is_tensor(column)}
     odometry = priors.base_odometry
     recorded = odometry is not None and odometry.kind != "legged"  # legged: `legged_odometry`
-    return _columns(rows, feature), _base_motion(priors, rows) if recorded else None
+    state = _columns(rows, feature)
+    for pose in priors.floating:
+        state = torch.cat([state, _floating(rows, pose)], dim=1)
+    return state, _base_motion(priors, rows) if recorded else None
+
+
+def _floating(rows: Mapping[str, Tensor], pose: FloatingPose) -> Tensor[[int, 6]]:
+    """A recorded 6-DoF pose as the joints of a floating chain: x, y, z (m), then yaw, pitch,
+    roll of `Rz Ry Rx` (rad, unwrapped over the episode; priors `floating`)."""
+
+    values = _columns(rows, pose.feature)
+    position = pose.scale * values[:, list(pose.position)]
+    rotation = rotations.from_columns(values[:, list(pose.orientation)], pose.rotation)
+    return torch.cat([position, rotations.zyx_angles(rotation)], dim=1)
 
 
 def _measured_steps(
@@ -772,6 +787,8 @@ def joint_action(root: Path) -> bool:
     opened = _root(root)
     if opened.priors.action == "joint_absolute":
         return True
+    if opened.priors.floating:  # joints past the state's columns come from recorded poses
+        return False
     features = opened.tables.features
     state = opened.priors.state_feature or _state_feature(opened.robot)
     action = features.get("action")

@@ -209,7 +209,7 @@ patterns with images). Field notes: [`docs/field-notes.md`](docs/field-notes.md)
 |---|---|
 | `src/r4r/` | `geometry/` (SE(3), lens models), `data/` (LeRobot loader, priors), `rago/` (tracks, search, bundle, stages), `arrow/` (ARROW reimplementation), `matching/` (RoMa v2), `viz/` (overlay, sheet), `cli.py` |
 | `priors/` | one JSON per dataset, corrected descriptions, onboarding records per embodiment, `ISSUES.md` for dataset maintainers |
-| `docs/` | [output spec](docs/output-spec.md) · [architecture](docs/architecture.md) · [onboarding](docs/dataset-onboarding.md) · [field notes](docs/field-notes.md) · [related work](docs/related-work.md) |
+| `docs/` | [output spec](docs/output-spec.md) · [architecture](docs/architecture.md) · [onboarding](docs/dataset-onboarding.md) · [field notes](docs/field-notes.md) · [related work](docs/related-work.md) · [coverage of every family](docs/coverage.md) |
 | `tests/` | mirrors `src/r4r/`: SE(3), lenses, kinematics, bundle and stages on synthetic data, parity with reference releases |
 | `experiments/` | measured studies (focal sources, ARROW pose, Kosmo-GFM) with their results |
 

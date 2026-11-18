@@ -47,7 +47,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
-from r4r.geometry import se3
+from r4r.geometry import rotations, se3
 from r4r.rago.ik import Chain, IkConfig, branch, solve_ik
 from r4r.rago.kinematics import forward_kinematics
 from r4r.rago.robot import compile_model, load_robot
@@ -59,12 +59,7 @@ if TYPE_CHECKING:
     from r4r.rago.robot import Robot
     from r4r.types import Mat4x4
 
-# `euler_<seq>`: three angles about the axes of `seq`, SciPy's convention (lower case
-# extrinsic: `euler_xyz` is `rpy`; upper case intrinsic: `euler_ZYX` is the same rotation)
-type RotationKind = (
-    Literal["rpy", "quat_xyzw", "quat_wxyz", "rotvec", "matrix", "rot6d", "rot6d_rows", "fixed"]
-    | str
-)
+type RotationKind = rotations.RotationKind | Literal["fixed"]
 
 # Episodes solved together in one batch
 BATCH = 2048
@@ -147,47 +142,7 @@ def recorded_rotation(values: Tensor[[int, int]], arm: IkArm) -> Tensor[[int, 3,
     if arm.rotation == "fixed":
         value = torch.tensor(arm.value, dtype=torch.float64)
         return se3.quaternion_to_matrix(value).expand(len(values), 3, 3)
-    if arm.rotation == "rpy":
-        roll, pitch, yaw = values.unbind(1)
-        return _about("z", yaw) @ _about("y", pitch) @ _about("x", roll)
-    if arm.rotation.startswith("euler_"):
-        return euler_rotation(values, arm.rotation.removeprefix("euler_"))
-    if arm.rotation == "matrix":
-        return values.reshape(-1, 3, 3)
-    if arm.rotation in ("rot6d", "rot6d_rows"):
-        first = torch.nn.functional.normalize(values[:, :3], dim=1)
-        second = values[:, 3:6] - (first * values[:, 3:6]).sum(1, keepdim=True) * first
-        second = torch.nn.functional.normalize(second, dim=1)
-        columns = torch.stack((first, second, torch.linalg.cross(first, second)), 2)
-        return columns if arm.rotation == "rot6d" else columns.transpose(1, 2)
-    if arm.rotation == "rotvec":
-        return se3.so3_exp(values)
-    if arm.rotation == "quat_xyzw":
-        values = values[:, [3, 0, 1, 2]]
-    return se3.quaternion_to_matrix(values / values.norm(dim=1, keepdim=True))
-
-
-def euler_rotation(angles: Tensor[[int, 3]], sequence: str) -> Tensor[[int, 3, 3]]:
-    """Rotations from Euler `angles` (rad, in `sequence` order), SciPy's convention: a lower
-    case sequence turns about the fixed axes (`xyz`: `Rz(c) Ry(b) Rx(a)`), an upper case one
-    about the moving axes (`XYZ`: `Rx(a) Ry(b) Rz(c)`)."""
-
-    assert len(sequence) == 3 and (sequence.islower() or sequence.isupper()), sequence
-    turns = [
-        _about(axis.lower(), angle) for axis, angle in zip(sequence, angles.unbind(1), strict=True)
-    ]
-    first, second, third = turns if sequence.isupper() else turns[::-1]
-    return first @ second @ third
-
-
-def _about(axis: str, angle: Tensor[[int]]) -> Tensor[[int, 3, 3]]:
-    c, s, one, zero = angle.cos(), angle.sin(), torch.ones_like(angle), torch.zeros_like(angle)
-    rows = {
-        "x": ((one, zero, zero), (zero, c, -s), (zero, s, c)),
-        "y": ((c, zero, s), (zero, one, zero), (-s, zero, c)),
-        "z": ((c, -s, zero), (s, c, zero), (zero, zero, one)),
-    }[axis]
-    return torch.stack([torch.stack(r, -1) for r in rows], -2)
+    return rotations.from_columns(values, arm.rotation)
 
 
 def frame_from_record(state: Tensor[[int, int]], arm: IkArm) -> Tensor[[int, *Mat4x4]]:

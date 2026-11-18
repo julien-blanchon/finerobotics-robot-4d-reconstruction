@@ -8,11 +8,14 @@ episode after the first continuation of a file then decodes another episode's fr
 state does not drive its video (the AgiBot "sync-flagged" episodes, `docs/verification.md`).
 
 Continuations are found from the joint state alone: a second part starts where its first part
-ends, `‖q_first(B) − q_last(A)‖∞ ≈ 0` (G1: ≤ 0.012 rad, other pairs ≥ 0.2). Per video file
-(one per camera key), episodes of the first run of consecutive indices keep their order and
-each later episode is placed right after the episode it continues; the true start of each
-is the sum of the spans before it. A file whose later episodes do not all have a clear
-predecessor is left as delivered.
+ends, `jump(A, B) = median_j |q_first(B)_j − q_last(A)_j| ≈ 0` (G1: ≤ 0.005, other pairs mostly
+≥ 0.1; the median ignores a gripper that moves between the two frames). Per video file (one per
+camera key) the true order is the merge of its runs of consecutive indices (each run keeps its
+order) in which every episode of a later run directly follows the episode it continues: the
+merge of least total jump with every such jump ≤ `CONTINUOUS`, by dynamic programming over the
+runs (episodes at a common rest pose tie on the jump alone; the runs' orders settle them). The
+true start of each episode is the sum of the spans before it. A file with no such merge is
+left as delivered.
 
     r4r video-order DATASET [--write]
 
@@ -37,8 +40,7 @@ import tyro
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-CONTINUOUS = 0.05  # largest state jump (state units, max over columns) of a continuation
-MARGIN = 0.25  # the nearest predecessor must be this much nearer than the second
+CONTINUOUS = 0.02  # largest state jump (state units, median over columns) of a continuation
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +81,12 @@ def runs(segments: Sequence[Segment]) -> list[list[Segment]]:
     return out
 
 
+def jump(end: np.ndarray, start: np.ndarray) -> float:
+    """How far a state `start` is from continuing a state `end` (median over columns)."""
+
+    return float(np.median(np.abs(start - end)))
+
+
 def recover(
     segments: Sequence[Segment], first: dict[int, np.ndarray], last: dict[int, np.ndarray]
 ) -> tuple[dict[int, float], str]:
@@ -89,29 +97,34 @@ def recover(
     delivered = {s.episode: s.start for s in segments}
     if len(found) == 1:
         return delivered, "single run"
-    after: dict[int, list[Segment]] = defaultdict(list)
-    for segment in (s for run in found[1:] for s in run):
-        others = [s.episode for s in segments if s.episode != segment.episode]
-        jumps = np.array([np.abs(last[o] - first[segment.episode]).max() for o in others])
-        order = np.argsort(jumps)
-        best = jumps[order[0]]
-        second = jumps[order[1]] if len(order) > 1 else np.inf
-        if not (best <= CONTINUOUS and best <= MARGIN * second):
-            return delivered, f"unresolved: {segment.episode} continues nothing ({best:.3f})"
-        after[others[order[0]]].append(segment)
-    ordered: list[Segment] = []
-
-    def place(segment: Segment) -> None:
-        ordered.append(segment)
-        for following in after.pop(segment.episode, []):
-            place(following)
-
-    for segment in found[0]:
-        place(segment)
-    if len(ordered) != len(segments):
-        return delivered, "unresolved: a continuation chain does not reach the first run"
+    sizes = tuple(len(r) for r in found)
+    # best[(placed per run, run placed last)] = (total jump, order); the first run's episodes
+    # open new recordings (no jump), a later run's must continue the episode placed before it
+    start = (tuple(0 for _ in found), -1)
+    best: dict[tuple[tuple[int, ...], int], tuple[float, list[Segment]]] = {start: (0.0, [])}
+    for total in range(len(segments)):
+        for (placed, _), (cost, order) in [
+            (k, v) for k, v in best.items() if sum(k[0]) == total
+        ]:
+            for run, count in enumerate(placed):
+                if count == sizes[run]:
+                    continue
+                segment = found[run][count]
+                step = 0.0
+                if run > 0:
+                    if not order:
+                        continue
+                    step = jump(last[order[-1].episode], first[segment.episode])
+                    if step > CONTINUOUS:
+                        continue
+                key = (tuple(c + (i == run) for i, c in enumerate(placed)), run)
+                if key not in best or cost + step < best[key][0]:
+                    best[key] = (cost + step, [*order, segment])
+    ends = [v for k, v in best.items() if k[0] == sizes]
+    if not ends:
+        return delivered, "unresolved: no merge where every continuation follows its part"
     starts, time = {}, segments[0].start
-    for segment in ordered:
+    for segment in min(ends, key=lambda v: v[0])[1]:
         starts[segment.episode] = time
         time += segment.span
     return starts, "reordered"

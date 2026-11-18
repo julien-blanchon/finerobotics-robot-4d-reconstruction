@@ -34,10 +34,10 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 |---|---|---|---|---|---|---|---|---|---|---|
 | robot real | 18,597 | 2,007 | 1,037 | 1,802 | 42 | 75 | 2,350 | 0 | 0 | 25,911 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 4,401 | 9,011 | 0 | 5,541 | 0 | 545 | 4.8 | 0 | 0 | 19,503 |
+| UMI / handheld gripper | 13,412 | 0 | 0 | 5,541 | 0 | 545 | 4.8 | 0 | 0 | 19,503 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 55,911 | 11,017 | 1,037 | 7,481 | 340 | 625 | 2,355 | 137,625 | 8,437 | 224,830 |
+| **all** | 64,922 | 2,007 | 1,037 | 7,481 | 340 | 625 | 2,355 | 137,625 | 8,437 | 224,830 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -47,7 +47,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | syngrasp-1b | syngrasp-1b | robot sim | 11,292 | franka__panda | passing 11,292 |
 | hubego-100k | hubego-100k | egocentric human | 10,122 | — | skipped (egocentric) 10,122 |
 | egosuite | egosuite | egocentric human | 9,602 | — | skipped (egocentric) 9,602 |
-| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | close 9,011 |
+| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | passing 9,011 |
 | rekadaily-10k | rekadaily-10k | egocentric human | 7,830 | — | skipped (egocentric) 7,830 |
 | rovid-x | rovid-x | other | 5,947 | — | skipped (no robot or device) 5,947 |
 | molmobot | molmobot | robot sim | 5,228 | franka__panda, rainbow__rby1 | passing 5,228 |

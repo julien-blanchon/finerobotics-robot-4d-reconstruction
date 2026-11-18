@@ -1,0 +1,244 @@
+"""Where each episode's video really starts in a concatenated LeRobot v3 video file.
+
+Some deliveries split long recordings into two episodes (the second part numbered far later,
+e.g. AgiBot G1 cohort-04 96633 → 166443) and wrote each video file in recording order, every
+continuation right after the part it continues, while `meta/episodes` gives the
+`from_timestamp`s in episode-index order (all first parts, then all continuations). Every
+episode after the first continuation of a file then decodes another episode's frames: its
+state does not drive its video (the AgiBot "sync-flagged" episodes, `docs/verification.md`).
+
+Continuations are found from the joint state alone: a second part starts where its first part
+ends, `‖q_first(B) − q_last(A)‖∞ ≈ 0` (G1: ≤ 0.012 rad, other pairs ≥ 0.2). Per video file
+(one per camera key), episodes of the first run of consecutive indices keep their order and
+each later episode is placed right after the episode it continues; the true start of each
+is the sum of the spans before it. A file whose later episodes do not all have a clear
+predecessor is left as delivered.
+
+    r4r video-order DATASET [--write]
+
+`--write` stores the starts that differ from the delivery in
+`priors/<family>/<dataset>.video-starts.parquet` (`episode_index`, `video_key`,
+`from_timestamp`), which the priors name as `video_starts` and `LeRobotTables` reads.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import tyro
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+CONTINUOUS = 0.05  # largest state jump (state units, max over columns) of a continuation
+MARGIN = 0.25  # the nearest predecessor must be this much nearer than the second
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    """One episode's part of a video file, as `meta/episodes` gives it."""
+
+    episode: int
+    start: float  # from_timestamp (seconds)
+    span: float  # to_timestamp − from_timestamp
+
+
+@dataclass(frozen=True, slots=True)
+class FileOrder:
+    """The recovered order of one video file: its true starts (episode -> seconds), or why it
+    was left as delivered."""
+
+    key: str
+    file: tuple[int, int]
+    starts: dict[int, float]
+    delivered: dict[int, float]
+    reason: str  # "single run", "reordered", "unresolved: …"
+
+    def moved(self) -> dict[int, float]:
+        """The starts that differ from the delivery."""
+
+        return {e: t for e, t in self.starts.items() if abs(t - self.delivered[e]) > 1e-6}
+
+
+def runs(segments: Sequence[Segment]) -> list[list[Segment]]:
+    """Runs of consecutive episode indices, in file order."""
+
+    out = [[segments[0]]]
+    for a, b in zip(segments, segments[1:], strict=False):
+        if b.episode == a.episode + 1:
+            out[-1].append(b)
+        else:
+            out.append([b])
+    return out
+
+
+def recover(
+    segments: Sequence[Segment], first: dict[int, np.ndarray], last: dict[int, np.ndarray]
+) -> tuple[dict[int, float], str]:
+    """True starts of a file's episodes (segments in delivered order) from the states each
+    episode starts (`first`) and ends (`last`) with; the delivered starts when unresolved."""
+
+    found = runs(segments)
+    delivered = {s.episode: s.start for s in segments}
+    if len(found) == 1:
+        return delivered, "single run"
+    after: dict[int, list[Segment]] = defaultdict(list)
+    for segment in (s for run in found[1:] for s in run):
+        others = [s.episode for s in segments if s.episode != segment.episode]
+        jumps = np.array([np.abs(last[o] - first[segment.episode]).max() for o in others])
+        order = np.argsort(jumps)
+        best = jumps[order[0]]
+        second = jumps[order[1]] if len(order) > 1 else np.inf
+        if not (best <= CONTINUOUS and best <= MARGIN * second):
+            return delivered, f"unresolved: {segment.episode} continues nothing ({best:.3f})"
+        after[others[order[0]]].append(segment)
+    ordered: list[Segment] = []
+
+    def place(segment: Segment) -> None:
+        ordered.append(segment)
+        for following in after.pop(segment.episode, []):
+            place(following)
+
+    for segment in found[0]:
+        place(segment)
+    if len(ordered) != len(segments):
+        return delivered, "unresolved: a continuation chain does not reach the first run"
+    starts, time = {}, segments[0].start
+    for segment in ordered:
+        starts[segment.episode] = time
+        time += segment.span
+    return starts, "reordered"
+
+
+def video_files(root: Path, key: str) -> dict[tuple[int, int], list[Segment]]:
+    """Each video file of `key` (chunk, file) with its segments in delivered order."""
+
+    files: dict[tuple[int, int], list[Segment]] = defaultdict(list)
+    names = [
+        "episode_index",
+        *(f"videos/{key}/{c}" for c in ("chunk_index", "file_index", "from_timestamp", "to_timestamp")),
+    ]
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        table = pq.read_table(path, columns=names).to_pydict()
+        for e, c, f, a, b in zip(*(table[n] for n in names), strict=True):
+            files[(int(c), int(f))].append(Segment(int(e), float(a), float(b) - float(a)))
+    for segments in files.values():
+        segments.sort(key=lambda s: s.start)
+    return files
+
+
+def end_states(
+    root: Path, feature: str, episodes: set[int]
+) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
+    """The first and last row of `feature` of each episode in `episodes` (rows `index` =
+    `dataset_from_index` and `dataset_to_index − 1` of `meta/episodes`), data file by file."""
+
+    info = json.loads((root / "meta" / "info.json").read_text())
+    names = ["episode_index", "dataset_from_index", "dataset_to_index", "data/chunk_index"]
+    where: dict[tuple[int, int], dict[int, tuple[int, int]]] = defaultdict(dict)
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        table = pq.read_table(path, columns=[*names, "data/file_index"]).to_pydict()
+        for e, a, b, c, f in zip(*table.values(), strict=True):
+            if e in episodes:
+                where[(int(c), int(f))][int(e)] = (int(a), int(b) - 1)
+    first, last = {}, {}
+    for (chunk, file), spans in sorted(where.items()):
+        path = root / info["data_path"].format(chunk_index=chunk, file_index=file)
+        rows = sorted({r for span in spans.values() for r in span})
+        table = pq.read_table(path, columns=["index", feature], filters=[("index", "in", rows)])
+        index = table["index"].to_numpy()
+        values = np.asarray(table[feature].to_pylist(), dtype=np.float64)
+        at = {int(i): v for i, v in zip(index, values, strict=True)}
+        for e, (a, b) in spans.items():
+            first[e], last[e] = at[a], at[b]
+    return first, last
+
+
+def dataset_orders(root: Path, feature: str, keys: Sequence[str]) -> list[FileOrder]:
+    """The recovered order of every video file of every key."""
+
+    layouts = {key: video_files(root, key) for key in keys}
+    needed = {
+        s.episode
+        for files in layouts.values()
+        for segments in files.values()
+        if len(runs(segments)) > 1
+        for s in segments
+    }
+    first, last = end_states(root, feature, needed)
+    out = []
+    for key, files in layouts.items():
+        for file, segments in sorted(files.items()):
+            starts, reason = recover(segments, first, last)
+            delivered = {s.episode: s.start for s in segments}
+            out.append(FileOrder(key, file, starts, delivered, reason))
+    return out
+
+
+def moved_table(orders: Sequence[FileOrder]) -> pa.Table:
+    """Rows (`episode_index`, `video_key`, `from_timestamp`) of the starts that differ from the
+    delivery."""
+
+    rows = [(e, o.key, t) for o in orders for e, t in sorted(o.moved().items())]
+    return pa.table(
+        {
+            "episode_index": pa.array([r[0] for r in rows], pa.int64()),
+            "video_key": pa.array([r[1] for r in rows], pa.string()),
+            "from_timestamp": pa.array([r[2] for r in rows], pa.float64()),
+        }
+    )
+
+
+def read_starts(path: Path) -> dict[tuple[int, str], float]:
+    """A starts table as {(episode, video key): from_timestamp}."""
+
+    table = pq.read_table(path).to_pydict()
+    return {
+        (int(e), str(k)): float(t)
+        for e, k, t in zip(
+            table["episode_index"], table["video_key"], table["from_timestamp"], strict=True
+        )
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class VideoOrder:
+    """Find episodes whose video segment the delivery misplaces (module doc); `--write` stores
+    their true starts beside the priors and names them as `video_starts`."""
+
+    dataset: tyro.conf.Positional[str]
+    write: bool = False
+
+    def run(self) -> None:
+        from r4r.cli import dataset_root
+        from r4r.data.lerobot import state_feature
+        from r4r.data.priors import priors_path
+
+        root = dataset_root(self.dataset)
+        info = json.loads((root / "meta" / "info.json").read_text())
+        keys = [k for k, f in info["features"].items() if f["dtype"] == "video"]
+        feature = state_feature(root)
+        assert isinstance(feature, str), "video-order reads one state feature"
+        orders = dataset_orders(root, feature, keys)
+        moved = moved_table(orders)
+        reasons = Counter(o.reason.split(":")[0] for o in orders)
+        episodes = len({e for e in moved["episode_index"].to_pylist()})
+        print(f"{self.dataset}: {len(orders)} video files {dict(reasons)}; {episodes} episodes moved")
+        for o in orders:
+            if o.reason.startswith("unresolved"):
+                print(f"  {o.key} {o.file}: {o.reason}")
+        if self.write:
+            path = priors_path(root)
+            target = path.with_suffix(".video-starts.parquet")
+            pq.write_table(moved, target)
+            raw = json.loads(path.read_text())
+            raw["video_starts"] = str(target.relative_to(path.parent.parent))
+            path.write_text(json.dumps(raw, indent=2) + "\n")
+            print(f"wrote {target} ({moved.num_rows} starts) and `video_starts` in {path}")

@@ -36,7 +36,9 @@ dataset's own features, e.g. by `state_feature`: `{"side_table":
 "/e/scratch/.../panda-omron-mobile.side", "state_feature": ["observation.state",
 "upstream.arm_qpos"]}` with `joints` indexing the concatenated columns. `ik` says where a
 dataset without joint states records each arm's end-effector pose; `r4r ik` writes the joints
-inverse kinematics recovers into the side table (`r4r.ik`).
+inverse kinematics recovers into the side table (`r4r.ik`). `video_starts` names a parquet file
+of corrected `from_timestamp`s for episodes whose video segment the delivery misplaces
+(`r4r video-order`, `r4r.data.video_order`).
 `description` replaces the delivered robot description by a corrected one kept under
 `priors/` (fixes to the URDF/MJCF itself: wrong joints, frames, meshes). `joints` add or
 replace (by URDF joint name) entries of the state mapping; `removed_joints`
@@ -468,6 +470,9 @@ class DatasetPriors:
     state_feature: str | tuple[str, ...] | None = None  # several: concatenated
     # Features kept outside the delivery (`r4r.data.tables.SideTable`): a directory
     side_table: str | None = None
+    # Corrected video starts of episodes the delivery misplaces in their video files
+    # (`r4r.data.video_order`): a parquet file, relative to `priors/` unless absolute
+    video_starts: str | None = None
     # Recorded end-effector poses that `r4r ik` turns into joint states (`r4r.ik`): per arm
     ik: dict[str, JsonObject] = field(default_factory=dict)
     # Recorded end-effector poses of a dataset with joint states, checked against forward
@@ -507,6 +512,12 @@ class DatasetPriors:
         """The side table's directory (`side_table`, relative to `priors/` unless absolute)."""
 
         return None if self.side_table is None else PRIORS / self.side_table
+
+    @property
+    def video_starts_path(self) -> Path | None:
+        """The corrected video starts (`video_starts`, relative to `priors/` unless absolute)."""
+
+        return None if self.video_starts is None else PRIORS / self.video_starts
 
     @property
     def replaced(self) -> frozenset[str]:
@@ -768,6 +779,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         description=raw.get("description"),
         state_feature=_feature(raw.get("state_feature")),
         side_table=raw.get("side_table"),
+        video_starts=raw.get("video_starts"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         floating=tuple(

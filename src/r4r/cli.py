@@ -2279,6 +2279,8 @@ class Segment:
     out: tyro.conf.Positional[Path]
     python: str = ""
     prompt: str = "robot arm"
+    # Per-instance centroids, areas and scores as `<setup>.json` instead of masks
+    instances: bool = False
 
     def run(self) -> None:
         import os
@@ -2291,6 +2293,7 @@ class Segment:
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
         args = [python, "-m", "r4r.rago.segment", str(dataset_root(self.dataset)), self.camera]
         args += [str(self.selection), str(self.out), "--prompt", self.prompt]
+        args += ["--instances"] if self.instances else []
         subprocess.run(args, env=env, check=True)
 
 

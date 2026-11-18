@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -394,20 +395,25 @@ def camera_view(image: np.ndarray, prior: CameraPrior | None) -> np.ndarray:
     return image
 
 
-# Video containers kept open between `seek_frames` calls, most recent last (`keep_open`)
-_OPEN: dict[str, object] = {}
-_KEEP = 0
+# Video containers kept open between `seek_frames` calls, per thread, most recent last
+_LOCAL = threading.local()
 
 
 def keep_open(count: int) -> None:
-    """Keep the last `count` video files open between `seek_frames` calls in this process (0:
+    """Keep the last `count` video files open between `seek_frames` calls in this thread (0:
     close each after use, the default). Episodes stored in one file then share its open and
     index parse: on a remote mount (HF Jobs) that is a round trip per episode saved."""
 
-    global _KEEP
-    _KEEP = count
-    while len(_OPEN) > count:
-        _OPEN.pop(next(iter(_OPEN))).close()  # type: ignore[attr-defined]
+    _LOCAL.keep = count
+    opened = _opened()
+    while len(opened) > count:
+        opened.pop(next(iter(opened))).close()
+
+
+def _opened() -> dict:
+    if not hasattr(_LOCAL, "open"):
+        _LOCAL.open = {}
+    return _LOCAL.open
 
 
 def _container(path: Path) -> tuple[object, bool]:
@@ -415,16 +421,17 @@ def _container(path: Path) -> tuple[object, bool]:
 
     import av
 
-    key = str(path)
-    if not _KEEP:
+    key, keep = str(path), getattr(_LOCAL, "keep", 0)
+    if not keep:
         return av.open(key), True
-    if key in _OPEN:
-        _OPEN[key] = _OPEN.pop(key)  # most recent last
+    opened = _opened()
+    if key in opened:
+        opened[key] = opened.pop(key)  # most recent last
     else:
-        _OPEN[key] = av.open(key)
-        while len(_OPEN) > _KEEP:
-            _OPEN.pop(next(iter(_OPEN))).close()  # type: ignore[attr-defined]
-    return _OPEN[key], False
+        opened[key] = av.open(key)
+        while len(opened) > keep:
+            opened.pop(next(iter(opened))).close()
+    return opened[key], False
 
 
 def seek_frames(

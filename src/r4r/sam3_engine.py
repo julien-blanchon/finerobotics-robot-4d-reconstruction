@@ -39,6 +39,7 @@ Ref: SAM 3 (Meta, 2025), `facebook/sam3` on the Hugging Face hub
 
 from __future__ import annotations
 
+import itertools
 import os
 import time
 from collections import deque
@@ -632,28 +633,27 @@ def stream[K: Hashable](
     engine: Sam3Engine,
     keys: Sequence[K],
     decode: Callable[[K], np.ndarray | torch.Tensor],
-    workers: int = 4,
-    ahead: int = 4,
+    workers: int = 32,
+    chunk: int = 4,
+    ahead: int = 2,
 ) -> Iterator[tuple[K, dict[str, Found]]]:
     """Results per key (an episode, a camera of an episode, ...) of `decode(key)` -> uint8
-    frames [n, H, W, 3]: `workers` processes decode ahead (`ahead` keys each, pinned memory)
-    while the GPU runs; frames of consecutive keys share full batches. Keys come back in order."""
+    frames [n, H, W, 3], in the keys' order. `workers` threads decode ahead of the GPU, each
+    `chunk` consecutive keys at a time (so a thread's open video files serve the next episodes,
+    `r4r.data.lerobot.keep_open`), at most `ahead` chunks per thread in flight; frames of
+    consecutive keys share full batches. Threads, not processes: seek-decoding is mostly
+    waiting on reads (PyAV releases the GIL), and threads cost no worker start-up (HF Jobs,
+    8 vCPU: 274 decoded frames/s with 32 threads against 86 with 16 processes)."""
 
     import torch
-    from torch.utils.data import DataLoader, Dataset
 
-    class Frames(Dataset):
-        def __len__(self) -> int:
-            return len(keys)
+    def task(start: int) -> list[torch.Tensor]:
+        out = []
+        for key in keys[start : start + chunk]:
+            frames = decode(key)
+            out.append(frames if isinstance(frames, torch.Tensor) else torch.from_numpy(frames))
+        return out
 
-        def __getitem__(self, i: int) -> torch.Tensor:
-            frames = decode(keys[i])
-            return frames if isinstance(frames, torch.Tensor) else torch.from_numpy(frames)
-
-    loader = DataLoader(
-        Frames(), batch_size=None, num_workers=workers, pin_memory=engine.device.startswith("cuda"),
-        prefetch_factor=ahead if workers else None, persistent_workers=False,
-    )  # fmt: skip
     # Frames waiting for a full batch: (key position, frame); results gathered per key
     waiting: deque[tuple[int, torch.Tensor]] = deque()
     results: dict[int, list[dict[str, Found]]] = {}
@@ -671,13 +671,25 @@ def stream[K: Hashable](
             yield keys[done], {p: _join([r[p] for r in parts]) for p in engine.prompts}
             done += 1
 
-    for i, frames in enumerate(loader):
-        sizes[i] = len(frames)
-        waiting.extend((i, f) for f in frames)
-        while len(waiting) >= engine.batch:
-            yield from run(engine.batch)
-    while waiting:
-        yield from run(min(len(waiting), engine.batch))
+    from concurrent.futures import ThreadPoolExecutor
+
+    starts = iter(range(0, len(keys), chunk))
+    workers = max(1, workers)
+    with ThreadPoolExecutor(workers) as pool:
+        pending = deque(pool.submit(task, s) for s in itertools.islice(starts, workers * ahead))
+        position = 0
+        while pending:
+            decoded = pending.popleft().result()
+            for s in itertools.islice(starts, 1):
+                pending.append(pool.submit(task, s))
+            for frames in decoded:
+                sizes[position] = len(frames)
+                waiting.extend((position, f) for f in frames)
+                position += 1
+                while len(waiting) >= engine.batch:
+                    yield from run(engine.batch)
+        while waiting:
+            yield from run(min(len(waiting), engine.batch))
     while done < len(keys):  # keys without frames
         yield keys[done], {p: Found() for p in engine.prompts}
         done += 1

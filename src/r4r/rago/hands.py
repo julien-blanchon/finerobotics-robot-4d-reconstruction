@@ -14,7 +14,7 @@ stage's accuracy (2026-11-18: fresh clicks 10.0 px against 9.8 at SAM 3's native
 within one episode) at a sixth of the forward cost.
 
     python -m r4r.rago.hands DATASET CAMERA SELECTION.json OUT.parquet [--prompt hand]
-        [--size 336] [--batch 64] [--workers 4]
+        [--size 336] [--batch 128] [--workers 32]
 
 SELECTION.json: episode → frame indices (or setup → episode → frames, flattened). OUT.parquet
 (read by `r4r.setup_hands.read_instances`):
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-SIZE, BATCH, WORKERS = 336, 64, 4
+SIZE, BATCH, WORKERS = 336, 128, 32  # WORKERS: decode threads
 COLUMNS = ("episode", "frame", "u", "v", "area", "score", "x0", "y0", "x1", "y1")
 
 

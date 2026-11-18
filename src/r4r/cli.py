@@ -2309,8 +2309,9 @@ class Hands:
     python: str = ""
     prompt: str = "hand"
     size: int = 336
-    batch: int = 64
-    workers: int = 4
+    batch: int = 128
+    # Decode threads (`r4r.sam3_engine.stream`)
+    workers: int = 32
 
     def run(self) -> None:
         import os

@@ -41,7 +41,7 @@ BATCH = int(os.environ.get("R4R_SAM3_BATCH", "32"))
 # Backbone input side (`R4R_SAM3_SIZE`): robot-arm masks lose a sixth of their IoU at 672 and
 # a quarter at 336 against SAM 3's native 1008 (docs/production.md, 'SAM 3 engine')
 SIZE = int(os.environ.get("R4R_SAM3_SIZE", "1008"))
-WORKERS = int(os.environ.get("R4R_SAM3_WORKERS", "4"))  # decode processes
+WORKERS = int(os.environ.get("R4R_SAM3_WORKERS", "32"))  # decode threads
 
 
 # Pixel thresholds whose passing share is a soft mask's probability (`--soft`)

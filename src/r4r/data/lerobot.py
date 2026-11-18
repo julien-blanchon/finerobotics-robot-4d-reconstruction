@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, cast
 import torch
 from einops import rearrange
 
-from ..geometry import camera, se3
+from ..geometry import camera, rotations, se3
 from .episode import CameraStream, Episode, JointMap
 from .priors import (
     PRIORS,
@@ -28,6 +28,7 @@ from .priors import (
     CameraPrior,
     DatasetPriors,
     EpisodeRecord,
+    FloatingPose,
     IntrinsicsColumn,
     JsonObject,
     PoseColumn,
@@ -432,6 +433,7 @@ def _needed(
     cameras' recorded intrinsics and poses that no episodes table gives."""
 
     names = ["timestamp", *((feature,) if isinstance(feature, str) else feature)]
+    names += [f.feature for f in priors.floating]
     odometry = priors.base_odometry
     if odometry is not None:
         names += (odometry.feature,) if isinstance(odometry.feature, str) else odometry.feature
@@ -460,7 +462,20 @@ def _measurements(
     # Text columns (e.g. JSON records) come as lists: only tensors are measurements
     rows = {name: column[index] for name, column in every.items() if torch.is_tensor(column)}
     motion = None if priors.base_odometry is None else _base_motion(priors, rows)
-    return _columns(rows, feature), motion
+    state = _columns(rows, feature)
+    if priors.floating:
+        state = torch.cat([state, *(_floating(rows, f) for f in priors.floating)], dim=1)
+    return state, motion
+
+
+def _floating(rows: Mapping[str, Tensor], pose: FloatingPose) -> Tensor[[int, 6]]:
+    """A recorded 6-DoF pose as the joints of a floating chain: x, y, z (m), then yaw, pitch,
+    roll of `Rz Ry Rx` (rad, unwrapped over the episode; priors `floating`)."""
+
+    values = _columns(rows, pose.feature)
+    position = pose.scale * values[:, list(pose.position)]
+    rotation = rotations.from_columns(values[:, list(pose.orientation)], pose.rotation)
+    return torch.cat([position, rotations.zyx_angles(rotation)], dim=1)
 
 
 def _recorded_intrinsics(

@@ -101,6 +101,14 @@ video/joint time offset on top of `state_shift`; `offsets` (joint name → rad o
 `time_offset` (frames) are the values `r4r rig --write` fitted, applied to the joint positions of
 every command (`r4r.rago.kinematics.corrected_qpos`).
 
+`floating` drives floating chains with recorded 6-DoF poses (handheld UMI grippers: the
+tracked device is a body on six joints, slides along x, y, z then hinges about z, y, x of the
+record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orientation":
+[3, 4, 5, 6, 7, 8], "rotation": "rot6d_rows", "scale": 1.0}]`, with `rotation` any kind of
+`r4r.geometry.rotations.from_columns`. Each entry appends six columns to the joint state, after
+the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
+Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
+
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
 
@@ -366,6 +374,19 @@ class BaseOdometry:
 
 
 @dataclass(frozen=True, slots=True)
+class FloatingPose:
+    """A recorded 6-DoF pose that drives a floating chain of the description (a handheld
+    gripper's tracked pose, see the module doc): `feature` columns `position` (x, y, z, times
+    `scale` to metres) and `orientation` of kind `rotation` (`r4r.geometry.rotations`)."""
+
+    feature: str
+    position: tuple[int, int, int]
+    orientation: tuple[int, ...]
+    rotation: str
+    scale: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class KinematicsPrior:
     """Prior stds of the kinematic refinement in `r4r rig` (see the module doc)."""
 
@@ -427,6 +448,8 @@ class DatasetPriors:
     # Recorded end-effector poses of a dataset with joint states, checked against forward
     # kinematics by `r4r fkcheck` (`r4r.fkcheck`): per arm, the `ik` fields without the chain
     ee_record: dict[str, JsonObject] = field(default_factory=dict)
+    # Recorded 6-DoF poses appended to the state as floating-chain joints (module doc)
+    floating: tuple[FloatingPose, ...] = ()
     # Kinematic refinement in `r4r rig` (absent: held)
     kinematics: KinematicsPrior | None = None
     # Named points on the robot (body origins are points without being named here)
@@ -730,6 +753,19 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         side_table=raw.get("side_table"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
+        floating=tuple(
+            FloatingPose(
+                f["feature"],
+                tuple(f["position"]),
+                tuple(f["orientation"]),
+                f["rotation"],
+                float(f.get("scale", 1.0)),
+            )
+            for f in (
+                _checked(f, _keys(FloatingPose), f"{path}: floating")
+                for f in raw.get("floating", [])
+            )
+        ),
         kinematics=_kinematics(raw.get("kinematics"), str(path)),
         robot_points=_robot_points(raw.get("robot_points", {}), str(path)),
         stations=raw.get("stations", {}),

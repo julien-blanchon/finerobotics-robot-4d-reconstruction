@@ -192,6 +192,7 @@ class Fit:
             fit_setup,
             refine,
             video_tracks,
+            without_lost_frames,
         )
         from r4r.rago.klt import require_tracks
         from r4r.rago.lens import lens_from_priors
@@ -222,6 +223,7 @@ class Fit:
             frames = next(c for c in e.cameras if c.name == self.camera).frames
             qpos = qpos_from_state(robot, e.state.to(device), e.joints)
             tracks = video_tracks(frames, k, config.klt, lens=lens)
+            qpos, tracks = without_lost_frames(qpos, tracks)
             require_tracks(tracks.track, self.camera, number)
             episodes.append((qpos, tracks))
         ids = tuple(robot.body(b) for b in bodies)
@@ -3324,6 +3326,7 @@ class FkCheck:
             Path(self.json).write_text(json.dumps(payload, indent=1))
 
 
+from r4r.data.video_order import VideoOrder  # noqa: E402  # its own module
 from r4r.lines import Lines  # noqa: E402  # its own module; imports `dataset_root` lazily
 from r4r.produce import Produce  # noqa: E402  # its own module; imports `r4r.cli` lazily
 
@@ -3362,6 +3365,7 @@ type Command = (
     | Annotated[Show, tyro.conf.subcommand("show")]
     | Annotated[Correct, tyro.conf.subcommand("correct")]
     | Annotated[Lines, tyro.conf.subcommand("lines")]
+    | Annotated[VideoOrder, tyro.conf.subcommand("video-order")]
     | Annotated[Produce, tyro.conf.subcommand("produce")]
 )
 

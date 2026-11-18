@@ -7,6 +7,9 @@ gigabytes per call on a dataset of millions of episodes. Here an episode costs i
 data file that hold it (found from the row groups' `episode_index` statistics). Both are kept
 for the next episode, so consecutive episodes of a process share the reads.
 
+Video starts (the priors' `video_starts`, `r4r.data.video_order`) replace the delivery's
+`from_timestamp` of episodes whose video segment it misplaces.
+
 A side table (`SideTable`, the priors' `side_table`) adds features the delivery dropped, kept
 outside the root: a directory of parquet files with `episode_index`, `frame_index` and the
 features' columns, one row per frame and a row group per episode (e.g. joint states recovered
@@ -66,8 +69,14 @@ class EpisodeFiles:
 class LeRobotTables:
     """A LeRobot v3 root's `meta/info.json`, `meta/episodes` and `data` tables, read lazily."""
 
-    def __init__(self, root: Path, side: Path | None = None) -> None:
+    def __init__(self, root: Path, side: Path | None = None, starts: Path | None = None) -> None:
         self.root = root
+        # {(episode, video key): from_timestamp} replacing the delivery's (`video_order`)
+        self.starts: dict[tuple[int, str], float] = {}
+        if starts is not None:
+            from .video_order import read_starts
+
+            self.starts = read_starts(starts)
         self.info: JsonObject = json.loads((root / "meta" / "info.json").read_text())
         self.side = None if side is None else SideTable(side)
         self.features: JsonObject = self.info["features"] | (
@@ -101,8 +110,11 @@ class LeRobotTables:
                 file_index=int(row[f"videos/{key}/file_index"]),
             )
             start = float(row[f"videos/{key}/from_timestamp"])
-            videos[key] = (self.root / path, start)
             span = row.get(f"videos/{key}/to_timestamp")
+            moved = self.starts.get((episode, key))
+            if moved is not None:
+                span, start = None if span is None else span - start + moved, moved
+            videos[key] = (self.root / path, start)
             if (
                 span is not None
                 and duration > 0

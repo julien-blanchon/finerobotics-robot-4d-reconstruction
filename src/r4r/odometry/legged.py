@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from r4r.rago.robot import Robot
-    from r4r.types import XYZ, Mat3x3, Mat4x4, XYZW
+    from r4r.types import XYZ, XYZW, Mat3x3, Mat4x4
 
 
 @dataclass(frozen=True, slots=True)

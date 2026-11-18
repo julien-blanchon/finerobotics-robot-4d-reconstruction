@@ -2012,6 +2012,64 @@ with frames, sample results and scripts:
   The frozen check's new rule has not been re-run over the 538-row status sample: rows other
   than ur5e-real could gain flags where an exactly constant state meets a moving scene.
 
+## The error tail at its source: AgiBot G1 video order, HSR fingers (2026-11-19)
+
+The two datasets with the most expected bad hours in "Error tail and per-camera risk" below:
+airoa-moma-5k (HSR, 741 h) and g1-cohort-04 (382 h). Records:
+`/e/project1/reformo/blanchon1/archives/tail-fix-2026-11-19.tar`; per dataset the onboarding
+records (`priors/onboarding/agibot__g1.md`, `toyota__hsr.md`) give the detail.
+
+**G1: the "state/video mismatch" was the delivery's video order.** Long recordings were split
+into a first part and a continuation (indices ~158k-171k). The video files hold the parts in
+recording order, each continuation right after its part, while `meta/episodes` lists the
+starts in index order. Every episode after a file's first continuation decoded other frames.
+That is the sync-flagged ~21 % (19.8 % of episodes and 24.5 % of frames sit in two-run files),
+and 7 of the archive's 9 top_head clicks over 30 px. Shown by the state/video correlation at the
+shifted start (ρ 0.56-0.86 against −0.4-0.1), by the files' scene cuts, and by state continuity
+(a continuation starts at its part's last state, ≤ 0.012 rad).
+- Fix: `r4r video-order` (`r4r.data.video_order`): per video file the merge of its index runs
+  in which every continuation directly follows its part (least state jump, dynamic programming);
+  the starts go to `priors/<family>/<dataset>.video-starts.parquet`, named by `video_starts` and
+  read by `LeRobotTables`. G1: 22,027 of 86,218 camera files reordered, 8 left as delivered,
+  26,114 episodes (15.3 %) moved. 1.5 CPU-min for the dataset; nothing per episode ($0).
+- Sync on 30 random moved episodes: hand-camera ρ −0.05 → +0.74 (right), +0.08 → +0.58 (left).
+
+Fresh checked clicks (40 never-used episodes, 24 moved and 16 not; top_head facing and the hand
+views of the other arm; separate blind reader agents, check pass, arm identity; own-arm error):
+
+| G1 clicks | n | median | p90 | > 30 px | > 50 px |
+|---|---|---|---|---|---|
+| moved, before (delivered starts) | 36 | 49.2 | 133.6 | 67 % | 47 % |
+| moved, after | 45 | **17.2** | 34.2 | 18 % | 7 % |
+| not moved (unchanged) | 32 | 20.0 | 41.5 | 19 % | 3 % |
+| all after: top_head / hands | 46 / 31 | 16.0 / 20.5 | 31.3 / 42.3 | 11 % / 29 % | 4 % / 6 % |
+
+- Sync flags on the moved episodes 22 of 24 → 2 (no motion; a frozen arm state); 0 of 16 others.
+- Dataset scene tail (top_head, moved share 15.3 %): > 30 px ≈ 19 % → 10 %, > 50 px ≈ 7 % → 1 %;
+  `qa-risk.json` prior 0.1415 → 0.0733. About 600 G1 hours (24.5 % of frames) go from invalid
+  (sync-flagged) to drawn right.
+- Left: single-frame top_head errors (4 fresh cameras over 30 px, one rotation past the `r4r
+  correct` gate) and the hand views of the other arm (29 % over 30 px), per episode as before;
+  6 of 8 archived wrist tail clicks are at rest in the first 2 s with identical states but tips
+  spread over 50 px: an arm/mount difference per episode, not lag.
+- G2 cohort-01 / 02 share the layout: dry runs move 10,145 / 3,434 episodes, every file resolved.
+  Not written (no click check yet): `r4r video-order agibot-world/datasets/g2-cohort-0N --write`.
+
+**HSR: per-frame, no source fix that clears the bar.** Fresh checked clicks (80 never-used
+episodes on passing units; reach and fingertips-apart frames; 32 of 149 readable): **13.5 px,
+p90 33.6, 12 % > 30 px, 0 % > 50 px (n 32)**. The archive's 15 % includes the hsrd28 unit study.
+- Error lies along the fingertips' spread (radial ±17 px, across 7 px); not lag (10 of 12 tail
+  episodes peak at 0 over ±2 s); not a fingertip point (mirrored distal offset, LOEO: no gain);
+  not per unit.
+- Finger opening clipped at 1.16 instead of 1.24 rad (LOEO choice): fresh median 13.5 → 10.5,
+  paired −1.4 px [−3.0, 0.0], 13 better / 2 worse, but > 30 px 12 → 12 % (archive LOEO 14 → 11 %,
+  median 13.1 → 13.5). The tail does not move: not written.
+- Grasps: 2 of 4 fresh and 2 archived tail clicks hold an object while the motor reads past
+  contact (−0.1 to −0.9, clipped closed); 45 % of HSR frames read < −0.05. No finger-side reading
+  is delivered; the fix is the opening measured per frame in the hand camera (not done).
+- Per-frame image refinement: a dark-blob fingertip snap is far worse (41 px); the SAM 3 crop
+  check stays as measured in the next section (AUC ~0.7, drawn meshes are HSR collision shapes).
+
 ## Error tail and per-camera risk (2026-11-18, late)
 
 The question: in passing datasets ~11 % of clicked scene cameras are over 30 px while medians

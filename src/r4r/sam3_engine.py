@@ -78,6 +78,26 @@ class Found:
     soft: list[np.ndarray] = field(default_factory=list)
 
 
+def defaults(device: str = "") -> dict[str, object]:
+    """The engine options production uses unless told otherwise (environment):
+    `R4R_SAM3_COMPILE` (`0`, `1` or a `torch.compile` mode; default on a GPU when a C compiler is
+    there for Triton, else off), `R4R_SAM3_FP8` (`1`: fp8 backbone where the GPU has fp8, compute
+    capability ≥ 8.9; default off)."""
+
+    import shutil
+
+    import torch
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    gpu = device.startswith("cuda")
+    has_cc = any(shutil.which(c) for c in ("cc", "gcc", "clang"))
+    raw = os.environ.get("R4R_SAM3_COMPILE", "1" if gpu and has_cc else "0")
+    compile: bool | str = {"0": False, "1": True}.get(raw, raw)
+    fp8 = os.environ.get("R4R_SAM3_FP8", "0") == "1" and gpu
+    fp8 = fp8 and torch.cuda.get_device_capability() >= (8, 9)
+    return {"device": device, "compile": compile if gpu else False, "fp8": fp8}
+
+
 def best_dtype(device: str) -> torch.dtype:
     import torch
 

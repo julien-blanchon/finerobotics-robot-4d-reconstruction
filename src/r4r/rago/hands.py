@@ -1,15 +1,12 @@
 """Batched SAM 3 instance centroids for the setup stage `hand_rotation` (`r4r.setup_hands`).
 
 Runs in the SAM 3 environment (`$R4R_SAM3_PYTHON`; `transformers` is not an r4r dependency), on a
-GPU (bf16 where the GPU has it, else fp32), else on the CPU (fp32). One process loads the model
-once and works through a whole selection:
-
-- frames are decoded by `workers` DataLoader processes (each seeks to the frames it needs,
-  `r4r.data.lerobot.keyframes`), prefetched and pinned, so decoding overlaps the GPU;
-- resizing to `size` × `size` and normalising run on the GPU; the text prompt is embedded once;
-- images of many episodes go through the model `batch` at a time (bf16);
-- masks are thresholded at the mask decoder's own resolution and reduced on the GPU to each
-  instance's centroid, area and box: nothing full-size leaves the GPU.
+GPU, else on the CPU (fp32): `r4r.sam3_engine` (one model load for the whole selection; frames
+seek-decoded by `workers` processes ahead of the GPU and batched across episodes; the prompt
+embedded once; resize, normalise and the reduction to each instance's centroid, area and mask
+box on the GPU; `torch.compile` and fp8 as `r4r.sam3_engine.defaults` reads them from the
+environment). Centroids and areas are those of the masks upsampled to the frame, as the
+processor's `post_process_instance_segmentation` gives them.
 
 `size` must be a multiple of 336 (the backbone's windows are 24 patches of 14 px; other sizes
 pad to the next multiple and cost as much). On hy-embodied (424 × 240 frames) 336 keeps the
@@ -25,7 +22,6 @@ one row per instance (`episode, frame, u, v, area, score, x0, y0, x1, y1`, frame
 one row with `u` null per frame without one; `OUT.json`: per-stage seconds, images and the
 mean GPU utilisation.
 
-This module is the stage's interface to SAM 3; a shared, faster engine can replace its body.
 """
 
 from __future__ import annotations
@@ -39,8 +35,6 @@ from pathlib import Path
 
 import numpy as np
 
-SCORE, PIXEL = 0.4, 0.5  # as `r4r.rago.segment`
-MIN_AREA = 15  # px; smaller instances are not reported
 SIZE, BATCH, WORKERS = 336, 64, 4
 COLUMNS = ("episode", "frame", "u", "v", "area", "score", "x0", "y0", "x1", "y1")
 
@@ -77,7 +71,7 @@ class _Gpu(threading.Thread):
                 pass
 
 
-def run(  # noqa: C901 (one pipeline: load, decode, infer, reduce, write)
+def run(
     root: Path,
     camera: str,
     selection: dict[int, list[int]],
@@ -92,135 +86,33 @@ def run(  # noqa: C901 (one pipeline: load, decode, infer, reduce, write)
     import pyarrow as pa
     import pyarrow.parquet as pq
     import torch
-    import torch.nn.functional as fn
-    from torch.utils.data import DataLoader, Dataset
-    from transformers import (  # type: ignore[pyrefly:missing-import]
-        Sam3Config,
-        Sam3Model,
-        Sam3Processor,
-    )
 
     from r4r.data.lerobot import keyframes
-
-    from .segment import MODEL
+    from r4r.sam3_engine import Sam3Engine, defaults, stream
 
     began = time.perf_counter()
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    half = device == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)
-    dtype = torch.bfloat16 if half else torch.float32  # T4 and CPU: fp32
-    config = Sam3Config.from_pretrained(MODEL)
-    config.image_size = size
-    model = Sam3Model.from_pretrained(MODEL, config=config, torch_dtype=dtype)
-    model = model.to(device).eval()
-    processor = Sam3Processor.from_pretrained(MODEL)
-    tokens = processor(text=[prompt], return_tensors="pt")
-    mask = tokens["attention_mask"].to(device)
-    with torch.inference_mode():
-        text = model.get_text_features(
-            input_ids=tokens["input_ids"].to(device), attention_mask=mask, return_dict=True
-        ).pooler_output
-    mean = torch.tensor(processor.image_processor.image_mean, device=device).view(1, 3, 1, 1)
-    std = torch.tensor(processor.image_processor.image_std, device=device).view(1, 3, 1, 1)
-
-    class Prompt:  # `text_embeds` as the model reads it, one row per image
-        def __init__(self, n: int) -> None:
-            self.pooler_output = text.expand(n, -1, -1)
-
+    options = defaults()
+    engine = Sam3Engine([prompt], size=size, want="instances", batch=batch, **options)  # type: ignore[arg-type]
     episodes = sorted(selection)
 
-    class Frames(Dataset):
-        def __len__(self) -> int:
-            return len(episodes)
+    def decode(e: int) -> torch.Tensor:
+        return keyframes(root, e, selection[e], [camera])[camera].permute(0, 2, 3, 1).contiguous()
 
-        def __getitem__(self, index: int) -> tuple[int, list[int], torch.Tensor, float]:
-            t = time.perf_counter()
-            e = episodes[index]
-            images = keyframes(root, e, selection[e], [camera])[camera]
-            return e, selection[e], images, time.perf_counter() - t
-
-    def sync() -> None:
-        if device == "cuda":
-            torch.cuda.synchronize()
-
-    clock = dict.fromkeys(("load", "wait", "decode", "pre", "forward", "post"), 0.0)
-    clock["load"] = time.perf_counter() - began
+    load = time.perf_counter() - began
+    warm = engine.warmup() if options["compile"] else 0.0
     rows: dict[str, list] = {c: [] for c in COLUMNS}
-    images_done = 0
-
-    def infer(items: list[tuple[int, list[int], torch.Tensor, float]]) -> None:
-        nonlocal images_done
-        x = torch.cat([i[2] for i in items])
-        h_img, w_img = x.shape[-2:]
-        t = time.perf_counter()
-        x = x.to(device, non_blocking=True).float()
-        x = fn.interpolate(x, (size, size), mode="bilinear", align_corners=False, antialias=True)
-        x = ((x / 255.0 - mean) / std).to(dtype)
-        sync()
-        clock["pre"] += time.perf_counter() - t
-        t = time.perf_counter()
-        with torch.inference_mode():
-            found = model(
-                pixel_values=x, text_embeds=Prompt(len(x)), attention_mask=mask.expand(len(x), -1)
-            )
-        sync()
-        clock["forward"] += time.perf_counter() - t
-        t = time.perf_counter()
-        score = found.pred_logits.float().sigmoid()
-        if found.presence_logits is not None:
-            score = score * found.presence_logits.float().sigmoid()
-        masks = (found.pred_masks.float().sigmoid() > PIXEL).float()  # [B, Q, h, w]
-        h, w = masks.shape[-2:]
-        ys = (torch.arange(h, device=device) + 0.5) * (h_img / h) - 0.5
-        xs = (torch.arange(w, device=device) + 0.5) * (w_img / w) - 0.5
-        cells = masks.sum((-1, -2)).clamp(min=1)
-        u = (masks.sum(-2) * xs).sum(-1) / cells
-        v = (masks.sum(-1) * ys).sum(-1) / cells
-        area = cells * (h_img / h) * (w_img / w)
-        keep = (score > SCORE) & (area >= MIN_AREA)
-        box = found.pred_boxes.float() * torch.tensor([w_img, h_img, w_img, h_img], device=device)
-        values = [a.cpu().numpy() for a in (keep, u, v, area, score, box)]
-        clock["post"] += time.perf_counter() - t
-        keep_, u_, v_, area_, score_, box_ = values
-        image = 0
-        for e, frames, _, _ in items:
-            for f in frames:
-                kept = np.flatnonzero(keep_[image])
-                for q in kept:
-                    for c, value in zip(
-                        COLUMNS,
-                        (e, f, u_[image, q], v_[image, q], area_[image, q], score_[image, q],
-                         *box_[image, q]),
-                        strict=True,
-                    ):  # fmt: skip
-                        rows[c].append(value)
-                if not len(kept):
-                    for c in COLUMNS:
-                        rows[c].append(e if c == "episode" else f if c == "frame" else None)
-                image += 1
-        images_done += len(x)
-
     gpu = _Gpu()
     gpu.start()
-    loader = DataLoader(
-        Frames(), batch_size=None, num_workers=workers, pin_memory=True,
-        prefetch_factor=4 if workers else None,
-    )  # fmt: skip
     work = time.perf_counter()
-    pending: list = []
-    count = 0
-    stream = iter(loader)
-    for _ in range(len(episodes)):
-        t = time.perf_counter()
-        item = next(stream)
-        clock["wait"] += time.perf_counter() - t
-        clock["decode"] += item[3]
-        pending.append(item)
-        count += len(item[1])
-        if count >= batch:
-            infer(pending)
-            pending, count = [], 0
-    if pending:
-        infer(pending)
+    for e, found in stream(engine, episodes, decode, workers=workers):
+        for f, instances in zip(selection[e], found[prompt].instances, strict=True):
+            for i in instances:
+                values = (e, f, *i["c"], i["area"], i["score"], *i["bbox"])
+                for c, value in zip(COLUMNS, values, strict=True):
+                    rows[c].append(value)
+            if not instances:
+                for c in COLUMNS:
+                    rows[c].append(e if c == "episode" else f if c == "frame" else None)
     gpu.stop.set()
     table = pa.table(
         {
@@ -232,17 +124,23 @@ def run(  # noqa: C901 (one pipeline: load, decode, infer, reduce, write)
     tmp = out.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp)
     tmp.replace(out)
+    busy = sum(engine.clock.values())
+    took = time.perf_counter() - work
     timings: dict[str, object] = {
         "episodes": len(episodes),
-        "images": images_done,
-        "work_s": round(time.perf_counter() - work, 2),
-        **{f"{k}_s": round(v, 2) for k, v in clock.items()},
+        "images": engine.frames,
+        "work_s": round(took, 2),
+        "load_s": round(load, 2),
+        "warmup_s": round(warm, 2),
+        "wait_s": round(took - busy, 2),
+        **{f"{k}_s": round(v, 2) for k, v in engine.clock.items()},
         "gpu_util": round(float(np.mean(gpu.samples)), 1) if gpu.samples else None,
-        "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
-        "threads": torch.get_num_threads(),
-        "dtype": str(dtype).removeprefix("torch."),
+        "gpu": torch.cuda.get_device_name() if engine.device.startswith("cuda") else None,
+        "dtype": str(engine.dtype).removeprefix("torch."),
         "size": size,
         "batch": batch,
+        "compile": options["compile"],
+        "fp8": options["fp8"],
     }
     out.with_suffix(".json").write_text(json.dumps(timings))
     return timings

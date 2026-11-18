@@ -34,10 +34,10 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 |---|---|---|---|---|---|---|---|---|---|---|
 | robot real | 18,195 | 2,681 | 1,187 | 2,676 | 1,023 | 335 | 0 | 0 | 0 | 26,096 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 2,137 | 9,011 | 0 | 2,351 | 0 | 5,798 | 4.8 | 0 | 0 | 19,302 |
+| UMI / handheld gripper | 2,137 | 9,011 | 0 | 5,355 | 0 | 2,794 | 4.8 | 0 | 0 | 19,302 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 53,245 | 11,692 | 1,187 | 5,165 | 1,321 | 6,138 | 4.8 | 137,625 | 8,437 | 224,815 |
+| **all** | 53,245 | 11,692 | 1,187 | 8,169 | 1,321 | 3,134 | 4.8 | 137,625 | 8,437 | 224,815 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -52,7 +52,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | rovid-x | rovid-x | other | 5,947 | — | skipped (no robot or device) 5,947 |
 | molmobot | molmobot | robot sim | 5,228 | franka__panda, rainbow__rby1 | passing 5,228 |
 | airoa-moma-5k | airoa-moma-5k | robot real | 5,025 | toyota__hsr | passing 5,025 |
-| openneodata | openneodata | UMI / handheld gripper 3,004; robot real 1,998 | 5,002 | arx__x5, flexiv__rizon4, trossen__aloha, umi, umi_single, ur__ur5e | passing 1,764; failing 157; unvalidated 77; not attempted 3,004 |
+| openneodata | openneodata | UMI / handheld gripper 3,004; robot real 1,998 | 5,002 | arx__x5, flexiv__rizon4, trossen__aloha, umi, umi_single, ur__ur5e | passing 1,764; failing 157; unvalidated 3,081 (umi-single 1,095 and umi-dual 1,909: own fingertips pass, the trajectory has no second view; arx5-single 77) |
 | interndata-a1-sim | interndata-a1 | robot sim | 3,867 | agibot__g1, agilex__aloha_agilex, arx__x5, franka__panda | passing 3,867 |
 | axis | axis-v1 | robot sim 3,263; egocentric human 106 | 3,369 | franka__panda, rethink__sawyer | passing 3,263; skipped (egocentric) 106 |
 | agibot-world | agibot-world | robot real 3,340; robot sim 11 | 3,351 | agibot__g1, agibot__g2 | passing 3,142; close 198; unvalidated 11 |
@@ -243,7 +243,8 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 |---|---|---|---|---|---|
 | fastumi single arm (186 h) | `rpy` (Rz Ry Rx); the intrinsic reading puts the camera 30 cm off the device with a 220 px focal | video 2 frames (100 ms) behind the record | one fisheye, 124.7 px; orientation within 9° over 4 episodes, translation ±8 cm | fast route, 12 episodes in 1.1 s | fresh own-finger clicks **4.4 px** (n 24, p90 8.8, all 24 checked ok) on 12 never-used episodes: mount orientation, lens, fingers and gripper mapping right; the trajectory is checked only by the fit's track residual (1.9 px), no second view |
 | hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing**; left gripper alone 7.5 px (n 56, 49 fresh episodes) |
-| realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | lens build per episode and hand from the upstream camera_info (fx 198 / 240 px at 512) by the `lens_group` setup stage; lost poses NaN; fresh checked clicks: own fingertips 11.8 px (n 28), cross-hand **22.3 px** (n 11): **close** |
+| realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | lens build per episode and hand from the upstream camera_info (fx 198 / 240 px at 512) by the `lens_group` setup stage; lost poses NaN; fresh checked clicks: own fingertips 11.8 px (n 28), cross-hand **22.3 px** (n 11): **close**; cross-hand diagnosed (45 checked calibration clicks, 27.5 px): a time-varying inter-device tracking error (2.7 cm median, grows over the episode); timing, constant, per-session and per-episode corrections and the light-route relative solve do not remove it |
+| openneodata umi-single (1,095 h) / umi-dual (1,909 h) | `rot6d` (first two columns, README); each hand re-based on its own start (nominal (0.15, 0, 0.17) at frame 0): the dual hands' relative placement is not recorded | video 1 frame ahead (`state_shift` +1) | one fisheye per hand, 290.9 px, ~8 cm behind the record's origin (`r4r fit`, single; dual held at it) | fast route, 0.46 CPU-s per episode with the checks | TCP and opening from checked own-tip clicks; fresh checked own-fingertip clicks single **16.0 px** (n 40, 26 episodes), dual per hand **15.9 px** (n 54, 34 episodes; the hands' relative placement is not recorded, dual not in production); no second view of the trajectory: **unvalidated** |
 
 <img src="assets/stills/umi-fastumi-show.jpg" alt="FastUMI never-used episode 18148: the box fingers drawn over the real fingers, open and closed" width="100%">
 

@@ -815,7 +815,7 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     onetime = sum(
         float(s.get("onetime_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
     )
-    by_step = {s: round(sum(rec["seconds"][s]["cpu"] for rec in logs) / done, 3) for s in STEPS}
+    by_step = {s: round(sum(rec["seconds"].get(s, {}).get("cpu", 0.0) for rec in logs) / done, 3) for s in STEPS}
     tables = _root(root).tables
     total = tables.total_episodes
     hours = tables.info.get("total_frames", 0) / tables.fps / 3600

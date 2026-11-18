@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from r4r.checks.scene import Scene, View
@@ -265,3 +266,109 @@ def frame_table(rows: list[dict]):  # noqa: ANN201 (pyarrow Table)
             for k in FRAME_COLUMNS
         }
     )
+
+
+def crop_boxes(scene: Scene, view: View, t: int, radius: float = RADIUS) -> list[list[int]]:
+    """Square crops `[x0, y0, side]` (video px) around each TCP drawn inside the image at
+    timestep `t`: the check's window (`radius` px at 512) and as much again, so a gripper drawn
+    up to `radius` off still has the real one in its crop; kept inside the image when it fits."""
+
+    w, h = view.size
+    side = round(4 * radius * w / WIDTH)
+    out = []
+    for u, v in tcp_pixels(scene, view, t, 1.0):
+        if not (np.isfinite(u) and np.isfinite(v) and 0 <= u < w and 0 <= v < h):
+            continue
+        x0 = int(np.clip(round(u - side / 2), 0, max(w - side, 0)))
+        y0 = int(np.clip(round(v - side / 2), 0, max(h - side, 0)))
+        out.append([x0, y0, side])
+    return out
+
+
+def crop_segmenter(prompt: str, size: int) -> Callable[[np.ndarray], np.ndarray]:
+    """Masks [N, S, S] of square crops [N, S, S, 3]: the shared SAM 3 engine at `size` px
+    (`r4r.sam3_engine`, where it exists: a crop needs no more than 336 to keep the gripper's
+    detail of a 1,008 px frame), else `r4r.rago.segment.segmenter` (SAM 3's own input size)."""
+
+    try:
+        from r4r.sam3_engine import Sam3Engine, defaults  # type: ignore[import-not-found]
+    except ImportError:
+        from r4r.rago.segment import segmenter
+
+        return segmenter(prompt)
+    engine = Sam3Engine([prompt], size=size, want="masks", **defaults())
+
+    def masks(images: np.ndarray) -> np.ndarray:
+        return np.stack(engine(list(images))[prompt].masks)
+
+    return masks
+
+
+def segment_crops(
+    dataset: str,
+    selection: dict,
+    out: Path,
+    prompt: str = "robot arm",
+    size: int = 336,
+    batch: int = 64,
+) -> dict[str, float]:
+    """SAM 3 masks of the crops of `selection` (`{episode: {camera: {frame: [[x0, y0, side],
+    ...]}}}`, `crop_boxes`), each crop resized to `size`, masked, and pasted back into a
+    frame-size mask (the union of the frame's crops); one bit-packed `.npz` in the layout of
+    `r4r.checks.masks.segment`, which `r4r.checks.masks.read_masks` reads."""
+
+    import time
+
+    import cv2
+
+    from r4r.cli import dataset_root
+    from r4r.data.lerobot import keyframes
+
+    began = time.perf_counter()
+    root = dataset_root(dataset)
+    masks_of = crop_segmenter(prompt, size)
+    stats = {"load_s": time.perf_counter() - began, "crops": 0, "frames": 0, "mask_s": 0.0}
+    arrays: dict[str, np.ndarray] = {}
+    pending: list[tuple[str, int, list[int], np.ndarray]] = []  # key, frame index, box, crop
+    full: dict[str, np.ndarray] = {}
+
+    def flush() -> None:
+        if not pending:
+            return
+        start = time.perf_counter()
+        found = masks_of(np.stack([p[3] for p in pending]))
+        stats["mask_s"] += time.perf_counter() - start
+        for (key, i, (x0, y0, side), _), mask in zip(pending, found, strict=True):
+            target = full[key][i]
+            h, w = target.shape
+            small = cv2.resize(mask.astype(np.uint8), (side, side), interpolation=cv2.INTER_NEAREST)
+            x1, y1 = min(x0 + side, w), min(y0 + side, h)
+            target[y0:y1, x0:x1] |= small[: y1 - y0, : x1 - x0] > 0
+        stats["crops"] += len(pending)
+        pending.clear()
+
+    for episode, cams in selection.items():
+        for camera, frames in cams.items():
+            wanted = sorted(int(f) for f in frames)
+            images = keyframes(root, int(episode), wanted, [camera])[camera]
+            images = images.permute(0, 2, 3, 1).numpy()
+            key = f"e{episode}_{camera}"
+            full[key] = np.zeros(images.shape[:3], bool)
+            arrays[f"{key}_frames"] = np.array(wanted)
+            arrays[f"{key}_width"] = np.array(images.shape[2])
+            for i, f in enumerate(wanted):
+                for x0, y0, side in frames[str(f)] if isinstance(frames, dict) else []:
+                    crop = np.zeros((side, side, 3), np.uint8)
+                    part = images[i, y0 : y0 + side, x0 : x0 + side]
+                    crop[: part.shape[0], : part.shape[1]] = part
+                    small = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+                    pending.append((key, i, [x0, y0, side], small))
+                    if len(pending) >= batch:
+                        flush()
+            stats["frames"] += len(wanted)
+    flush()
+    for key, masks in full.items():
+        arrays[key] = np.packbits(masks, axis=-1)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out, **arrays)
+    return stats

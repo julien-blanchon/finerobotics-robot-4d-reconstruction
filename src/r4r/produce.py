@@ -196,6 +196,9 @@ class Steps:
     check: bool | None = None  # None: real datasets only
     sync_windows: bool = False
     frozen: bool | None = None  # None: real datasets only
+    # The frozen check also flags one arm's exactly constant state while its wrist view moves
+    # (`r4r.checks.frozen`, stale arm)
+    frozen_stale_arm: bool = False
     # The mask QA (`Qa`); `qa_set` False: not in the config (real datasets only, defaults)
     qa: Qa | None = None
     qa_set: bool = False
@@ -229,6 +232,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 check=entry.get("check"),
                 sync_windows=bool(entry.get("sync_windows", False)),
                 frozen=entry.get("frozen"),
+                frozen_stale_arm=bool(entry.get("frozen_stale_arm", False)),
                 qa=Qa.parse(entry.get("qa")),
                 qa_set="qa" in entry,
                 nan_cameras=tuple(entry.get("nan_cameras", ())),
@@ -444,7 +448,7 @@ class Produce:
         if steps.frozen if steps.frozen is not None else real:
             with _timed(clocks["frozen"]):
                 for path in paths:
-                    frozen_shard(self.dataset, root, path)
+                    frozen_shard(self.dataset, root, path, steps.frozen_stale_arm)
         qa = None if "qa" in self.skip else (steps.qa if steps.qa_set else (Qa() if real else None))
         if qa is not None:
             with _timed(clocks["qa"]):
@@ -794,19 +798,21 @@ def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool) -> Non
     write_rows(rows, out)
 
 
-def frozen_shard(dataset: str, root: Path, path: Path) -> None:
+def frozen_shard(dataset: str, root: Path, path: Path, stale_arm: bool = False) -> None:
     """The frozen-state check (`r4r.checks.frozen.check_row`, the row `r4r check` adds) of one
     shard's reconstructed episodes into `frozen-<k>.parquet`, in the check table's columns
-    (skipped once written)."""
+    (skipped once written); `stale_arm`: the stale-arm rule too."""
 
     from r4r.checks.eval import write_rows
-    from r4r.checks.frozen import check_row
+    from r4r.checks.frozen import FrozenConfig, check_row
 
     out = path.with_name(path.name.replace("shard-", "frozen-"))
     if out.exists() or not path.exists():
         return
     rows = [
-        check_row(root, int(r["episode"]), dataset) for r in _episodes_of(path) if "error" not in r
+        check_row(root, int(r["episode"]), dataset, FrozenConfig(stale_arm=stale_arm))
+        for r in _episodes_of(path)
+        if "error" not in r
     ]
     write_rows(rows, out)
 

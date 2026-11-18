@@ -322,14 +322,84 @@ def _mount(root: Path, name: str, moving: bool) -> str:
     return "moving" if moving else "static"
 
 
+def floating_devices(
+    robot: Robot[int, int, int],
+    priors: DatasetPriors,
+    joints: tuple[JointMap, ...],
+    width: int,
+) -> tuple[tuple[str, int, str, tuple[str, ...]], ...]:
+    """The handheld devices of a record (priors `floating`): per floating chain its name (the
+    end effector below it, else `device<k>`), its body (the chain's deepest), that body's name
+    and the chain's joints. `width` is the loaded state's width (the chains' six columns per
+    pose come last)."""
+
+    from r4r.effectors import _under, effectors
+
+    if not priors.floating:
+        return ()
+    first = width - 6 * len(priors.floating)
+    arms = effectors(robot, priors)
+    out = []
+    for k in range(len(priors.floating)):
+        chain = tuple(m.name for m in joints if first + 6 * k <= m.index < first + 6 * k + 6)
+        body = max(robot.joint_body[robot.joint_names.index(j)] for j in chain)
+        name = next((e.arm for e in arms if _under(robot, e.body, body)), f"device{k}")
+        out.append((name, body, robot.body_names[body], chain))
+    return tuple(out)
+
+
+def replay_record(
+    robot: Robot[int, int, int],
+    priors: DatasetPriors,
+    qpos: Tensor[[int, int]],
+    world: Tensor[[int, int, *Mat4x4]],
+    skip: set[str],
+) -> dict[str, object]:
+    """What the published replay needs of one episode beyond the dataset's values
+    (docs/output-spec.md, 'Kinematics'): the effective state shift, time offset (frames) and
+    joint offsets, and each free body's effective offset from its parent (`bodies`: name →
+    `[x, y, z, qx, qy, qz, qw]`, as solved or corrected for this episode), read back from the
+    episode's body poses: `P_b = (W_p⁻¹ W_b)_t · J_b(q_t)⁻¹` at its first finite frame."""
+
+    from r4r.geometry import se3
+    from r4r.output import pose_vector
+    from r4r.rago.kinematics import forward_kinematics
+
+    fitted = priors.kinematics
+    bodies: dict[str, list[float]] = {}
+    for name, freedom in robot.free_bodies.items():
+        if freedom.scope == "frame" or name in skip:
+            continue
+        b = robot.body(name)
+        p = robot.body_parent[b]
+        finite = torch.isfinite(world[:, [b, p]]).flatten(1).all(1).nonzero()
+        if not len(finite):
+            continue
+        t = int(finite[0])
+        nominal = forward_kinematics(robot, qpos[t : t + 1].to(robot.parent_from_body))[0]
+        motion = se3.inverse(robot.parent_from_body[b]) @ se3.inverse(nominal[p]) @ nominal[b]
+        local = se3.inverse(world[t, p].double()) @ world[t, b].double()
+        offset = local @ se3.inverse(motion)
+        bodies[name] = [float(v) for v in pose_vector(offset)]
+    return {
+        "state_shift": int(priors.state_shift),
+        "time_offset": 0.0 if fitted is None else float(fitted.time_offset),
+        "joint_time_offsets": {} if fitted is None else dict(fitted.joint_time_offsets),
+        "joint_offsets": {} if fitted is None else {k: float(v) for k, v in fitted.offsets.items()},
+        "bodies": bodies,
+    }
+
+
 def dataset_layout(
     root: Path,
     robot: Robot[int, int, int],
     priors: DatasetPriors,
     streams: Sequence[CameraStream[int, int, int]],
     joints: tuple[JointMap, ...],
+    width: int = 0,
 ) -> Layout:
-    """The columns every episode of the dataset gets (`r4r.output.Layout`)."""
+    """The columns every episode of the dataset gets (`r4r.output.Layout`); `width`: the loaded
+    state's width (handheld devices' floating chains)."""
 
     from r4r.data.lerobot import joint_action
     from r4r.effectors import effectors
@@ -347,6 +417,8 @@ def dataset_layout(
         joints=names,
         mobile=priors.base == "mobile" or moving_base(robot) is not None,
         base_pose=priors.base != "mobile" or moving_base(robot) is not None,
+        base_link=moving_base(robot),
+        devices=floating_devices(robot, priors, joints, width),
         action=joint_action(root),
         mapping=state_mapping(names, joints, {} if fitted is None else fitted.offsets),
         lag={

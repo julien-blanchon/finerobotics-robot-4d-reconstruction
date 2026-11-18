@@ -119,6 +119,8 @@ class Qa:
     flag_px: float | None = None  # default: `r4r.checks.masks.QaConfig.flag_px`
     check_px: float | None = None  # default: `QaConfig.check_px` (the CPU rule)
     masks: str = "nocam"  # SAM 3 on `none`, `nocam` (cameras without a CPU estimate) or `all`
+    tips: int | None = None  # end-effector check frames per camera (default `QaConfig.tips`)
+    tip_px: float | None = None  # default: `QaConfig.tip_px`
 
     def config(self) -> QaConfig:
         from r4r.checks.masks import QaConfig
@@ -128,6 +130,10 @@ class Qa:
             base = dataclasses.replace(base, flag_px=self.flag_px)
         if self.check_px is not None:
             base = dataclasses.replace(base, check_px=self.check_px)
+        if self.tips is not None:
+            base = dataclasses.replace(base, tips=self.tips)
+        if self.tip_px is not None:
+            base = dataclasses.replace(base, tip_px=self.tip_px)
         return base
 
     @classmethod
@@ -539,7 +545,7 @@ class Produce:
         if out.exists() or not path.exists():
             return
         config = qa.config()
-        if config.masks == "none":
+        if config.masks == "none" and not config.tips:
             write_rows([], out)
             return
         skip: set[tuple[int, str]] = set()
@@ -576,7 +582,15 @@ class Produce:
                 env = dict(os.environ, PYTHONPATH=src, HF_HUB_OFFLINE="1")
                 subprocess.run(args, env=env, check=True)
             clock.gpu_wall += time.perf_counter() - began
-        write_rows(score(path, masks, self.dataset, config), out)
+        frames: list[dict] = []
+        write_rows(score(path, masks, self.dataset, config, skip, frames), out)
+        if config.tips:
+            import pyarrow.parquet as pq
+
+            from r4r.checks.tips import frame_table
+
+            tips_out = path.with_name(path.name.replace("shard-", "tips-"))
+            pq.write_table(frame_table(frames), tips_out)
 
     def _gpu(self, args: list[str], clock: _Clock, onetime: bool = False) -> None:
         """One `r4r` command that uses the GPU: through `--gpu-run`, else in this process. Its

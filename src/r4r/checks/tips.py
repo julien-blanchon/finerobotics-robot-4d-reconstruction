@@ -11,7 +11,12 @@ Per frame, scene camera and arm whose TCP is drawn in view, at 512 px wide (`WID
   window to the mask: a drawn gripper where the image has no robot;
 - `ee_shift`: the 2D shift (px) of the drawn distal bodies that best matches the mask inside
   the window (overlap minus spill, ± `REACH`);
-- `ee_score`: max(`ee_m2r`, `ee_d2m`), the per-frame verdict's input.
+- `ee_tip`: the distance between the drawn gripper's extremity and the mask's along the drawn
+  approach direction (drawn distal centroid -> drawn TCP): the farthest pixel of each along it
+  (the mask's within the components that come within `NEAR` px of the drawn gripper), and
+  the across offset of their ends (pixels within `END` px of each extremity): a fingertip
+  drawn short, long or beside the real one, which the silhouette scores dilute;
+- `ee_score`: max(`ee_m2r`, `ee_d2m`, `ee_tip`), the per-frame verdict's input.
 
 The mask is SAM 3's "robot arm" (or any robot mask) of the frame at any size.
 """
@@ -23,6 +28,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from r4r.checks.scene import Scene, View
 
 WIDTH = 512  # working width (px), as the click bar
@@ -32,6 +39,11 @@ Q = 90  # percentile of the window's distances
 REACH = 48  # shift search (px at 512)
 DISTAL = 0.12  # m: bodies within this of an arm's TCP (median over the episode) are its gripper
 MIN_PIXELS = 20  # window pixels needed for a percentile
+END = 6.0  # px at 512: pixels this close to an extremity (along the approach) are its end
+NEAR = 40.0  # px at 512: mask components this close to the drawn gripper are its candidates
+# A wrist view judges the other arms only: TCPs at least this far in front of it (m), as the
+# wrist click targets (`r4r.viz.clicks.OTHER_ARM`); its own gripper is drawn where it is mounted
+WRIST_DEPTH = 0.25
 
 
 def arm_bodies(scene: Scene, distance: float = DISTAL) -> list[set[int]]:
@@ -50,7 +62,8 @@ def arm_bodies(scene: Scene, distance: float = DISTAL) -> list[set[int]]:
 
 
 def tcp_pixels(scene: Scene, view: View, t: int, scale: float) -> np.ndarray:
-    """Pixels [A, 2] at `scale` of every TCP at timestep `t` (NaN behind the camera)."""
+    """Pixels [A, 2] at `scale` of every TCP at timestep `t` (NaN behind the camera, or nearer
+    than `WRIST_DEPTH` in a wrist view)."""
 
     from r4r.checks.render import project
 
@@ -62,9 +75,41 @@ def tcp_pixels(scene: Scene, view: View, t: int, scale: float) -> np.ndarray:
         if not np.isfinite(p).all():
             continue
         local = pose[:3, :3] @ p + pose[:3, 3]
-        if local[2] > 0.02:
+        if local[2] > (WRIST_DEPTH if view.role == "wrist" else 0.02):
             out[a] = project(view, t, local[None], scale)[0]
     return out
+
+
+def _tip(mask: np.ndarray, drawn: np.ndarray, tip: np.ndarray, window: np.ndarray) -> float:
+    """`ee_tip` (module doc) of one arm: `mask`, `drawn` (its distal bodies) and `window` bool
+    [H, W], `tip` its drawn TCP pixel."""
+
+    import cv2
+
+    d = drawn & window
+    if d.sum() < MIN_PIXELS:
+        return float("nan")
+    ys, xs = np.nonzero(d)
+    axis = tip - np.array([xs.mean(), ys.mean()])
+    if np.linalg.norm(axis) < 2.0:
+        return float("nan")
+    axis /= np.linalg.norm(axis)
+    across = np.array([-axis[1], axis[0]])
+    # the mask's components inside the window within `NEAR` px of the drawn gripper
+    _, labels = cv2.connectedComponents((mask & window).astype(np.uint8))
+    near = cv2.distanceTransform((~d).astype(np.uint8), cv2.DIST_L2, 5) <= NEAR
+    keep = np.unique(labels[near & (labels > 0)])
+    if not len(keep):
+        return CAP
+    my, mx = np.nonzero(np.isin(labels, keep))
+
+    def end(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        along = x * axis[0] + y * axis[1]
+        top = along >= along.max() - END
+        return np.array([along.max(), float(np.mean(x[top] * across[0] + y[top] * across[1]))])
+
+    a, b = end(xs.astype(float), ys.astype(float)), end(mx.astype(float), my.astype(float))
+    return float(min(np.hypot(*(a - b)), CAP))
 
 
 def _shift(field: np.ndarray, drawn: np.ndarray, reach: int) -> float:
@@ -110,7 +155,8 @@ def frame_scores(
     bodies = bodies if bodies is not None else arm_bodies(scene)
     yy, xx = np.mgrid[0:h, 0:WIDTH]
     nan = float("nan")
-    out: dict[str, list[float]] = {k: [] for k in ("ee_m2r", "ee_d2m", "ee_shift", "ee_score")}
+    keys = ("ee_m2r", "ee_d2m", "ee_shift", "ee_tip", "ee_score")
+    out: dict[str, list[float]] = {k: [] for k in keys}
     for a, (u, v) in enumerate(tips):
         if not inside[a]:
             for k in out:
@@ -125,8 +171,97 @@ def frame_scores(
         x0, x1 = int(max(u - radius, 0)), int(min(u + radius + 1, WIDTH))
         y0, y1 = int(max(v - radius, 0)), int(min(v + radius + 1, h))
         shift = _shift(field[y0:y1, x0:x1], d[y0:y1, x0:x1], REACH) if d.any() else nan
+        tip = _tip(small, part, np.array([u, v]), window)
         out["ee_m2r"].append(m2r)
         out["ee_d2m"].append(d2m)
         out["ee_shift"].append(shift)
-        out["ee_score"].append(float(np.nanmax([m2r, d2m])) if np.isfinite(d2m) else m2r)
+        out["ee_tip"].append(tip)
+        out["ee_score"].append(float(np.nanmax([m2r, d2m, tip])))
     return out
+
+
+def choose(scene: Scene, view: View, frames: int, margin: float = 0.03) -> list[int]:
+    """Timesteps (indices into the scene) for the end-effector check of one camera: never the
+    first or last frame, a TCP drawn inside the image (`margin` of its size from the border).
+    The risky moments first, as the click targets pick them (`r4r.viz.clicks`): per arm its
+    farthest reach from the start and its nearest approach to the camera, then frames spread
+    over the episode, `frames` in all."""
+
+    from r4r.data.episode import usable_steps
+
+    if scene.effectors is None:
+        return []
+    usable = [t for t in usable_steps(len(scene.frames)) if view.calibrated(t)]
+    if not usable:
+        return []
+    w, h = view.size
+    pixels = np.stack([tcp_pixels(scene, view, t, 1.0) for t in usable])  # [U, A, 2]
+    seen = np.isfinite(pixels).all(-1)
+    seen &= (pixels[..., 0] >= margin * w) & (pixels[..., 0] < (1 - margin) * w)
+    seen &= (pixels[..., 1] >= margin * h) & (pixels[..., 1] < (1 - margin) * h)
+    steps = np.array(usable)
+    if not seen.any():
+        return []
+    tcp = scene.effectors[steps]  # [U, A, 3]
+    start = tcp[0]
+    picks: list[int] = []
+    for a in range(tcp.shape[1]):
+        ok = seen[:, a]
+        if not ok.any():
+            continue
+        reach = np.where(ok, np.linalg.norm(tcp[:, a] - start[a], axis=-1), -np.inf)
+        reach = np.nan_to_num(reach, nan=-np.inf)
+        poses = view.camera_from_world[steps]
+        depth = np.einsum("tij,tj->ti", poses[:, :3, :3], tcp[:, a])[:, 2] + poses[:, 2, 3]
+        depth = np.where(ok & np.isfinite(depth), depth, np.inf)
+        for i in (int(np.argmax(reach)), int(np.argmin(depth))):
+            if np.isfinite(reach[i]) and int(steps[i]) not in picks:
+                picks.append(int(steps[i]))
+    spread = steps[seen.any(1)]
+    for i in np.linspace(0, len(spread) - 1, frames + 2).round().astype(int)[1:-1]:
+        if len(picks) >= frames:
+            break
+        if int(spread[i]) not in picks:
+            picks.append(int(spread[i]))
+    return sorted(picks[:frames])
+
+
+def arm_names(shard: Path) -> list[str]:
+    """The end effectors' names in `Scene.effectors` order (`r4r.checks.scene.effector_points`:
+    the sorted `observation.ee.<arm>.pose` features of the shard's layout)."""
+
+    import json
+
+    import pyarrow.parquet as pq
+
+    from r4r.output import LAYOUT_KEY
+
+    layout = json.loads(pq.read_schema(shard).metadata[LAYOUT_KEY])
+    names = sorted(
+        k for k in layout["features"] if k.startswith("observation.ee.") and k.endswith(".pose")
+    )
+    return [k.split(".")[2] for k in names]
+
+
+FRAME_COLUMNS = ("ee_m2r", "ee_d2m", "ee_shift", "ee_tip", "ee_score")
+
+
+def frame_table(rows: list[dict]):  # noqa: ANN201 (pyarrow Table)
+    """The per-frame rows of a shard (`tips-<k>.parquet`): episode (int32), camera, frame
+    (int32), arm, and the scores as float16 (px at 512, ±0.03 at 30 px): compact, ~20 bytes
+    per frame and arm."""
+
+    import pyarrow as pa
+
+    return pa.table(
+        {
+            "episode": pa.array([r["episode"] for r in rows], pa.int32()),
+            "camera": pa.array([r["camera"] for r in rows], pa.string()).dictionary_encode(),
+            "frame": pa.array([r["frame"] for r in rows], pa.int32()),
+            "arm": pa.array([r["arm"] for r in rows], pa.string()).dictionary_encode(),
+        }
+        | {
+            k: pa.array(np.array([r.get(k, np.nan) for r in rows], np.float16), pa.float16())
+            for k in FRAME_COLUMNS
+        }
+    )

@@ -45,7 +45,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `qa`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -290,7 +290,9 @@ spec](output-spec.md)). Calibration against checked clicks:
 - **The rule (CPU, no GPU):** a camera is flagged when its episode is not `valid` (sync or
   frozen), the light route's fit check flags it, its setup took the dataset fallback,
   `r4r correct` found a turn past its gate, or `r4r check`'s camera error estimate is over
-  20 px at 512 px wide (`qa.check_px`). Wrist cameras are judged only by the episode rules.
+  20 px at 512 px wide (`qa.check_px`), or (since the late run of 2026-11-18) its per-camera
+  `risk` is over `qa.risk_p` (section below). Wrist cameras are judged only by the episode
+  rules.
 - **SAM 3** runs only on scene cameras without a CPU estimate (`qa.masks: nocam`; 0.1 % of the
   calibration's scene cameras); its `mask_m2d` > 3 px (`qa.flag_px`) flags those. Where both
   exist, the masks add one point of residual for 12 points more flags, so they are not run
@@ -348,6 +350,39 @@ spec](output-spec.md)). Calibration against checked clicks:
 | robocoin/lane02-agilex-cobot-magic | close | 80 | 38 % | 28 % (50 %) | 14 % (28 %) | 3.7 | 0.004 | 16,258 | 0.06 |
 | robocoin/lane100-leju-kuavo-4 | close | 14 | 100 % | — (100 %) | — (50 %) | 9.7 | 0.010 | 16,485 | 0.17 |
 | robocoin/lane104-agilex-cobot-magic | close | 38 | 50 % | 42 % (37 %) | 16 % (16 %) | 3.3 | 0.003 | 8,537 | 0.03 |
+
+### Per-camera risk and the end-effector check (2026-11-18, late)
+
+Calibration, per-dataset tail and residuals: [verification](verification.md#error-tail-and-per-camera-risk-2026-11-18-late).
+
+- **Risk (on by default, CPU):** the `qa` step writes, per scene camera, the farthest reach of a
+  TCP drawn in it (`reach` rows, `r4r.checks.tips.reach_rows`); at finalize every scene camera
+  gets `risk` = p(click error > 30 px at 512) from `r4r check`'s estimate, that reach and the
+  dataset's calibrated tail (`priors/qa-risk.json`), and the reason `risk` when it is over
+  `qa.risk_p` (default 0.109). Passing datasets, held-out halves: the flagged share goes from
+  28 % (CPU rule) to 43 %; among the kept cameras 5.1 % are over 30 px (6.5 % before) and 1.0 %
+  over 50 px (1.6 %); recall 73 % / 88 % (57 / 76 %). `qa.risk_p` 0.053: 58 % flagged, 4.2 % /
+  0.8 % kept; 0.042: 65 %, 3.9 % / 0.8 %. A dataset not in the table takes the pooled tail
+  (0.11). `"risk_p": 1` reports the risk without flagging; `"risk": false` turns it off.
+- **Cost of the risk:** ~0.13 CPU-s per episode on the cluster (5b28 smoke run: `qa` 0.133
+  CPU-s per episode), no GPU; ~$0.6 for the 2.64 M episodes of the passing and close real
+  datasets on HF cpu-upgrade.
+- **End-effector check (off by default):** `qa.tips: K` masks, per camera, K frames (each arm's
+  farthest reach and nearest approach, then spread), one crop of 4 × 96 px (at 512) around each
+  drawn TCP, with the SAM 3 engine at `qa.tip_size` (336) px (`r4r.checks.tips.segment_crops`,
+  `python -m r4r.checks.tips segment`), scored per frame and arm into `tips-<k>.parquet`
+  (episode, camera, frame, arm, five float16 scores: ~40 bytes per row), and flags a camera
+  (`tips`) whose worst frame's `ee_m2r` is over `qa.tip_px`. It adds ~0.02 AUC to the risk on
+  the clicked frames and nothing per camera on its own frames, so it is not run.
+- **Its cost, measured:** HF pilot `qatips-abc640-rtx` (rtx-pro-6000, abc-640x480, 238 episodes
+  done in 14 shards before cancelling, `qa.tips: 4`): 15.9 crops per episode (top and two
+  wrists), 3,780 crops in 218 s of mask time plus 102 s of model loads, i.e. 1.3 GPU-process-s
+  per episode with a compile and a load per small shard: **$0.51 per 1k episodes as run**. At
+  the engine's steady rate (284 crops/s compiled at 336, 'SAM 3 engine' above) with 1,000-episode
+  shards: **$0.043 per 1k abc episodes**; ~5.6 crops per scene camera-episode at 4 frames, so
+  ~$54 for the 3.6 M scene camera-episodes of the passing and close real datasets (wrists
+  extra), above the ~$50 total target for no per-camera gain. Pilot spend ~$0.64 (one job,
+  cancelled). Run log: `archives/qa-tail-2026-11-18.tar`.
 
 ## Hugging Face Jobs: runner, pilots and cost (2026-11-18)
 

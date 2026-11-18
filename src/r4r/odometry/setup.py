@@ -39,9 +39,7 @@ def todo(table_path: Path, episodes: tuple[int, ...], stations: tuple[str, ...])
     status = table[STATUS].to_pylist() if STATUS in names else [None] * table.num_rows
     numbers = [int(e) for e in table["episode"].to_pylist()]
     tried = {e for e, s in zip(numbers, status, strict=True) if s}
-    keep = {
-        e for e, s in zip(numbers, table["station"].to_pylist(), strict=True) if s in stations
-    }
+    keep = {e for e, s in zip(numbers, table["station"].to_pylist(), strict=True) if s in stations}
     return [e for e in episodes if e in keep and e not in tried]
 
 

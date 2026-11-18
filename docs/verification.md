@@ -2012,7 +2012,199 @@ with frames, sample results and scripts:
   The frozen check's new rule has not been re-run over the 538-row status sample: rows other
   than ur5e-real could gain flags where an exactly constant state meets a moving scene.
 
+## Error tail and per-camera risk (2026-11-18, late)
+
+The question: in passing datasets ~11 % of clicked scene cameras are over 30 px while medians
+look fine. Which datasets, why, and can a per-episode or per-frame check find them? Code:
+`experiments/qa/tail.py` (one row per click), `tail_stats.py` (this table), `ee.py`,
+`tipscore.py`, `crops.py`, `verify_eval.py` (the image checks), `src/r4r/checks/tips.py` (the
+end-effector check and the risk). Records: `archives/qa-tail-2026-11-18.tar`.
+
+**Ground truth re-checked.** The QA-detector calibration (46 datasets, current priors, clicks
+redrawn on the same shards). All 124 passing clicks over 30 px outside 5b28 were checked blind
+(`reader check`), then the 57 two-arm scene clicks judged on a tip were given to the blind
+arm-identity pass (`reader identity`):
+
+- scene: 67 ok, 7 off (dropped), 14 not judgeable (kept); wrist: 19 ok, 2 off, 1 moved, 12 skip;
+- identity: 48 of 49 identified clicks are on the labelled arm. One (realsource 19635) is on
+  the other arm and still 116 px off. In 4 cases the nearest-arm truth had hidden a larger
+  own-arm error (G1 30040: 120 → 220 px; g2-01 26517: 48 → 117), now scored on the arm seen;
+- **the tail is real**: about 9 % of the > 30 px scene clicks were click errors. After the
+  corrections, passing datasets: 1,056 clicked scene cameras, 10.9 % over 30 px; the CPU rule
+  (`valid` + gates + estimate > 20 px) flags 28 %, catches 57 % and leaves 6.5 % > 30 px and
+  1.6 % > 50 px among the unflagged.
+
+**Where the tail is** (passing and close real datasets with clicks; scene cameras, median click
+error per camera; 95 % Wilson intervals; ranked by expected bad hours = hours × share over
+30 px). The clicks sit on reaching or facing moments (`r4r.viz.clicks`), so these shares are the
+harder frames of an episode, an upper side of the per-frame rate. Wrist clicks are the other
+arm seen from a wrist camera.
+
+| dataset | status | h | scene cameras | > 20 px | > 30 px (95 % CI) | > 50 px | direction of the > 30 px clicks | causes of the > 30 px clicks | > 30 px at high / low reach | wrist clicks > 30 px | expected bad h |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| airoa-moma-5k/airoa-moma-5k | passing | 5,025 | 61 | 36 % (25-49) | 15 % (8-26) | 0 % (0-6) | fingertips (no axis), varies (R 0.36) | lag 3, single 7 | 15 / 15 % | — | 741 |
+| agibot-world/g1-cohort-04 | passing | 2,620 | 48 | 38 % (25-52) | 15 % (7-27) | 12 % (6-25) | along the gripper, varies (R 0.17) | lag 1, jaw/depth 1, camera 2, single 5 | 21 / 10 % | 19 % (36) | 382 |
+| robomind2/agilex-5b28c0d50bec | passing | 392 | 80 | 50 % (39-61) | 42 % (32-53) | 39 % (29-50) | across the gripper, varies (R 0.39) | lag 3, jaw/depth 4, single 62 | 59 / 48 % | — | 167 |
+| robocoin/lane100-leju-kuavo-4 | close | 129 | 14 | 100 % (78-100) | 100 % (78-100) | 50 % (27-73) | along the gripper, constant (R 0.90) | lag 3, jaw/depth 6, single 6 | 100 / 100 % | — | 129 |
+| agibot-world/g2-cohort-02 | close | 198 | 20 | 45 % (26-66) | 35 % (18-57) | 20 % (8-42) | along the gripper, constant (R 0.76) | lag 1, jaw/depth 2, arm 1, view 1, single 2 | 60 / 10 % | 22 % (9) | 69 |
+| hiw-500/hiw-500 | close | 378 | 22 | 41 % (23-61) | 18 % (7-39) | 0 % (0-15) | along the gripper, varies (R 0.12) | lag 1, jaw/depth 3, single 1 | 29 / 7 % | 67 % (3) | 69 |
+| abc-130k/abc-640x480 | passing | 1,752 | 29 | 17 % (8-35) | 3 % (1-17) | 0 % (0-12) | along the gripper, varies (R 1.00) | single 1 | 7 / 0 % | 22 % (23) | 60 |
+| robocoin/lane02-agilex-cobot-magic | close | 114 | 80 | 66 % (55-76) | 50 % (39-61) | 28 % (19-38) | along the gripper, varies (R 0.27) | lag 17, jaw/depth 10, camera 9, frame 5, single 9 | 38 / 35 % | — | 57 |
+| realsource-world/realsource-world | passing | 341 | 38 | 26 % (15-42) | 16 % (7-30) | 11 % (4-24) | along the gripper, varies (R 0.50) | lag 1, jaw/depth 1, single 4 | 11 / 21 % | 33 % (9) | 54 |
+| galaxea-open-world/r1-lite | passing | 484 | 55 | 24 % (14-36) | 11 % (5-22) | 2 % (0-10) | across the gripper, varies (R 0.61) | jaw/depth 1, single 5 | 14 / 7 % | 40 % (10) | 53 |
+| openneodata/arx5 | passing | 660 | 65 | 15 % (9-26) | 8 % (3-17) | 2 % (0-8) | along the gripper, varies (R 0.58) | lag 2, jaw/depth 1, single 2 | 9 / 6 % | 50 % (4) | 51 |
+| agibot-world/g2-cohort-01 | passing | 516 | 57 | 18 % (10-29) | 9 % (4-19) | 5 % (2-14) | along the gripper, varies (R 0.08) | arm 2, view 1, single 2 | 16 / 0 % | 40 % (5) | 45 |
+| abc-130k/abc-848x480 | passing | 723 | 22 | 9 % (3-28) | 5 % (1-22) | 0 % (0-15) | across the gripper, varies (R 1.00) | single 1 | 0 / 9 % | 21 % (34) | 33 |
+| molmoact2-yam/bimanual-yam | passing | 704 | 73 | 15 % (9-25) | 4 % (1-11) | 0 % (0-5) | across the gripper, varies (R 0.22) | lag 1, jaw/depth 1, frame 2 | 5 / 2 % | 0 % (5) | 29 |
+| dreamdojo-gr1/whole-body | passing | 88 | 48 | 48 % (34-62) | 29 % (18-43) | 2 % (0-11) | fingertips (no axis), varies (R 0.22) | lag 2, single 12 | 24 / 18 % | — | 26 |
+| robointer-droid/robointer-droid | passing | 512 | 44 | 9 % (4-21) | 5 % (1-15) | 2 % (0-12) | along the gripper, varies (R 0.96) | lag 1, view 1 | 5 / 4 % | — | 23 |
+| robocoin/lane104-agilex-cobot-magic | close | 55 | 38 | 53 % (37-68) | 37 % (23-53) | 16 % (7-30) | across the gripper, varies (R 0.35) | lag 3, jaw/depth 2, camera 10, frame 7, single 41 | 40 / 34 % | — | 20 |
+| droid/droid | passing | 512 | 34 | 9 % (3-23) | 3 % (1-15) | 0 % (0-10) | along the gripper, varies (R 1.00) | lag 1 | 6 / 0 % | — | 15 |
+| deco50/body35 | close | 45 | 9 | 56 % (27-81) | 22 % (6-55) | 11 % (2-44) | fingertips (no axis), varies (R 0.86) | single 2 | 0 / 40 % | — | 10 |
+| robomind/agilex-real | passing | 59 | 30 | 23 % (12-41) | 13 % (5-30) | 0 % (0-11) | along the gripper, constant (R 0.94) | lag 2, single 2 | 20 / 7 % | 17 % (6) | 8 |
+| robomind/ur5e-real | passing | 36 | 17 | 35 % (17-59) | 12 % (3-34) | 6 % (1-27) | along the gripper, varies (R 0.45) | lag 1, single 1 | 25 / 0 % | — | 4 |
+| rw-rl/r1lite-spray-bottle-head-install | passing | 44 | 21 | 24 % (11-45) | 10 % (3-29) | 0 % (0-15) | along the gripper, varies (R 0.96) | lag 2 | 10 / 9 % | 0 % (1) | 4 |
+| humanoid-everyday/h1 | close | 15 | 8 | 62 % (31-86) | 25 % (7-59) | 12 % (2-47) | fingertips (no axis), varies (R 0.90) | single 2 | 50 / 0 % | — | 4 |
+| rw-rl/r1lite-tissue-box-replace | passing | 33 | 11 | 27 % (10-57) | 9 % (2-38) | 0 % (0-26) | along the gripper, varies (R 1.00) | single 1 | 20 / 0 % | — | 3 |
+| robocoin/lane102-galbot-g1 | passing | 58 | 21 | 10 % (3-29) | 5 % (1-23) | 0 % (0-15) | fingertips (no axis), varies (R 0.85) | camera 2 | 0 / 18 % | 12 % (24) | 3 |
+| xvla-soft-fold/xvla-soft-fold | passing | 26 | 79 | 15 % (9-25) | 10 % (5-19) | 1 % (0-7) | across the gripper, constant (R 0.97) | lag 3, single 5 | 13 / 2 % | — | 3 |
+| robomind2/dual-franka-real-all-tasks | passing | 178 | 58 | 0 % (0-6) | 0 % (0-6) | 0 % (0-6) | — | — | 0 / 0 % | — | 0 |
+| rw-rl/r1lite-plug-charger-to-power-strip | passing | 25 | 20 | 35 % (18-57) | 0 % (0-16) | 0 % (0-16) | — | — | 0 / 0 % | 0 % (1) | 0 |
+| openneodata/flexiv-rizon4 | passing | 412 | 1 | 0 % (0-79) | 0 % (0-79) | 0 % (0-79) | — | — | — | — | 0 |
+| actionnet/actionnet | passing | 156 | 34 | 15 % (6-30) | 0 % (0-10) | 0 % (0-10) | — | — | 0 / 0 % | — | 0 |
+| trex/trex | passing | 51 | 25 | 4 % (1-20) | 0 % (0-13) | 0 % (0-13) | — | — | 0 / 0 % | — | 0 |
+| openneodata/ur5e | passing | 692 | 20 | 20 % (8-42) | 0 % (0-16) | 0 % (0-16) | — | — | 0 / 0 % | — | 0 |
+
+- Not in this ground truth (no local videos or no clicked set in the archive): FineART
+  (1,718 h, fresh checked median 5.4 px, n 18), Kai0 (≤ 61 h per root), lane01 Kuavo (143 h,
+  close), Full Folding (131 h), Galbot lanes 22/105/108, rw-rl shelf/scan; 2,365 of 19,446 real
+  passing-or-close hours. Simulated datasets draw from recorded cameras and are not in question.
+- **Wrist cameras of passing datasets: 18 % of 186 clicks over 30 px** (7 % over 50): abc
+  21-22 % (n 57), G1 19 % (n 36), r1-lite 40 % (n 10), realsource 33 % (n 9). Today no
+  per-episode check judges a wrist view (`nan` unless an episode rule fires).
+
+**Causes.** Most cameras have a single click, so episode-level against frame-level can be
+told apart on only 120 of 1,377 (episode, camera) pairs. Of the 152 passing scene clicks over
+30 px:
+
+- a time shift of ≤ 15 frames brings 23 (15 %) to ≤ 20 px (lag), but 16 % of the good clicks
+  also improve by 5 px when shifted, so this is an upper bound; a shift of the tips along the
+  approach axis (±10 cm: jaw length, TCP depth) fixes 9 more;
+- both scene views of the same frame bad (the drawn arm wrong, not the camera): 2; every
+  clicked frame of the camera bad: 4; a good click on another frame of the same camera: 2;
+  the rest (110) are single clicks with nothing to compare;
+- direction: across the gripper in 61 % of the bad clicks; along it, the click is beyond the
+  drawn tip in 27 % and short of it in 34 %; constant within a dataset only for xvla (R 0.97),
+  agilex-real (0.94), G2 cohort-02 (0.76) and Kuavo lane100 (0.90; close);
+- pose, within each dataset (quartiles of the dataset's clicks): the top reach quartile has
+  14 % over 30 px against 5-7 % below it; speed, time in episode, distance from the image
+  centre and depth change it by less than the noise (5-11 %). Pooled across datasets, close
+  views (TCP < 0.56 m from the camera: 17-24 %) and mid-episode frames look worse, but that is
+  the dataset mix (humanoid and head views), not the frame.
+
+**The end-effector check (GPU), measured and not adopted.** `r4r.checks.tips`: in a disk of
+96 px (at 512) around each drawn TCP, the robot mask (SAM 3 "robot arm") against the drawn
+robot: `ee_m2r` (90th percentile distance from mask pixels to the drawn robot), `ee_d2m` (drawn
+gripper to mask), `ee_tip` (mask and drawn extremity along the approach), `ee_shift` (local
+shift). Masks either on the full frame (1008 px) or on a crop around each TCP masked at 336 px
+by the SAM 3 engine (the crop is 192 px at 512: its pixels are as fine as the full frame's at
+1008, for a ninth of the forward cost; 93 crops/s on a shared GH200, eager).
+
+| scores on the clicked frames (passing, 1,173 scene / 131 wrist) | AUC > 30 px | AUC > 50 px |
+|---|---|---|
+| `ee_m2r`, full frame 1008 | 0.73 | 0.79 |
+| `ee_m2r`, crops 336 | 0.70 | 0.76 |
+| `ee_d2m` / `ee_tip` / `ee_shift`, crops | 0.63 / 0.65 / 0.58 | 0.68 / 0.68 / 0.61 |
+| whole-arm `mask_m2d` (detector lane) | 0.75 | — |
+| `r4r check` camera estimate | 0.75 | — |
+| dataset tail share (calibration half) | 0.76 | — |
+| wrist views, best score | 0.64 | 0.66 |
+| logistic: estimate + reach + dataset tail (CPU) | **0.80** | — |
+| the same + `ee_m2r`, `ee_tip` (crops) | **0.82** (full frame: 0.83) | — |
+
+- Why so little: the drawn gripper rarely disagrees with the mask only where the click does.
+  On good frames the description's meshes differ from the real grippers (cables, covers,
+  camera housings, held objects), and SAM 3 misses the gripper alone in 10-70 % of crops
+  (no robot in the window: scored NaN, no evidence). On debug sheets of bad clicks the
+  discrepancy is visible (`dbg/crop.png` in the archive), but the same size of disagreement
+  occurs on good frames.
+- **Per camera, on production's frames** (6 per camera: each arm's farthest reach and nearest
+  approach, then spread; never the first or last frame; full-frame masks on 27 datasets), the
+  worst frame's `ee_m2r` reaches AUC 0.60 (> 30 px) and 0.76 (> 50 px), against 0.71 / 0.80
+  for the CPU estimate: a click's error lives on its frame, and six other frames miss it.
+- Cost: crops at 336 on rtx-pro-6000 (engine, compiled) $2.7 per million crops; ~5.6 crops per
+  scene camera and episode at 4 frames: ~$54 for the 3.6 M scene camera-episodes of the passing
+  and close real datasets, above the ~$50 total for a ~0.02 AUC gain over the CPU risk. The
+  stage stays in `r4r produce` as an option (`qa.tips`, below) and is off by default.
+
+**The per-camera risk (CPU, adopted).** p(click error > 30 px) of a scene camera from what
+every production run already has: `r4r check`'s camera estimate, the farthest reach of a TCP
+drawn in that view (m, from its start; `tips.max_reach`), and the dataset's calibrated tail
+share (`priors/qa-risk.json`, one value per clicked dataset, (k + 0.5) / (n + 5)):
+
+    p = σ(−1.171 + 0.316 · log1p(estimate px) + 1.052 · reach m + 1.015 · logit(prior))
+
+Fitted on 1,056 clicked scene cameras of passing datasets; tested by halves (thresholds and
+priors chosen on half of each dataset's episodes, measured on the other half, 20 splits),
+with the CPU rule's flags kept:
+
+| detector (passing datasets, held-out halves) | flagged | recall > 30 / > 50 px | > 30 px kept | > 50 px kept |
+|---|---|---|---|---|
+| none | 0 % | — | 10.9 % | 4.8 % |
+| CPU rule (until now) | 28 % | 57 / 76 % | 6.5 % | 1.6 % |
+| CPU rule + risk, 80 % target (`risk_p` 0.109, **default**) | 43 % | 73 / 88 % | 5.1 % | 1.0 % |
+| CPU rule + risk, 90 % target (0.053) | 58 % | 84 / 93 % | 4.2 % | 0.8 % |
+| CPU rule + risk, 95 % target (0.042) | 65 % | 88 / 95 % | 3.9 % | 0.8 % |
+| CPU rule + risk + `ee` crops, 95 % target (clicked frames) | 59 % | 91 / 97 % | 3.0 % | 0.5 % |
+
+- **No detector reaches 95 % recall on held-out cameras at a reasonable flag rate.** The
+  95 % target chosen on one half gives 88 % on the other, at 65 % flagged. The residual over
+  50 px goes to ~1 %; over 30 px the floor is ~4 %: per-frame fingertip errors on datasets
+  whose drawings are otherwise right.
+- The risk is mostly the dataset: at the 90 % target it flags all of 5b28, airoa, DreamDojo,
+  realsource and 90 % of G1, and almost nothing on DROID, abc, dual-franka, trex. That is the
+  honest answer to "which datasets can have such errors": the table above, and per episode the
+  `risk` value in `meta/r4r.json`, which a user can threshold.
+- Per dataset (held-out halves):
+
+| dataset | scene cameras | > 30 px | CPU rule: flagged / > 30 px kept / > 50 px kept | risk, 80 % target (≈ 0.109, default): flagged / recall > 30 / > 30 px kept / > 50 px kept | risk, 90 % target (≈ 0.053): flagged / > 30 px kept / > 50 px kept |
+|---|---|---|---|---|---|
+| robomind2/agilex-5b28c0d50bec | 80 | 42 % | 86 % / 18 % / 18 % | 100 % / 100 % / 0 % / 0 % | 100 % / 0 % / 0 % |
+| xvla-soft-fold/xvla-soft-fold | 79 | 10 % | 0 % / 10 % / 1 % | 5 % / 3 % / 10 % / 2 % | 41 % / 10 % / 2 % |
+| molmoact2-yam/bimanual-yam | 73 | 4 % | 16 % / 2 % / 0 % | 16 % / 69 % / 1 % / 0 % | 25 % / 2 % / 0 % |
+| openneodata/arx5 | 65 | 8 % | 12 % / 5 % / 2 % | 11 % / 43 % / 5 % / 2 % | 32 % / 6 % / 3 % |
+| airoa-moma-5k/airoa-moma-5k | 61 | 15 % | 59 % / 8 % / 0 % | 91 % / 94 % / 9 % / 0 % | 100 % / 0 % / 0 % |
+| robomind2/dual-franka-real-all-tasks | 58 | 0 % | 0 % / 0 % / 0 % | 0 % / — / 0 % / 0 % | 0 % / 0 % / 0 % |
+| agibot-world/g2-cohort-01 | 57 | 9 % | 14 % / 6 % / 2 % | 26 % / 58 % / 6 % / 2 % | 49 % / 4 % / 1 % |
+| galaxea-open-world/r1-lite | 55 | 11 % | 18 % / 7 % / 0 % | 54 % / 67 % / 9 % / 0 % | 75 % / 10 % / 0 % |
+| agibot-world/g1-cohort-04 | 48 | 15 % | 40 % / 3 % / 0 % | 68 % / 90 % / 5 % / 0 % | 90 % / 6 % / 0 % |
+| dreamdojo-gr1/whole-body | 48 | 29 % | 58 % / 30 % / 5 % | 99 % / 96 % / 71 % / 29 % | 100 % / 0 % / 0 % |
+| open-x-embodiment/fractal20220817 | 48 | 4 % | 12 % / 5 % / 2 % | 16 % / 0 % / 4 % / 2 % | 42 % / 6 % / 3 % |
+| robointer-droid/robointer-droid | 44 | 5 % | 30 % / 3 % / 0 % | 33 % / 42 % / 5 % / 0 % | 45 % / 6 % / 0 % |
+| realsource-world/realsource-world | 38 | 16 % | 8 % / 17 % / 11 % | 81 % / 77 % / 20 % / 16 % | 100 % / 0 % / 0 % |
+| actionnet/actionnet | 34 | 0 % | 68 % / 0 % / 0 % | 66 % / — / 0 % / 0 % | 66 % / 0 % / 0 % |
+| droid/droid | 34 | 3 % | 6 % / 3 % / 0 % | 5 % / 0 % / 4 % / 0 % | 10 % / 5 % / 0 % |
+| robomind/agilex-real | 30 | 13 % | 3 % / 14 % / 0 % | 47 % / 34 % / 17 % / 0 % | 91 % / 21 % / 0 % |
+| abc-130k/abc-640x480 | 29 | 3 % | 0 % / 3 % / 0 % | 2 % / 0 % / 4 % / 0 % | 20 % / 5 % / 0 % |
+| trex/trex | 25 | 0 % | 4 % / 0 % / 0 % | 5 % / — / 0 % / 0 % | 5 % / 0 % / 0 % |
+| abc-130k/abc-848x480 | 22 | 5 % | 5 % / 5 % / 0 % | 6 % / 0 % / 4 % / 0 % | 34 % / 6 % / 0 % |
+| robocoin/lane102-galbot-g1 | 21 | 5 % | 29 % / 0 % / 0 % | 49 % / 100 % / 0 % / 0 % | 61 % / 0 % / 0 % |
+| rw-rl/r1lite-spray-bottle-head-install | 21 | 10 % | 48 % / 18 % / 0 % | 64 % / 6 % / 20 % / 0 % | 96 % / 33 % / 0 % |
+| openneodata/ur5e | 20 | 0 % | 85 % / 0 % / 0 % | 83 % / — / 0 % / 0 % | 83 % / 0 % / 0 % |
+| rw-rl/r1lite-plug-charger-to-power-strip | 20 | 0 % | 25 % / 0 % / 0 % | 27 % / — / 0 % / 0 % | 27 % / 0 % / 0 % |
+| robomind/ur5e-real | 17 | 12 % | 65 % / 33 % / 17 % | 82 % / 40 % / 39 % / 23 % | 90 % / 44 % / 22 % |
+| open-x-embodiment/language-table | 17 | 6 % | 47 % / 0 % / 0 % | 57 % / 100 % / 0 % / 0 % | 80 % / 0 % / 0 % |
+| rw-rl/r1lite-tissue-box-replace | 11 | 9 % | 9 % / 0 % / 0 % | 35 % / 100 % / 0 % / 0 % | 58 % / 0 % / 0 % |
+| openneodata/flexiv-rizon4 | 1 | 0 % | 0 % / 0 % / 0 % | 60 % / — / 0 % / 0 % | 100 % / 0 % / 0 % |
+
+- Cost: `reach` adds ~0.13 CPU-s per episode to the `qa` step (cluster; 5b28 smoke run), no
+  GPU; on HF cpu-upgrade that is ~$0.6 for the 2.64 M episodes of the passing and close real
+  datasets.
+
 ## Automatic per-episode error detector (2026-11-18)
+
+*Extended the same night by the per-camera risk (reason `risk`, on by default), and an optional
+end-effector check: 'Error tail and per-camera risk' above, with re-checked clicks.*
 
 The goal: every output episode carries a per-camera verdict (`ok`, `flagged`, `nan`), computed
 without clicks or looks, and few bad cameras remain among the unflagged. Code:

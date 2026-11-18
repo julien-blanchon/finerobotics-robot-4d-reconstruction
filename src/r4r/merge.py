@@ -100,10 +100,10 @@ def _shards(root: Path, reconstruction: Path) -> list[Path]:
 
 def _checks(directory: Path) -> dict[int, JsonObject]:
     """Per source episode, the `r4r check` results in `directory/checks.parquet` (none when
-    the checks were not run): the mean sync ρ and its flag, and per camera its sync ρ and
-    estimated pixel error (`r4r.checks.episode`)."""
+    the checks were not run): the mean sync ρ and its flag, the frozen arm state (None when not
+    checked), and per camera its sync ρ and estimated pixel error (`r4r.checks.episode`)."""
 
-    from r4r.checks.episode import CheckConfig, episode_sync
+    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync
 
     path = directory / "checks.parquet"
     if not path.exists():
@@ -124,7 +124,12 @@ def _checks(directory: Path) -> dict[int, JsonObject]:
                 cameras.setdefault(r["camera"], {})["sync_rho"] = value(1.0 - r["score"])
             elif r["method"] == "camera":
                 cameras.setdefault(r["camera"], {})["error_px"] = value(r["estimate_px"])
-        out[episode] = {"sync_rho": value(rho), "sync_flagged": flagged, "cameras": cameras}
+        out[episode] = {
+            "sync_rho": value(rho),
+            "sync_flagged": flagged,
+            "frozen": episode_frozen(found),
+            "cameras": cameras,
+        }
     return out
 
 
@@ -383,7 +388,7 @@ def _write_side_file(
 ) -> None:
     """`meta/r4r.json`: per dataset, provenance (r4r commit, priors hash, date), the state
     mapping and the action's treatment; per episode, quality (route, median px, track share,
-    fit check)."""
+    fit check, `r4r check` results and their verdict `valid`)."""
 
     from r4r.data.priors import episode_table_path, priors_path
 
@@ -402,6 +407,7 @@ def _write_side_file(
             "cameras": r.get("cameras"),
             "corrections": r.get("corrections"),
             "checks": checks.get(source),
+            "valid": valid(checks.get(source)),
         }
 
     episodes = [quality(n, s) for n, s in enumerate(done)]
@@ -427,6 +433,18 @@ def _write_side_file(
     else:
         side["episodes"] = episodes
     (target / "meta" / "r4r.json").write_text(json.dumps(side, indent=1) + "\n")
+
+
+def valid(checks: JsonObject | None) -> bool | None:
+    """An episode's verdict from its `r4r check` results: False when its state does not drive
+    its video (`sync_flagged`) or its arm state is frozen, True when neither, None when the
+    checks did not run (or the frozen check could not)."""
+
+    if checks is None:
+        return None
+    if checks.get("sync_flagged") or checks.get("frozen"):
+        return False
+    return None if checks.get("frozen") is None else True
 
 
 def _commit() -> str | None:

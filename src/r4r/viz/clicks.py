@@ -326,13 +326,18 @@ def _targets(
 
 
 def _live(frames: np.ndarray, state: np.ndarray | None) -> np.ndarray:
-    """Per shard row (its `frames` index), whether its moment may be a target: not the
-    episode's last frame, and with a recorded state (not all zeros: ActionNet writes zeros
+    """Per shard row (its `frames` index), whether its moment may be a target: neither the
+    episode's first nor its last frame (`usable_steps`; without `state`, the last row's frame
+    stands for the last), and with a recorded state (not all zeros: ActionNet writes zeros
     before and after tracking)."""
 
+    from r4r.data.episode import usable_steps
+
+    steps = len(state) if state is not None else int(frames.max(initial=-1)) + 1
+    usable = usable_steps(steps)
+    inside = (frames >= usable.start) & (frames < usable.stop)
     if state is None:
-        return np.ones(len(frames), dtype=bool)
-    inside = (frames >= 0) & (frames < len(state) - 1)
+        return inside
     rows = np.clip(frames, 0, len(state) - 1)
     return inside & (np.abs(state[rows]).sum(1) > 0)
 

@@ -54,6 +54,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from r4r.data.episode import usable_steps
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
@@ -467,7 +469,7 @@ def load_shots(
     m = config.margin * width
     inside = (local[..., 2] > config.near) & (uv[..., 0] > m) & (uv[..., 0] < width - m)
     inside &= (uv[..., 1] > m) & (uv[..., 1] < height - m)
-    rows = np.flatnonzero(inside.all(1))
+    rows = np.array([t for t in np.flatnonzero(inside.all(1)) if t in usable_steps(len(inside))])
     if len(rows) < 2:
         return None, info
     pick = sorted(

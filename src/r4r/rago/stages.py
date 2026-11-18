@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING
 import torch
 from einops import rearrange
 
+from r4r.data.episode import usable_steps
 from r4r.geometry import se3
 
 from .bundle import BundleConfig, BundleResult, bundle_adjust
@@ -518,7 +519,7 @@ def _multi_camera_tracks[C: IntVar](
         tracks = replace(tracks, view_scaling=scaling[view_camera])
     pairs = [
         (a, t, b, t)
-        for t in range(0, steps, config.link_every)
+        for t in usable_steps(steps)[:: config.link_every]
         for a in range(len(names))
         for b in range(a + 1, len(names))
     ]

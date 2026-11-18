@@ -37,6 +37,7 @@ import torch
 import torch.nn.functional as F
 from einops import rearrange
 
+from r4r.data.episode import usable_steps
 from r4r.data.priors import Pick, RobotPoint
 from r4r.geometry import se3
 
@@ -175,11 +176,17 @@ def surface_points[NQ: IntVar](
 
 def spread_frames[T: IntVar, NQ: IntVar](qpos: Tensor[[T, NQ]], count: int) -> Tensor[[int]]:
     """`count` timesteps (sorted) far apart in joint space: farthest-point sampling from the
-    middle timestep."""
+    middle timestep, over the `usable_steps` (never the first or the last frame)."""
 
-    chosen = [len(qpos) // 2]
+    usable = usable_steps(len(qpos))
+    if not usable:
+        return torch.zeros(0, dtype=torch.long, device=qpos.device)
+    chosen = [usable[len(usable) // 2]]
     distance = (qpos - qpos[chosen[0]]).norm(dim=-1)
-    while len(chosen) < min(count, len(qpos)):
+    outside = torch.ones_like(distance, dtype=torch.bool)
+    outside[usable.start : usable.stop] = False
+    distance[outside] = -1.0
+    while len(chosen) < min(count, len(usable)):
         chosen.append(int(distance.argmax()))
         distance = torch.minimum(distance, (qpos - qpos[chosen[-1]]).norm(dim=-1))
     return torch.tensor(sorted(chosen), device=qpos.device)

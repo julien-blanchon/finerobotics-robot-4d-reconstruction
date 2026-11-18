@@ -9,6 +9,10 @@ LeRobot v3 dataset (`r4r merge`). Code: `src/r4r/output.py` (columns), `src/r4r/
 - **Per frame:** every value is given at each video frame's timestamp, after r4r's lag
   correction (`state_shift`, fitted time offset). Values constant within an episode are still
   written per frame, so every dataset has one uniform schema.
+- **First and last frame:** written like every other frame, but never fitted, chosen or scored.
+  Calibration, the light solve, the fit check, `r4r correct`, `r4r check` and click targets all
+  use only the frames in between (`r4r.data.episode.usable_steps`), because some deliveries
+  record a wrong first or last frame.
 - **Units:** metres, radians.
 - **Episode frame:** the robot base frame at the episode's first frame. For a static robot it
   is the base frame. Axes follow REP-103: x forward, y left, z up.
@@ -192,10 +196,19 @@ Quality and provenance, not features. The file can be dropped later.
   `source_episode_index`, `route` (`fast` | `light` | `full`), `median_px`, `track_share`,
   `flagged` (fit check), and `cameras`: per camera `recorded`, `held calibration`,
   `light solve`, `full solve` or `not calibrated`.
-- **Per episode, `checks`** (`null` unless `r4r check` ran before the merge): `sync_rho` (mean
-  over the cameras of the correlation between image change and the motion the state
-  predicts), `sync_flagged` (`sync_rho` < 0.35: the state does not drive the video), and `cameras`: per camera its `sync_rho` and, for scene cameras, `error_px` (the
-  estimated camera error in pixels; an indication, not a verdict).
+- **Per episode, `checks`** (`null` unless `r4r check` ran before the merge):
+  - `sync_rho`: the mean over the cameras of the correlation between image change and the
+    motion the state predicts;
+  - `sync_flagged`: `sync_rho` < 0.35 and not cleared by `--sync-windows`, so the state does not
+    drive the video;
+  - `frozen`: the arms' recorded state never moves while the video does (`r4r.checks.frozen`;
+    `null` when that check could not run);
+  - `cameras`: per camera its `sync_rho` and, for scene cameras, `error_px` (the estimated
+    camera error in pixels; an indication, not a verdict).
+- **Per episode, `valid`**: `false` when `checks.sync_flagged` or `checks.frozen` is true. The
+  episode's columns are still written, but its drawn robot does not follow its video: a state
+  out of step with the video, or a still arm. `true` when both checks ran and passed. `null`
+  when `r4r check` did not run, which means unchecked, not valid.
 
 - **Per episode, `corrections`** (`null` unless `r4r correct` ran before the merge): per
   corrected camera, `degrees` (the rotation found from the robot parts in its images), `parts`
@@ -215,7 +228,7 @@ Quality and provenance, not features. The file can be dropped later.
 
 ```bash
 r4r reconstruct <dataset> out/ [--shard i/n] [--uncalibrated nan]   # sharded parquet, resumable
-r4r check <dataset> out/                  # optional: checks.parquet beside the shards
+r4r check <dataset> out/ --sync-windows  # checks.parquet beside the shards: sync, frozen, `valid`
 r4r correct <dataset> out/ --camera top_head   # optional, GPU: per-episode camera rotation (G1)
 r4r merge <dataset> out/ dest/            # twin: dest/<dataset>--r4r
 r4r merge <dataset> out/ dest/ --full     # merged copy: dest/<dataset>

@@ -35,6 +35,7 @@ import numpy as np
 import torch
 from einops import rearrange
 
+from r4r.data.episode import usable_steps
 from r4r.geometry import camera, se3
 
 from .bundle import WORLD, BundleConfig, Observations, attach, moving_bodies, residuals
@@ -101,13 +102,16 @@ class FitCheck:
 
 def burst_steps(steps: int, config: LightConfig) -> list[list[int]]:
     """`config.bursts` runs of `config.burst` timesteps `config.every` apart, spread evenly over
-    an episode of `steps` timesteps (fewer in a short episode)."""
+    the `usable_steps` of an episode of `steps` timesteps (fewer in a short episode): never its
+    first or last frame."""
 
+    usable = usable_steps(steps)
     span = (config.burst - 1) * config.every
-    if steps <= span + 1:
-        return [list(range(0, steps, config.every))]
-    count = max(1, min(config.bursts, steps // (span + 1)))
-    starts = [round(i * (steps - 1 - span) / max(count - 1, 1)) for i in range(count)]
+    if len(usable) <= span + 1:
+        return [list(usable[:: config.every])]
+    count = max(1, min(config.bursts, len(usable) // (span + 1)))
+    room = len(usable) - 1 - span
+    starts = [usable.start + round(i * room / max(count - 1, 1)) for i in range(count)]
     return [list(range(s, s + span + 1, config.every)) for s in starts]
 
 

@@ -50,7 +50,7 @@ LeRobot v3 dataset (`r4r merge`). Code: `src/r4r/output.py` (columns), `src/r4r/
 | `observation.ee.<arm>.aperture` | 1 | jaw opening (parallel gripper, equal to `.gripper`), thumb–index fingertip distance (hand); absent for suction cups and tools |
 | `observation.ee.<arm>.fingertips` | F × 3 | hands, multi-finger grippers and grippers whose fingers swing on arcs (HSR): fingertip positions in the episode frame |
 | `observation.ee.<arm>.actuation` | 1 | optional: a suction cup's or a tool's recorded actuation |
-| `observation.base.pose` | 7 | robot base in the episode frame; identity for static robots; NaN in every frame for a mobile base whose motion is not recorded (feature info `available: false`) |
+| `observation.base.pose` | 7 | robot base in the episode frame; identity for static robots; for a walking robot, from legged odometry (IMU attitude and stance feet, no camera); NaN in every frame for a mobile base whose motion is not recorded (feature info `available: false`) |
 | `observation.state_aligned` | J | joint state in the description's convention (below) |
 | `action_aligned` | J | only for absolute joint-target actions (below) |
 
@@ -168,13 +168,14 @@ convention. This is exactly what `qpos_from_state` builds from the joint mapping
   URDF/MJCF joint name;
 - SI units (rad, m), with signs, offsets and unit conversions applied;
 - r4r's refined joint offsets (`kinematics.offsets`) and lag correction (`state_shift`,
-  `kinematics.time_offset`) applied, at the video frame times. A full solve adds its own
+  `kinematics.time_offset`, and `kinematics.joint_time_offsets` for a joint group on its own
+  clock) applied, at the video frame times. A full solve adds its own
   bundle offsets.
 
 Gripper joints appear as their description joints (for example finger positions in metres). The
 raw `observation.state` is not changed. `meta/r4r.json` records the mapping
 (`state_mapping`: raw column, sign, `from` → `to` range and fitted `offset` per joint;
-`lag_frames`: `state_shift` and `time_offset`), so the conversion can be reversed.
+`lag_frames`: `state_shift`, `time_offset` and any `joint_time_offsets`), so the conversion can be reversed.
 
 **`action_aligned`** is written only when the dataset's action is an absolute joint target in
 the state's columns: its feature info says `vector.space: joint` and `vector.reference:

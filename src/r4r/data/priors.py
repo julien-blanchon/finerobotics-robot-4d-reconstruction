@@ -99,7 +99,10 @@ kinematics in `r4r rig` (prior stds; absent: held): `{"joint_offset_deg": 1.0,
 slides (only `joints`, if given) and a
 video/joint time offset on top of `state_shift`; `offsets` (joint name → rad or m) and
 `time_offset` (frames) are the values `r4r rig --write` fitted, applied to the joint positions of
-every command (`r4r.rago.kinematics.corrected_qpos`).
+every command (`r4r.rago.kinematics.corrected_qpos`). `joint_time_offsets` (`{"^[lr]_(thumb|index)
+.*": -6.8}`: regular expression over joint names → frames) adds a measured lag to a group of
+joints only, on top of `time_offset` and an episode's own (e.g. hand joints whose state is the
+command, ahead of the real fingers).
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
@@ -132,11 +135,12 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
-"ee": {...}, "joints": [...], "description": "..."}}`, set on top of the dataset's (entry by entry;
+"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the dataset's (entry by entry;
 `kinematics` field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig
 --write` puts there for a station's episodes; `ee` arm by arm, replacing that arm's whole entry;
 `joints` by `urdf_joint`, replacing the dataset's maps of those joints: a setup with another
-gripper model; `description` that setup's own description) for the episodes whose `station`
+gripper model; `description` that setup's own description; `base_odometry` that setup's own
+base motion source, replacing the dataset's: a walking station of a robot that also stands) for the episodes whose `station`
 (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
@@ -351,9 +355,16 @@ class BaseOdometry:
     its geometry, or a swerve drive's steering angles (`columns`) and wheel ground speeds (m/s,
     `speed_columns` of `speed_feature`, default `feature`) with each wheel's contact point
     (x, y) in the base frame (`wheels`). `correction` (`OdometryGain`: `scale`, `heading_gain`,
-    `yaw_rate`) is applied to every episode's motion when given."""
+    `yaw_rate`) is applied to every episode's motion when given.
 
-    kind: Literal["pose", "velocity", "caster", "swerve"]
+    `legged` (`r4r.odometry.legged`): the motion is estimated from the legs and the IMU, not
+    recorded. `columns` are the IMU quaternion (x, y, z, w) on the base, `gyro_columns` its
+    rates (rad/s, only for the IMU flag), `feet` the sole point of each foot (body name, point
+    in its frame), `load_columns` one effort column per foot whose value times `load_signs`
+    grows with the weight the foot carries (e.g. the knee torque). An episode whose odometry is
+    flagged is not loaded (its base is not calibrated)."""
+
+    kind: Literal["pose", "velocity", "caster", "swerve", "legged"]
     feature: str | tuple[str, ...]  # several: their columns concatenated
     columns: tuple[int, ...]
     radius: float | None = None
@@ -365,6 +376,11 @@ class BaseOdometry:
     wheels: tuple[tuple[float, float], ...] = ()
     # Fitted once on the calibration sample (`r4r rig --write`): the motion is then held
     correction: OdometryGain | None = None
+    # `legged` only
+    feet: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+    load_columns: tuple[int, ...] = ()
+    load_signs: tuple[float, ...] = ()
+    gyro_columns: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +395,10 @@ class KinematicsPrior:
     # offsets (rad for hinges, m for slides) and the time offset (frames at the dataset's rate)
     offsets: dict[str, float] = field(default_factory=dict)
     time_offset: float = 0.0
+    # Per joint group (a regular expression matched in full against joint names) frames added to
+    # `time_offset` for those joints only: a group recorded on its own clock, e.g. hand joints
+    # whose state is the command, ahead of the real fingers in the video
+    joint_time_offsets: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -601,6 +621,11 @@ class DatasetPriors:
             ee=ee,
             joints=joints,
             description=override.get("description", self.description),
+            base_odometry=(
+                _odometry(override["base_odometry"], f"{where}: base_odometry")
+                if "base_odometry" in override
+                else self.base_odometry
+            ),
         )
 
 
@@ -703,22 +728,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
     bodies = _bodies(raw.get("bodies", {}), str(path))
     for station, override in raw.get("stations", {}).items():
         _checked(override, STATION_KEYS, f"{path}: stations.{station}")
-    odometry = raw.get("base_odometry")
-    if odometry is not None:
-        _checked(odometry, _keys(BaseOdometry), f"{path}: base_odometry")
-        odometry = BaseOdometry(
-            odometry["kind"],
-            _feature(odometry["feature"]),
-            tuple(odometry["columns"]),
-            odometry.get("radius"),
-            odometry.get("half_track"),
-            float(odometry.get("offset", 0.0)),
-            tuple(odometry.get("signs", (1.0, 1.0, 1.0))),
-            odometry.get("speed_feature"),
-            tuple(odometry.get("speed_columns", ())),
-            tuple(tuple(w) for w in odometry.get("wheels", ())),
-            _gain(odometry.get("correction"), f"{path}: base_odometry.correction"),
-        )
+    odometry = _odometry(raw.get("base_odometry"), f"{path}: base_odometry")
     return DatasetPriors(
         base=raw.get("base", "fixed"),
         base_odometry=odometry,
@@ -776,7 +786,9 @@ def _keys(cls: type) -> frozenset[str]:
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play"})
-STATION_KEYS = frozenset({"cameras", "bodies", "kinematics", "ee", "joints", "description"})
+STATION_KEYS = frozenset(
+    {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry"}
+)
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(
     {
@@ -826,6 +838,7 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
         float(raw.get("time_offset_frames", 0.0)),
         {str(k): float(v) for k, v in raw.get("offsets", {}).items()},
         float(raw.get("time_offset", 0.0)),
+        {str(k): float(v) for k, v in raw.get("joint_time_offsets", {}).items()},
     )
 
 
@@ -862,6 +875,46 @@ def _effectors(raw: Mapping[str, JsonObject], where: str) -> dict[str, EffectorP
             else ActuationColumn(actuation["feature"], int(actuation.get("index", 0))),
         )
     return out
+
+
+def _odometry(raw: JsonObject | None, where: str) -> BaseOdometry | None:
+    """A `base_odometry` block (dataset or station) as a `BaseOdometry`."""
+
+    if raw is None:
+        return None
+    _checked(raw, _keys(BaseOdometry), where)
+    feet = tuple((str(body), tuple(float(v) for v in point)) for body, point in raw.get("feet", ()))
+    if any(len(point) != 3 for _, point in feet):
+        raise ValueError(f"{where}: feet: [body, [x, y, z]] per foot")
+    odometry = BaseOdometry(
+        raw["kind"],
+        _feature(raw["feature"]),
+        tuple(raw["columns"]),
+        raw.get("radius"),
+        raw.get("half_track"),
+        float(raw.get("offset", 0.0)),
+        tuple(raw.get("signs", (1.0, 1.0, 1.0))),
+        raw.get("speed_feature"),
+        tuple(raw.get("speed_columns", ())),
+        tuple(tuple(w) for w in raw.get("wheels", ())),
+        _gain(raw.get("correction"), f"{where}.correction"),
+        cast("tuple[tuple[str, tuple[float, float, float]], ...]", feet),
+        tuple(int(c) for c in raw.get("load_columns", ())),
+        tuple(float(v) for v in raw.get("load_signs", ())),
+        tuple(int(c) for c in raw.get("gyro_columns", ())),
+    )
+    if odometry.kind == "legged" and (
+        len(odometry.columns) != 4
+        or not odometry.feet
+        or len(odometry.load_columns) != len(odometry.feet)
+        or len(odometry.load_signs) not in (0, len(odometry.feet))
+        or len(odometry.gyro_columns) not in (0, 3)
+    ):
+        raise ValueError(
+            f"{where}: legged: 4 quaternion columns (x, y, z, w), feet, one load column per "
+            "foot (load_signs: one per foot or none), 0 or 3 gyro columns"
+        )
+    return odometry
 
 
 def _gain(raw: JsonObject | None, where: str) -> OdometryGain | None:

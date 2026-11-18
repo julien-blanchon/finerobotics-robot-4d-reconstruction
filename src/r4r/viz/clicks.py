@@ -245,7 +245,7 @@ def _targets(
     """At most `views` scene targets (distinct cameras) and one wrist target of the episode
     (cameras and arms rotate with `turn`); `facing`: scene moments where the fingertips face
     the camera (`_facing`). `state` (the episode's joint state by frame index): moments with a
-    state of zeros (not recorded) and the episode's last frame are never picked."""
+    state of zeros (not recorded) and the episode's first and last frames are never picked."""
 
     frames = np.array(part.column("frame_index").to_pylist())
     live = _live(frames, state)
@@ -327,12 +327,12 @@ def _targets(
 
 def _live(frames: np.ndarray, state: np.ndarray | None) -> np.ndarray:
     """Per shard row (its `frames` index), whether its moment may be a target: not the
-    episode's last frame, and with a recorded state (not all zeros: ActionNet writes zeros
-    before and after tracking)."""
+    episode's first or last frame (sometimes wrong), and with a recorded state (not all zeros:
+    ActionNet writes zeros before and after tracking)."""
 
     if state is None:
-        return np.ones(len(frames), dtype=bool)
-    inside = (frames >= 0) & (frames < len(state) - 1)
+        return frames > 0
+    inside = (frames > 0) & (frames < len(state) - 1)
     rows = np.clip(frames, 0, len(state) - 1)
     return inside & (np.abs(state[rows]).sum(1) > 0)
 

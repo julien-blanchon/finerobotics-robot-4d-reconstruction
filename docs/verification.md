@@ -2822,3 +2822,26 @@ the out-of-sync episodes. Nothing written; status close. Details in `priors/onbo
 setups without their own camera (200 targets read): LOEO none 35.1 px, best (left base) 29.1, a
 17 % gain. lane02's cam_high is per setup (466 setups), so a dataset-level camera or base
 correction cannot fix it. Not written; details in `priors/onboarding/agilex__cobot_magic.md`.
+
+## Per-file top camera: Kai0 method and gates, ark-426f static view (2026-11-18)
+
+Both from the unseen overlays: grippers right, top camera NaN where never fitted. Fresh files
+only, checked own-arm clicks (pass 1, pass 2, check, identity), no first or last frame (the
+silhouette frame candidates and click moments now skip them). Archive
+`/e/project1/reformo/blanchon1/archives/kai0-r7-2026-11-18.tar.gz`. Pixels at 640 (Kai0).
+
+- **Kai0, 24 fresh files (6 per base root), 100 identified clicks.** The pooled per-file
+  silhouette fit (5 episodes) beats seeding from the nearest calibrated file and the root mean:
+  task_a--base 13.6 px (n 24) vs 49.0 / 46.5; task_a--dagger 17.9 (n 22) vs 20.3 / 19.9. 2-episode
+  fits: same median, longer tail. task_b--base: right arm 12.1 px, left 36.7 (arm model);
+  task_c--base 60.8 px with every camera (X5 arm model).
+- **Gates do not predict click error on Kai0.** Piper files: the CLI gate passes 7 of 18 and
+  flags 9 good files (flag precision 0.10); clicks on flagged files 17.7 px vs 16.1 on passing.
+  Relaxed thresholds or A/B drawn-tip agreement catch no bad file. Errors that remain are per
+  root and per arm (arm model), visible to per-root clicks, not to a per-file camera gate.
+- **Written:** every sampled task_a per-file fit (12 files) and task_a--base's stations copied to
+  task_a--advantage. Full task_a run projected at ~12 CPU-h, ~20 GPU-min, ~16 GB (not run).
+- **robomind2 ark-426f static view** (NaN: no pose in the priors). Per-segment silhouettes on 10
+  fresh segments: 1 of 10 pass, own-arm 67.1 px (n 14, 71 % > 30); the camera moves within
+  segments and sees the arms only when reaching. Not written. Details in
+  `priors/onboarding/kai0.md` (round 7) and `priors/onboarding/arx__x5.md`.

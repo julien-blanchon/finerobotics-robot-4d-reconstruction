@@ -80,8 +80,9 @@ class Layout:
     action: bool  # whether `action_aligned` is written
     # Per `state_aligned` entry: its raw state column and the map to it (reversible)
     mapping: tuple[dict[str, object], ...] = field(default=())
-    # The lag correction: `state_shift` (frames, whole) and the fitted `time_offset` (frames)
-    lag: dict[str, float] = field(default_factory=dict)
+    # The lag correction: `state_shift` (frames, whole), the fitted `time_offset` (frames) and
+    # `joint_time_offsets` (joint-name expression → frames on top, when the priors give any)
+    lag: dict[str, float | dict[str, float]] = field(default_factory=dict)
     # Cameras the priors ignore (worn by a person, not placeable): their columns are written,
     # NaN in every frame, so every camera of the dataset is present (`camera.calibrated` false)
     ignored: tuple[CameraInfo, ...] = ()

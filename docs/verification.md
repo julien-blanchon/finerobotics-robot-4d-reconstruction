@@ -2515,6 +2515,7 @@ leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`
 |---|---|---|---|---|---|
 | dreamdojo whole-body (ego) | 30 (23 episodes) | both bases | 26 | 15.9 → 14.7 | not written (7 % gain) |
 | robocoin lane103 (cam_head) | 14 (10 right) | right base | 18 | 34.1 → 26.3 | not written (23 % gain, far above the bar) |
+| robomind2 agilex-5b28 Piper (camera_front) | 25 (25 episodes) | camera (LOEO tie with camera + bases, the simpler kept) | 38 | 60.3 → 12.5 (end to end) | **written** (79 % gain); close, not passing: p90 83 px, 37 % > 30 px, second draw 17.9 px |
 
 - dreamdojo is at about 15.9 px on checked own-arm clicks.
 - lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on
@@ -2526,6 +2527,12 @@ leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`
 - **xvla**, both arm bases from 29 clicks over the sessions, per-session cam_high held: fresh
   6.0 → 3.3 px (n 21, near rest). **Written.** The lifting left arm (the 13 reaching clicks) only goes
   27.2 → 25.4: it is not a base error, and stays open.
+- **Round 3** (frames chosen on purpose: gripper open, tips in view, far from rest or raised):
+  - **lane103:** the 127 px dustpan clicks were misreads, on a bracket plate rather than a jaw. Fresh
+    on main: **13.1 px** (n 16), under the bar. Camera, base and joint-offset models do not gain on
+    the fresh set; nothing more is written.
+  - **xvla:** checked clicks on the raised left gripper give **9.4 px** fresh (n 15) on main. The
+    "lifting left arm" error came from unchecked first-round clicks; LOEO keeps none.
 
 **xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
 redrawn:

@@ -2789,6 +2789,32 @@ leave-one-episode-out (LOEO) on the own clicks, checked on the far-arm clicks (n
   Far-arm n is 13 on the fresh set, short of 15. Wrists stay *close*: far arm at the bar (14.5 px on
   n 15 and 13.2 on n 13), own tip ~25-30 px.
 
+**LingYu jaw-tip offset (2026-11-18).** A tool-point offset on the gripper, the wrist mounts and
+focals held (`experiments/lingyu_wrist_tool.py`). The clicked tip is the nearer jaw point
+`tcp ± (w/2 + a) y + e y + b z + c x` in the recorded `ee` frame: a is the opening at the tip, b the
+length, c the offset across the jaw plane, e the asymmetry. Each variant (a subset of a, b, c, e) is
+fitted to the own-tip clicks of s11 + s12 (n 21) and chosen by LOEO. It is fitted either per gripper
+(own camera) or as one mirrored jaw for both grippers. The far-arm clicks are never fitted. s13 is the
+held-out fresh set. Jaw points at the pad centre, as in the mount entry.
+
+| variant | LOEO own | far s11+s12 (n 15) | s13 own (n 17) | s13 far (n 13) |
+|---|---|---|---|---|
+| none | 24.3 | 14.5 | 29.6 | 13.2 |
+| shared jaw, best (abc) | 23.5 | 23.1 | 24.4 | 16.0 |
+| per gripper abce (LOEO pick) | **10.2** | 25.9 | 8.4 | 27.4 |
+| per gripper ce | 12.3 | 18.8 | 9.6 | 13.8 |
+| per gripper c (−1.16 / +1.23 cm) | 15.2 | 19.1 | 14.1 | 12.8 |
+
+- A shared jaw (length, opening, shape) does not move the own tip. Per-gripper offsets fix it (17 of
+  17 fresh clicks better), with opposite signs on the two grippers.
+- Both wrist cameras sit alike in their own `ee` frames except across the jaw plane (−4.50 vs
+  −2.07 cm). The fitted c makes the camera-to-tip distance 3.34 vs 3.31 cm: the clicks ask for
+  symmetric cameras relative to the jaws, i.e. a mount correction. That correction costs the far
+  arm (entry above), and so does this form: far 14.5 → 19.1 px on the training sets. On the fresh set
+  it holds (13.2 → 12.8, n 13). Pooled over all three sets, n 28: 13.6 → 13.5, p90 36.6 → 40.1.
+- **Not written**: the far arm does not hold on the training sets, and the LOEO pick wrecks it.
+  Wrists stay *close*.
+
 ## Method
 
 Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `54b8e49`:

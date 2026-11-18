@@ -322,20 +322,7 @@ class Produce:
         if unknown:
             raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
         if "setup" not in self.skip:
-            size = self.shard_size
-            context = SetupContext(
-                self.dataset,
-                root,
-                target,
-                tuple(e for k in mine for e in selection[k * size : (k + 1) * size]),
-                tuple(selection),
-                self.device,
-                self.threads,
-                lambda args: self._gpu(args, clocks["setup"]),
-            )
-            for stage in steps.setup:
-                with _timed(clocks["setup"]):
-                    run_setup(stage, context)
+            self._setup(root, steps, target, mine, selection, clocks["setup"])
         with _timed(clocks["reconstruct"]):
             Reconstruct(
                 self.dataset,
@@ -390,6 +377,32 @@ class Produce:
         previous = json.loads(log.read_text()) if log.exists() else []
         log.write_text(json.dumps([*previous, record], indent=1))
         print(json.dumps(record["seconds"]))
+
+    def _setup(
+        self,
+        root: Path,
+        steps: Steps,
+        target: Path,
+        mine: list[int],
+        selection: list[int],
+        clock: _Clock,
+    ) -> None:
+        """The config's setup stages for this worker's shards (`run_setup`)."""
+
+        size = self.shard_size
+        context = SetupContext(
+            self.dataset,
+            root,
+            target,
+            tuple(e for k in mine for e in selection[k * size : (k + 1) * size]),
+            tuple(selection),
+            self.device,
+            self.threads,
+            lambda args: self._gpu(args, clock),
+        )
+        for stage in steps.setup:
+            with _timed(clock):
+                run_setup(stage, context)
 
     def _correct(
         self,

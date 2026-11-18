@@ -30,14 +30,14 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 ## Hours by kind and status
 
 <!-- coverage:begin -->
-| kind | passing | close | failing | unvalidated | blocked | not attempted | skipped (egocentric) | skipped (no robot or device) | total |
-|---|---|---|---|---|---|---|---|---|---|
-| robot real | 14,575 | 5,276 | 2,212 | 2,676 | 1,023 | 335 | 0 | 0 | 26,096 |
-| robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 2,137 | 0 | 0 | 186 | 0 | 16,979 | 0 | 0 | 19,302 |
-| egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
-| other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 49,625 | 5,276 | 2,212 | 3,000 | 1,321 | 17,318 | 137,625 | 8,437 | 224,815 |
+| kind | passing | close | failing | unvalidated | blocked | not attempted | skipped (user decision) | skipped (egocentric) | skipped (no robot or device) | total |
+|---|---|---|---|---|---|---|---|---|---|---|
+| robot real | 18,195 | 2,681 | 1,187 | 2,676 | 1,023 | 335 | 0 | 0 | 0 | 26,096 |
+| robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
+| UMI / handheld gripper | 2,137 | 9,011 | 0 | 2,351 | 0 | 5,798 | 4.8 | 0 | 0 | 19,302 |
+| egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
+| other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
+| **all** | 53,245 | 11,692 | 1,187 | 5,165 | 1,321 | 6,138 | 4.8 | 137,625 | 8,437 | 224,815 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -47,7 +47,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | syngrasp-1b | syngrasp-1b | robot sim | 11,292 | franka__panda | passing 11,292 |
 | hubego-100k | hubego-100k | egocentric human | 10,122 | — | skipped (egocentric) 10,122 |
 | egosuite | egosuite | egocentric human | 9,602 | — | skipped (egocentric) 9,602 |
-| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | not attempted 9,011 |
+| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | close 9,011 |
 | rekadaily-10k | rekadaily-10k | egocentric human | 7,830 | — | skipped (egocentric) 7,830 |
 | rovid-x | rovid-x | other | 5,947 | — | skipped (no robot or device) 5,947 |
 | molmobot | molmobot | robot sim | 5,228 | franka__panda, rainbow__rby1 | passing 5,228 |
@@ -55,30 +55,30 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | openneodata | openneodata | UMI / handheld gripper 3,004; robot real 1,998 | 5,002 | arx__x5, flexiv__rizon4, trossen__aloha, umi, umi_single, ur__ur5e | passing 1,764; failing 157; unvalidated 77; not attempted 3,004 |
 | interndata-a1-sim | interndata-a1 | robot sim | 3,867 | agibot__g1, agilex__aloha_agilex, arx__x5, franka__panda | passing 3,867 |
 | axis | axis-v1 | robot sim 3,263; egocentric human 106 | 3,369 | franka__panda, rethink__sawyer | passing 3,263; skipped (egocentric) 106 |
-| agibot-world | agibot-world | robot real 3,340; robot sim 11 | 3,351 | agibot__g1, agibot__g2 | passing 522; close 2,818; unvalidated 11 |
+| agibot-world | agibot-world | robot real 3,340; robot sim 11 | 3,351 | agibot__g1, agibot__g2 | passing 3,142; close 198; unvalidated 11 |
 | abc-130k | abc-130k | robot real | 2,498 | i2rt__yam | passing 2,475; unvalidated 23 |
 | gen-humanwholebody | gen-humanwholebody | other | 2,490 | — | skipped (no robot or device) 2,490 |
 | groot-x-embodiment-sim | groot-x-embodiment-sim | robot sim | 2,255 | fourier__gr1, franka__panda, galaxea__r1_pro, unitree__g1 | passing 2,242; unvalidated 13 |
-| hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | not attempted 2,165 |
+| hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | unvalidated 2,165 |
 | hifi-umi-2k | hifi-umi-2k | UMI / handheld gripper | 2,137 | simpleai_umi_4.0 | passing 2,137 |
 | robocasa365 | robocasa365 | robot sim | 2,019 | franka__panda | passing 2,019 |
-| open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | passing 259; close 351; unvalidated 364; blocked 964; not attempted 30 |
+| open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | passing 609; unvalidated 364; blocked 964; not attempted 30 |
 | 2026-challenge-demos | 2026-challenge-demos | robot sim | 1,953 | galaxea__r1_pro | passing 1,953 |
 | gen-humanego | gen-humanego, gen-humanego-part2 | egocentric human | 1,848 | — | skipped (egocentric) 1,848 |
 | fineart | FineART | robot real | 1,718 | trossen__ai_stationary | passing 1,718 |
 | fetchman-data | fetchman-data | robot sim | 1,445 | unitree__g1 | passing 1,445 |
-| robocoin | robocoin | robot real | 1,295 | agibot__g1, agilex__cobot_magic, ai2robotics__alphabot-2, discover-robotics__airbot-mmk2, galaxea__r1_lite, galbot__g1, leju__kuavo-4, realman__rmc-aida-l, trossen__aloha, unitree__g1, unitree__g1-inspire | close 273; failing 407; unvalidated 606; blocked 10 |
+| robocoin | robocoin | robot real | 1,295 | agibot__g1, agilex__cobot_magic, ai2robotics__alphabot-2, discover-robotics__airbot-mmk2, galaxea__r1_lite, galbot__g1, leju__kuavo-4, realman__rmc-aida-l, trossen__aloha, unitree__g1, unitree__g1-inspire | close 327; failing 352; unvalidated 606; blocked 10 |
 | tracker-pov | tracker-pov | egocentric human | 1,197 | — | skipped (egocentric) 1,197 |
 | iumi | iumi | UMI / handheld gripper | 1,169 | umi_bimanual_gripper | not attempted 1,169 |
 | egoverse | egoverse | egocentric human | 1,147 | — | skipped (egocentric) 1,147 |
 | daimon-infinity | daimon-infinity | UMI / handheld gripper 1,083; egocentric human 42 | 1,124 | daimon_dual_ugripper, daimon_ugripper_left, daimon_ugripper_right | not attempted 1,083; skipped (egocentric) 42 |
-| robomind2 | robomind-v2 | robot real 1,050; robot sim 23 | 1,072 | agilex__cobot_magic, agilex__cobot_magic_mobile, arx__x5, franka__panda, ur__ur5e, x-humanoid__tianyi2, x-humanoid__tien-kung | passing 178; close 392; failing 147; unvalidated 309; blocked 23; not attempted 23 |
+| robomind2 | robomind-v2 | robot real 1,050; robot sim 23 | 1,072 | agilex__cobot_magic, agilex__cobot_magic_mobile, arx__x5, franka__panda, ur__ur5e, x-humanoid__tianyi2, x-humanoid__tien-kung | passing 570; failing 147; unvalidated 309; blocked 23; not attempted 23 |
 | xperience-10m | xperience-10m | egocentric human | 1,057 | — | skipped (egocentric) 1,057 |
 | interndata-m1 | interndata-m1 | robot sim | 1,038 | agilex__aloha_agilex, franka__panda | passing 874; blocked 164 |
 | openaoe-2000h | openaoe-2000h | egocentric human | 962 | — | skipped (egocentric) 962 |
 | dreamzero-egoverse-360-pretrain | dreamzero-egoverse-360-pretrain | egocentric human | 834 | — | skipped (egocentric) 834 |
 | egodex | egodex | egocentric human | 829 | — | skipped (egocentric) 829 |
-| primebot-challenge | primebot-challenge | robot real 532; UMI / handheld gripper 201 | 733 | umi, umi_bimanual_gripper, umi_gripper, x2w | failing 532; not attempted 201 |
+| primebot-challenge | primebot-challenge | robot real 532; UMI / handheld gripper 201 | 733 | umi, umi_bimanual_gripper, umi_gripper, x2w | close 532; not attempted 201 |
 | molmoact2-yam | molmoact2-yam | robot real | 704 | i2rt__yam | close 704 |
 | nvidia-kitchen-demos | nvidia-kitchen-demos | robot sim | 612 | franka__panda | passing 612 |
 | stereo-550 | stereo-550 | egocentric human | 549 | — | skipped (egocentric) 549 |
@@ -89,19 +89,19 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | galaxea-open-world | galaxea-open-world | robot real | 484 | galaxea__r1_lite | passing 484 |
 | wiyh | wiyh | egocentric human | 462 | — | skipped (egocentric) 462 |
 | fastumi-100k | fastumi-100k | UMI / handheld gripper | 448 | fastumi_dual_arm, fastumi_single_arm | unvalidated 186; not attempted 262 |
-| hiw-500 | hiw-500 | robot real | 378 | unitree__g1 | failing 378 |
+| hiw-500 | hiw-500 | robot real | 378 | unitree__g1 | close 378 |
 | community-v3 | huggingface-community-v3 | robot real | 367 | agilex__aloha_agilex, agilex__piper, arx__x5, franka__panda, hello-robot__stretch, hello-robot__stretch3, koch, mcx, moss, mycobot320, realman__rm65, robotis__ffw, rx200, sam, sam_two, thefrenchhandle__so101, therobotstudio__so100, trossen__ai_stationary, trossen__aloha, trossen__aloha_mobile, trossen__viperx_300, trossen__widowx_250, ufactory__lite6, ufactory__xarm6, ufactory__xarm7, unitree__g1, unitree__g1-inspire, unitree__z1, unknown, ur__ur5e | failing 9.2; unvalidated 313; blocked 17; not attempted 28 |
 | realsource-world | realsource-world | robot real | 341 | realman__rmc-aida-l | passing 341 |
 | sharpadex-v1.0 | sharpadex-v1.0 | robot real | 300 | SharpaDex bimanual dexterous | passing 300 |
 | robomind | robomind-v1 | robot real 224; robot sim 55 | 279 | agilex__cobot_magic, franka__fr3, franka__panda, ur__ur5e, x-humanoid__tien-kung | passing 94; unvalidated 146; blocked 3.5; not attempted 35 |
 | captaincook4d | captaincook4d | egocentric human | 267 | — | skipped (egocentric) 267 |
-| kai0 | kai0 | robot real | 213 | agilex__cobot_magic | close 213 |
+| kai0 | kai0 | robot real | 213 | agilex__cobot_magic | passing 13; close 200 |
 | stera-10m | stera-10m | egocentric human | 181 | — | skipped (egocentric) 181 |
 | habit | habit | robot real | 164 | franka__fr3 | unvalidated 164 |
-| actionnet | actionnet | robot real | 156 | fourier__gr1t1 | close 156 |
+| actionnet | actionnet | robot real | 156 | fourier__gr1t1 | passing 156 |
 | lingyu-realworld-robotics | lingyu-realworld-robotics | robot real | 139 | TeleAvatar | close 139 |
 | full_folding | full_folding | robot real | 131 | enactic__openarm | close 131 |
-| dreamdojo-gr1 | dreamdojo-gr1 | robot real | 105 | fourier__gr1 | close 88; unvalidated 17 |
+| dreamdojo-gr1 | dreamdojo-gr1 | robot real | 105 | fourier__gr1 | passing 88; unvalidated 17 |
 | bridgedata2 | bridgedata2 | robot real | 100 | trossen__widowx_250 | failing 50; unvalidated 50 |
 | touchscale | touchscale | egocentric human | 100 | — | skipped (egocentric) 100 |
 | diverseumi-sample100 | diverseumi-sample100 | UMI / handheld gripper | 100 | bimanual_handheld_umi | not attempted 100 |
@@ -118,9 +118,9 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | vista-umi-5k | vista-umi-5k | UMI / handheld gripper | 54 | fastumi_pro_bimanual_handheld | not attempted 54 |
 | trex | t-rex | robot real | 51 | dexmate__vega-1 | passing 51 |
 | aist-bimanip | aist-bimanip | robot real | 50 | trossen__aloha | unvalidated 50 |
-| deco50 | deco50 | robot real | 50 | unitree__h1_2 | failing 50 |
+| deco50 | deco50 | robot real | 50 | unitree__h1_2 | close 45; failing 4.7 |
 | dexmimicgen | dexmimicgen | robot sim | 40 | fourier__gr1, franka__panda | passing 5.8; unvalidated 35 |
-| humanoid-everyday | humanoid-everyday | robot real | 32 | unitree__g1, unitree__h1_2 | failing 32 |
+| humanoid-everyday | humanoid-everyday | robot real | 32 | unitree__g1, unitree__h1_2 | close 15; failing 16 |
 | molmoact | molmoact | robot real | 31 | franka__panda | unvalidated 31 |
 | high-quality-folding | huggingface-high-quality-folding | robot real | 30 | enactic__openarm | unvalidated 30 |
 | rdt-ft-data | rdt-ft-data | robot real | 30 | agilex__cobot_magic | failing 30 |
@@ -132,7 +132,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | petaldex | petaldex | robot real | 11 | tianji__marvin-wuji-hand | close 11 |
 | interndata-a1-real | interndata-a1 | robot real | 8.5 | agibot__g1 | unvalidated 8.5 |
 | vitra-teledata | vitra-teledata | robot real | 5.7 | realman__rm75-xhand | blocked 5.7 |
-| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_gripper | not attempted 4.8; skipped (no robot or device) 0.3 |
+| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_gripper | skipped (user decision) 4.8; skipped (no robot or device) 0.3 |
 | human-1m-100k | human-1m-100k, human-1m-100k-part2, human-1m-100k-part3, human-1m-100k-part4 | egocentric human | unknown (no meta) | — | skipped (egocentric) 0 |
 <!-- coverage:end -->
 
@@ -242,7 +242,8 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 | dataset | rotation reading (checked) | lag | camera mounts | output | check |
 |---|---|---|---|---|---|
 | fastumi single arm (186 h) | `rpy` (Rz Ry Rx); the intrinsic reading puts the camera 30 cm off the device with a 220 px focal | video 2 frames (100 ms) behind the record | one fisheye, 124.7 px; orientation within 9° over 4 episodes, translation ±8 cm | fast route, 12 episodes in 1.1 s | fresh own-finger clicks **4.4 px** (n 24, p90 8.8, all 24 checked ok) on 12 never-used episodes: mount orientation, lens, fingers and gripper mapping right; the trajectory is checked only by the fit's track residual (1.9 px), no second view |
-| hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing** (the left gripper has only 2 validation clicks) |
+| hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing**; left gripper alone 7.5 px (n 56, 49 fresh episodes) |
+| realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | lens build per episode and hand from the upstream camera_info (fx 198 / 240 px at 512) by the `lens_group` setup stage; lost poses NaN; fresh checked clicks: own fingertips 11.8 px (n 28), cross-hand **22.3 px** (n 11): **close** |
 
 <img src="assets/stills/umi-fastumi-show.jpg" alt="FastUMI never-used episode 18148: the box fingers drawn over the real fingers, open and closed" width="100%">
 
@@ -256,6 +257,11 @@ each hand's cameras draw the other device (axes and rod) at its gripper.</sub>
 
 <img src="assets/stills/umi-hifi-jaws.jpg" alt="HiFi-UMI validation episode 70686 with the jaws drawn" width="60%">
 
+<img src="assets/stills/umi-realomni-tips.jpg" alt="RealOmni: drawn fingertips of both hands on 6 never-used episodes" width="60%">
+
+<sub><b>RealOmni</b>, 6 never-used episodes, both wrist cameras, fast route: own fingertips (red) and the
+other hand's (cyan), nothing else drawn.</sub>
+
 <sub><b>HiFi-UMI with jaws</b>, validation episode 70686 (fast route): the own jaws on the real
 fingers in the up cameras, the other gripper's jaws on its beak.</sub>
 
@@ -268,9 +274,10 @@ moved 7-12 cm, and the cross-hand jaw tips went from 21 to 7 px.
 
 **Next steps.**
 1. HiFi: done (jaws, translations from checked jaw-tip clicks, 7.1 px fresh; `priors/onboarding/umi.md`).
-2. The datasets with a **static second view** first, as they validate the trajectory directly:
-   soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), deform360 (dome), hy-embodied
-   (`cam_high`, if static). Then the shared-frame bimanual ones by cross-hand clicks:
+2. Static second view: hy-embodied tried (2026-11-18): one `cam_high` pose for the whole dataset
+   fails on fresh clicks (27.2 px, n 22; setups differ): per-setup top camera next. Remaining:
+   soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), hy-embodied (`cam_high`, if
+   static). deform360 (dome): skipped, user decision (2026-11-18). Then the shared-frame bimanual ones by cross-hand clicks:
    realomni-10kh (9,011 h), openneodata umi-dual (1,909 h), iumi (1,169 h).
 3. Hands recorded relative to their own start (FastUMI dual, vista-umi): the second hand's
    root as an episode-scope free body, solved per episode on the light route.

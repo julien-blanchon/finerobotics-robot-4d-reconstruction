@@ -1466,6 +1466,15 @@ class Reconstruct:
             summary |= found
             if found.get("flagged"):
                 summary["route"] = "light"
+        # Frames where a camera has no pose: its body's record was lost (a floating chain's
+        # zero quaternion, `r4r.data.lerobot._floating`); those rows are written NaN
+        lost = {
+            n: int((~poses[c].flatten(1).isfinite().all(1)).sum())
+            for c, n in enumerate(rig.names)
+            if n not in lacking
+        }
+        if any(lost.values()):
+            summary["lost_frames"] = {n: k for n, k in lost.items() if k}
         light = set(unknowns.free) | (set(checked) if summary.get("flagged") else set())
         if light - set(names):  # a body solved (a re-placed robot base): every camera with it
             light |= set(names)

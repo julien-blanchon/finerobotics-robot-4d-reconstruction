@@ -196,7 +196,9 @@ Quality and provenance, not features. The file can be dropped later.
 - **Per episode** (`episodes`; past 20,000 episodes in `meta/r4r.episodes.parquet`):
   `source_episode_index`, `route` (`fast` | `light` | `full`), `median_px`, `track_share`,
   `flagged` (fit check), and `cameras`: per camera `recorded`, `held calibration`,
-  `light solve`, `full solve` or `not calibrated`.
+  `light solve`, `full solve` or `not calibrated`; `lost_frames` (only when some): per camera
+  the frames written NaN because the record of its body was lost (a handheld device's pose
+  recorded as a zero quaternion: tracking lost, `r4r.data.lerobot._floating`).
 - **Per episode, `checks`** (`null` unless `r4r check` ran before the merge):
   - `sync_rho`: the mean over the cameras of the correlation between image change and the
     motion the state predicts;

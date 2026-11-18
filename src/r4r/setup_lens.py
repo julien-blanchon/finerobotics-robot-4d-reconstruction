@@ -215,7 +215,19 @@ def untried(root: Path, cameras: tuple[str, ...], episodes: tuple[int, ...]) -> 
     return [e for e in episodes if e not in (done or set())]
 
 
+def _pool(threads: int) -> ProcessPoolExecutor:
+    """Worker processes started fresh (`spawn`): a forked child of a process whose torch
+    thread pool already ran fails ("Invalid thread pool"), as inside `r4r produce`."""
+
+    import multiprocessing
+
+    return ProcessPoolExecutor(max(1, threads), mp_context=multiprocessing.get_context("spawn"))
+
+
 def _one(args: tuple[Path, int, tuple[str, ...], int]) -> tuple[int, np.ndarray | None, str]:
+    import torch
+
+    torch.set_num_threads(1)  # one process per thread of the stage
     root, episode, cameras, frames = args
     try:
         return episode, thumbnails(root, episode, list(cameras), frames), ""
@@ -230,7 +242,7 @@ def classify(
 
     rows = []
     jobs = [(root, e, o.cameras, o.frames) for e in episodes]
-    with ProcessPoolExecutor(max(1, threads)) as pool:
+    with _pool(threads) as pool:
         for episode, thumbs, error in pool.map(_one, jobs):
             if thumbs is None:
                 rows.append({"episode": episode, "error": error, "p": {}, "station": {}})
@@ -256,8 +268,12 @@ def classify(
 
 def write(root: Path, o: Options, found: list[dict]) -> None:
     """The classified episodes into the episodes table: one row per (episode, camera) added
-    where missing, `station.<camera>` and `lens_p.<camera>` on every row of the episode (an
-    episode that failed to decode gets p NaN: tried, no build)."""
+    where missing, `station.<camera>` and `lens_p.<camera>` on every row of the episode. An
+    episode that failed to decode is left out (untried: the next run tries it again)."""
+
+    found = [r for r in found if "error" not in r]
+    if not found:
+        return
 
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -287,7 +303,7 @@ def write(root: Path, o: Options, found: list[dict]) -> None:
     for c in o.cameras:
         for column, kind, value in (
             (STATION + c, pa.string(), lambda r, c=c: r["station"].get(c)),
-            (PROBABILITY + c, pa.float64(), lambda r, c=c: r["p"].get(c, float("nan"))),
+            (PROBABILITY + c, pa.float64(), lambda r, c=c: r["p"][c]),
         ):
             old = (
                 table[column].to_pylist() if column in table.column_names else [None] * len(numbers)
@@ -316,7 +332,7 @@ def _thumbs_main(dataset: str, out: Path, listing: Path, threads: int) -> None:
     episodes = [int(x) for x in listing.read_text().replace("\n", ",").split(",") if x.strip()]
     saved, seconds = {}, []
     began = time.perf_counter()
-    with ProcessPoolExecutor(threads) as pool:
+    with _pool(threads) as pool:
         for episode, thumbs, error in pool.map(
             _one, [(root, e, cameras, FRAMES) for e in episodes]
         ):

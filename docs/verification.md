@@ -2815,6 +2815,18 @@ held-out fresh set. Jaw points at the pad centre, as in the mount entry.
 - **Not written**: the far arm does not hold on the training sets, and the LOEO pick wrecks it.
   Wrists stay *close*.
 
+## RoboCOIN lanes 21, 103, 104: video/state lag (2026-11-18)
+
+The lane02 lag check (windowed wrist sync per episode, and checked clicks against the drawing shifted in time)
+on lanes 21, 103 and 104. Details: `priors/onboarding/agilex__cobot_magic.md`, "RoboCOIN lanes 21, 103, 104:
+video/state lag".
+- lane21 (60 episodes, every repo) and lane103 (109, every repo): in sync. lane103's checked clicks are sharpest
+  at 0 frames (fresh 13.1 px, 39.9 at -9).
+- lane104 (691 episodes, 74 setups): in sync except one repo, `organize_desk_fail` (117 episodes, 2.55 h), at
+  -9 frames (-0.3 s) on every episode. Written as `time_offset`; after it the sync reads in sync on 114 of 117.
+- No existing click falls in a lagged episode, so the click scores do not move (lane103 13.1, lane104 22.7,
+  lane21 54.0 px). lane103's tail (5 of 16 over 30 px) is not a lag.
+
 ## lane02 per-setup head camera: the video lags the state (2026-11-18)
 
 robocoin lane02 (114 h): its cam_high sits differently in each of 560 setups without a camera

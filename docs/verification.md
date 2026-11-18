@@ -2995,3 +2995,15 @@ silhouette frame candidates and click moments now skip them). Archive
   fresh segments: 1 of 10 pass, own-arm 67.1 px (n 14, 71 % > 30); the camera moves within
   segments and sees the arms only when reaching. Not written. Details in
   `priors/onboarding/kai0.md` (round 7) and `priors/onboarding/arx__x5.md`.
+
+## Kai0 arm models from clicks: task_b--base left arm, task_c--base X5 arms (2026-11-18)
+
+One-time calibration on round 7's checked own-arm clicks (task_b 31, task_c 23) with the per-file
+cameras held; model chosen by leave-one-episode-out (task_b: left j1-j3 offsets, LOEO 18.4 → 12.0
+px; task_c: both bases, j2 / j3 / j5, TCP, 60.8 → 21.2); validated on 8 fresh files per root (48
+checked, identified clicks, cameras refitted under each model). Fresh medians, current → model:
+task_b 25.9 → 24.7 px (left 28.9 → 30.0), task_c 21.7 → 37.3 (left 66.9 → 44.5, right 11.2 →
+36.0). Below the 30 % bar on both: **not written.** A model chosen on calibration + fresh clicks
+together does no better on the second fresh draw (task_b 14.9 → 19.1, task_c 10.4 → 31.0). The
+error moves with the file and the moment, not with the arm. Details in `priors/onboarding/kai0.md`
+(round 8); archive `/e/project1/reformo/blanchon1/archives/kai0-r8-2026-11-18.tar.gz`.

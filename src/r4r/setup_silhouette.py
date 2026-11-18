@@ -95,6 +95,8 @@ class Options:
     seeds: int = 3
     mirror: bool = False
     free_body: str = ""
+    # The focal held for the fits when the priors give none (see `r4r silhouette --focal`)
+    focal: float = 0.0
     gate: Gate = Gate()
     # Setups fitted per run at most (0: all)
     limit: int = 0
@@ -174,7 +176,8 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
         return
     root, camera = context.root, o.camera
     runs, _ = setup_runs(root, camera)
-    work = context.target / f".setup-silhouette-{camera}-{os.getpid()}"
+    # Kept after a failure: a rerun reuses its masks (`r4r segment` skips written setups)
+    work = context.target / f".setup-silhouette-{camera}-{names[0]}"
     masks = work / "masks"
     masks.mkdir(parents=True, exist_ok=True)
     config = silhouette.SilhouetteConfig(free_body=o.free_body)
@@ -206,7 +209,7 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
     gpu_s = time.perf_counter() - began
     base = Silhouette(
         context.dataset, camera, stations=tuple(names), samples=o.samples, held=o.held,
-        seeds=o.seeds, mirror=o.mirror, free_body=o.free_body,
+        seeds=o.seeds, mirror=o.mirror, free_body=o.free_body, focal=o.focal,
         scatter_px=o.gate.pass_scatter_px, masks=masks, retry=True,
     )  # fmt: skip
     first = work / "first.jsonl"

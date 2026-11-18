@@ -2026,6 +2026,9 @@ class Silhouette:
     seeds: int = 3
     # Fit the focal too (default: only when the priors give none)
     free_focal: bool = False
+    # The focal (px) held for the fit when the priors give none (a dataset whose uncalibrated
+    # setups must stay NaN: a dataset-level focal with no pose would solve them per episode)
+    focal: float = 0.0
     # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
     # gripper whose real shape differs from the drawn one
     exclude: str = ""
@@ -2141,6 +2144,8 @@ class Silhouette:
                 print(f"{name}: no usable episode, skipped")
                 continue
             pose, focal, focal_range = fitting[0].prior
+            if focal is None and self.focal > 0:
+                focal, focal_range = self.focal, 0.0
             if focal is None:
                 raise SystemExit(
                     f"{self.camera}: no focal in the priors (give one, then --free-focal)"

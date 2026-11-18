@@ -20,7 +20,15 @@ An episode is **frozen** when every arm's spread is under `arm_spread` while the
 and nothing else recorded moves. An arm state that is exactly constant (spread 0, a stale record)
 needs only `stale_pairs` changing pairs: a short motion in a corner of the view changes few.
 One still arm of a bimanual robot is ordinary (one-arm tasks): it is listed (`still_arms`), not
-flagged. An episode whose arms and video are both still is idle. Without a detected end
+flagged. An episode whose arms and video are both still is idle.
+
+**Stale arm** (`stale_arm`, per dataset: `frozen_stale_arm` in `priors/production.json`): one arm's
+state exactly constant over the episode (spread 0: a resting arm still reads encoder noise) while
+the camera riding on that arm sees its view change in at least `changing_share` of the pairs: the
+arm moves and its record does not (RoboMIND2 agilex-5b28: 860 Piper episodes, 19.6 h, one arm's
+feed frozen at a fixed pose while its wrist view moves). The arm is drawn at a pose it never had,
+so the episode is flagged like a frozen one (`stale_arms`). Off by default: a dataset that pads an
+unused arm with constants and still films from it would lose every episode. Without a detected end
 effector, every mapped joint counts as one arm (`state`).
 """
 
@@ -58,6 +66,8 @@ class FrozenConfig:
     frames: int = 12
     # Recorded base travel (metres, any axis) that counts as the base moving
     base_travel: float = 0.05
+    # Flag an arm whose state is exactly constant while the camera on that arm sees motion
+    stale_arm: bool = False
 
 
 def arm_joints(robot: Robot, bodies: dict[str, int]) -> dict[str, list[int]]:
@@ -78,6 +88,25 @@ def arm_joints(robot: Robot, bodies: dict[str, int]) -> dict[str, list[int]]:
     }
     shared = set.intersection(*chains.values()) if len(chains) > 1 else set()
     return {arm: sorted(joints - shared) for arm, joints in chains.items()}
+
+
+def arm_cameras(robot: Robot, chains: dict[str, list[int]], cameras: list) -> dict[str, str]:
+    """Per arm, a moving camera whose link hangs below one of that arm's own joints (a wrist
+    camera); arms with none are left out."""
+
+    out: dict[str, str] = {}
+    for camera in cameras:
+        link = getattr(camera.prior, "link", None) if camera.moving else None
+        if not link or link not in robot.body_names:
+            continue
+        body, above = robot.body(link), set()
+        while body > 0:
+            above.add(body)
+            body = robot.body_parent[body]
+        for arm, joints in chains.items():
+            if arm not in out and any(robot.joint_body[j] in above for j in joints):
+                out[arm] = camera.name
+    return out
 
 
 def arm_spread(qpos: np.ndarray, columns: list[int]) -> float:
@@ -113,21 +142,33 @@ def verdict(
     changes: np.ndarray,
     config: FrozenConfig = FrozenConfig(),
     other_moves: bool = False,
+    arm_changes: dict[str, np.ndarray] | None = None,
 ) -> dict[str, object]:
     """The episode's flags from its arms' spreads, its video changes and whether anything else
-    recorded (other joints, the base) moves."""
+    recorded (other joints, the base) moves; `arm_changes`: per arm, the video changes of a
+    camera riding on it (the stale-arm rule, module doc)."""
 
     changing = changes > config.video_change
     moving_video = bool(len(changes) > 0 and np.mean(changing) >= config.changing_share)
     still = sorted(a for a, s in spreads.items() if np.isfinite(s) and s < config.arm_spread)
     stale = bool(spreads) and all(s == 0.0 for s in spreads.values())
     moving_video |= stale and int(np.count_nonzero(changing)) >= config.stale_pairs
+    stale_arms = sorted(
+        arm
+        for arm, c in (arm_changes or {}).items()
+        if config.stale_arm
+        and spreads.get(arm) == 0.0
+        and len(c) > 0
+        and np.mean(c > config.video_change) >= config.changing_share
+    )
+    frozen = moving_video and bool(spreads) and len(still) == len(spreads) and not other_moves
     return {
         "video_change": float(np.median(changes)) if len(changes) else float("nan"),
         "video_moves": moving_video,
         "still_arms": still,
+        "stale_arms": stale_arms,
         "other_moves": other_moves,
-        "frozen": moving_video and bool(spreads) and len(still) == len(spreads) and not other_moves,
+        "frozen": frozen or bool(stale_arms),
         "idle": not moving_video and len(still) == len(spreads) and bool(spreads),
     }
 
@@ -178,17 +219,23 @@ def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig(
         other_moves |= bool(np.ptp(motion[:, :3, 3], axis=0).max() >= config.base_travel)
     cameras = sorted(loaded.cameras, key=lambda c: c.moving)  # a static camera first
     changes = np.zeros(0)
+    arm_changes: dict[str, np.ndarray] = {}
     if cameras and len(usable) > 1:
         moments = spread_steps(steps, config.frames)
         frames = keyframes(root, episode, moments, [cameras[0].name])[cameras[0].name]
         changes = video_changes(frames.permute(0, 2, 3, 1).numpy())
+        if config.stale_arm:
+            for arm, camera in arm_cameras(robot, chains, loaded.cameras).items():
+                if spreads.get(arm) == 0.0:
+                    seen = keyframes(root, episode, moments, [camera])[camera]
+                    arm_changes[arm] = video_changes(seen.permute(0, 2, 3, 1).numpy())
     return {
         "episode": episode,
         "frames": steps,
         "camera": cameras[0].name if cameras else None,
         "spreads": spreads,
         "unmapped": sorted(set(bodies) - set(spreads)),
-        **verdict(spreads, changes, config, other_moves),
+        **verdict(spreads, changes, config, other_moves, arm_changes),
     }
 
 
@@ -209,6 +256,8 @@ def check_row(
         detail = f"error: {type(error).__name__}: {error}"[:300]
         return base | {"score": float("nan"), "detail": detail}
     kind = "frozen" if found["frozen"] else "idle" if found["idle"] else "moving"
+    if found.get("stale_arms"):
+        kind = "stale arm: " + ", ".join(found["stale_arms"])
     return base | {
         "camera": found["camera"] or "",
         "score": float(found["frozen"]),

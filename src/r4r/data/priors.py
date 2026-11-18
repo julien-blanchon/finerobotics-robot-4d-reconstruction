@@ -111,6 +111,12 @@ record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orie
 `r4r.geometry.rotations.from_columns`. Each entry appends six columns to the joint state, after
 the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
 Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
+A pose recorded per tracking chunk, each chunk in its own world frame, adds `"chunks":
+["<own chunk-id feature>", "<other hands' ...>"]` and `"step": {"feature": "action", "columns":
+[0, 1, 2, 3, 4, 5]}` (the local step from frame k to k+1, translation then rotation vector in the
+device's frame at k): every chunk is moved into the episode's reference chunk (the most common
+over the `chunks` features) by chaining the steps across each chunk change
+(`r4r.data.lerobot._bridged`); a chunk no step reaches is NaN.
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
@@ -405,6 +411,13 @@ class FloatingPose:
     orientation: tuple[int, ...]
     rotation: str
     scale: float = 1.0
+    # Poses recorded per tracking chunk, each chunk in its own world frame (DiverseUMI's SLAM
+    # chunks): `chunks` names the chunk-id features, this pose's own first (the others only vote
+    # for the episode's reference chunk, so every hand of an episode shares it); `step` (feature,
+    # six column indices) is the recorded local step from frame k to k+1, translation
+    # `R_k^T (p_{k+1} - p_k)` then rotation vector of `R_k^T R_{k+1}`, valid across a chunk change
+    chunks: tuple[str, ...] = ()
+    step: tuple[str, tuple[int, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -777,6 +790,8 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 tuple(f["orientation"]),
                 f["rotation"],
                 float(f.get("scale", 1.0)),
+                tuple(f.get("chunks", ())),
+                (f["step"]["feature"], tuple(f["step"]["columns"])) if "step" in f else None,
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

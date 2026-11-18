@@ -2526,6 +2526,12 @@ leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`
 - **xvla**, both arm bases from 29 clicks over the sessions, per-session cam_high held: fresh
   6.0 → 3.3 px (n 21, near rest). **Written.** The lifting left arm (the 13 reaching clicks) only goes
   27.2 → 25.4: it is not a base error, and stays open.
+- **Round 3** (frames chosen on purpose: gripper open, tips in view, far from rest or raised):
+  - **lane103:** the 127 px dustpan clicks were misreads, on a bracket plate rather than a jaw. Fresh
+    on main: **13.1 px** (n 16), under the bar. Camera, base and joint-offset models do not gain on
+    the fresh set; nothing more is written.
+  - **xvla:** checked clicks on the raised left gripper give **9.4 px** fresh (n 15) on main. The
+    "lifting left arm" error came from unchecked first-round clicks; LOEO keeps none.
 
 **xvla re-scored on main after the per-session cam_high fix (9f962ef).** The same 13 facing clicks,
 redrawn:

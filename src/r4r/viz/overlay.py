@@ -91,7 +91,9 @@ def surfaces(model: mujoco.MjModel, limit: int | None = MAX_FACES) -> list[Surfa
 
 
 def _mesh(model: mujoco.MjModel, geom: int) -> tuple[np.ndarray, np.ndarray] | None:
-    kind = model.geom_type[geom]
+    # A plain int: `np.int32 in (mjtGeom.X, ...)` is False (the enum's `==` with a numpy
+    # scalar on the right), which silently dropped every sphere, capsule and cylinder
+    kind = int(model.geom_type[geom])
     if kind == mujoco.mjtGeom.mjGEOM_MESH:
         mesh = int(model.geom_dataid[geom])
         va, vn = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]

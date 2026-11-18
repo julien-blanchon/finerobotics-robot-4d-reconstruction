@@ -122,7 +122,7 @@ Projected cost of every passing or close dataset, all episodes: **6,886 CPU-h, 3
 | robointer-droid/robointer-droid | passing, 512 | DROID's repaired exteriors through the episode map (95,186 of 95,378 mapped) | per-episode records through the map; unmapped episodes: DROID's handling not documented, NaN where no record | fit check and light solve inside reconstruct; `r4r check` sync flag, frozen-state check | 6.6 / 0.00 | 174 / 0.0 | as DROID (80 h with an exterior NaN) | none | 10 eps, 8 fast/2 light, 1 with a NaN camera; vs main: identical (float32 rounding) | **automatic** |
 | galaxea-open-world/r1-lite | passing, 484 | 4 cameras held on the description links, swerve odometry held with its correction, fast | none needed | `r4r check` sync flag, frozen-state check | 9.6 / 0.00 | 55 / 0.0 | per-frame tail (41-44 px) unflagged | none | 10 eps, 10 fast, 1 sync-flagged; vs main: identical (float32 rounding) | **automatic** |
 | openneodata/flexiv-rizon4 | passing, 412 | wrist ignored; third view held on one clicked station (transfer-eggs-A); NaN elsewhere | `station` thumbnail runs (624 keys), every episode; no block: NaN | `r4r check` sync flag, frozen-state check | 0.2 / 0.00 | 1 / 0.0 | third view NaN on ~410 h | the one station was clicked; transferred points (`r4r picks`) tried, not written | 10 eps, 10 fast, 10 with a NaN camera, 10 fallback key; vs main: every camera NaN in both | **partial** |
-| robomind2/agilex-5b28c0d50bec | close, 392 | Piper group: dataset camera_front (click-fitted once) or a station's own; ARX group: camera_front NaN | group from `meta/episodes` q99 of joint 3 (priors `groups.arx`), every episode; `station` thumbnail runs (469 keys), a station with no block takes the dataset camera (`fallback`) | `r4r check` sync flag, frozen-state check | 1.6 / 0.00 | 9 / 0.0 | ARX group 59 h NaN; 37 % of fresh clicks > 30 px (per-episode tail) unflagged | none per episode (dataset camera from 25 checked clicks, once) | 10 eps, 10 fast, 1 with a NaN camera, 10 fallback key; vs main: identical (float32 rounding) | **automatic** |
+| robomind2/agilex-5b28c0d50bec | close, 392 | Piper group: dataset camera_front (click-fitted once) or a station's own; ARX group: camera_front NaN; station auto-5350 has its own click-fitted front camera (2026-11-18): fresh 21.4 -> 11.3 px (n 24), its right-gripper-at-the-top tail not fixed; auto-20223 keeps its rig camera (right arm unrecorded in 39 of 67 episodes); no video lag in 5b28 (wrist sync 0 frames, 192 episodes) | group from `meta/episodes` q99 of joint 3 (priors `groups.arx`), every episode; `station` thumbnail runs (469 keys), a station with no block takes the dataset camera (`fallback`) | `r4r check` sync flag, frozen-state check | 1.6 / 0.00 | 9 / 0.0 | ARX group 59 h NaN; 37 % of fresh clicks > 30 px (per-episode tail) unflagged | none per episode (dataset camera from 25 checked clicks, once; station auto-5350 from its own checked clicks, once) | 10 eps, 10 fast, 1 with a NaN camera, 10 fallback key; vs main: identical (float32 rounding) | **automatic** |
 | open-x-embodiment/fractal20220817 | close, 351 | one static camera held (SimplerEnv RT-1 pose); joints from an `r4r ik` side table; beige paddle fingers modelled (2026-11-18): held-out fresh set 7.7 px = 2.4 % (n 17), close; the 15.2 px fresh facing failure was with the old fingers | none | `r4r check` sync flag, frozen-state check | 1.1 / 0.00 | 27 / 0.0 | driving episodes (0.9 %) drawn static | none; **the IK side table lives in scratch** (`r4r-cache/ik/...`, 183 MB), a durability risk, not a manual step | 10 eps, 10 fast, 1 sync-flagged; vs main: identical (float32 rounding) | **automatic** |
 | realsource-world/realsource-world | passing, 341 | every camera recorded per episode (upstream hand-eye; 1,819 bad records replaced by their station median once); right base per station (11 of 12) | `station` = recorded camera serial set, every episode; the 12th station (113 episodes) takes the dataset base (`fallback`) | fit check inside reconstruct; `r4r check` sync flag, frozen-state check | 9.9 / 0.00 | 72 / 0.0 | per-episode tail (3 of 18 clicks 59-116 px) unflagged | none | 10 eps, 10 fast, 1 fallback key; vs main: identical (float32 rounding) | **automatic** |
 | sharpadex/* | passing, 300 | vendor calibration per robot and season (15 priors files), every camera held, fast | root name (robot id, season) through `priors/sharpadex/family.json`; a root of an unknown robot matches nothing and is not reconstructed (no priors: listed, never drawn); a new season of a known robot falls to that robot's catch-all file (silently) | `r4r check` sync flag, frozen-state check | 4.1 / 0.00 | 54 / 0.0 | 26 roots never clicked (14 h); unknown robots: no output | new robots: `priors/sharpadex/tools/make_priors.py` on the season's `camera_calibration.json` (automatic, no clicks) | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
@@ -279,20 +279,28 @@ new names. Kuavo walking episodes fail by design (base not calibrated), with the
 
 ## Asked about, outside the passing and close rows
 
-- **PrimeBot** (failing): per-unit corrections from checked clicks on 6 of 9 units; units 000,
-  001, 004, any new `robot_id` and the 1,473 episodes without an id fall back automatically to the
-  dataset head (about 34 px, not validated). `r4r produce` lists them as `fallback`.
+- **PrimeBot** (failing): per-unit corrections from checked clicks on 7 of 9 units (unit 000 added
+  2026-11-18: head mount and 14 arm joint zeros, fresh reaching clicks 24.0 -> 5.2 px, n 15, 161
+  episodes keyed); units 001, 004, any new `robot_id` and the 1,473 episodes without an id fall
+  back automatically to the dataset head (about 34 px, not validated). `r4r produce` lists them as
+  `fallback`.
 - **xvla-soft-fold** (failing in `docs/status.md`, newer records 4.7-9.4 px): cam_high and the
   right base per session (`source/group`, 20 sessions; 16 fitted by `r4r silhouette --free-body`);
   the 4 failing sessions and 242 unkeyed episodes keep the dataset camera (`fallback`).
 - **lane02** (failing, 34 px): Piper joint zeros per episode and arm (`offset.*`) derived from the
   recorded end effector for all 16,258 episodes (scratch `fwclass.py` / `fwwrite.py`); cam_high
-  per setup (588 keys), 2,109 episodes in start-only setups NaN.
+  per setup (588 keys), 2,109 episodes in start-only setups NaN. Since 2026-11-18 the video lags
+  the state by 0.3 s in 15 of 20 measured setups: a per-episode `time_offset` column (frames) in
+  the episodes table, which the episode loader adds to the kinematics time offset, so `r4r
+  produce` applies it with no extra step; lag-aware silhouette cameras written for 11 gated
+  setups (9.1 h, 17.2 px fresh checked, n 77). Still failing (47.7 -> 22.8 px end to end on the
+  sample).
+- **robocoin lane104** (failing, 22.7 px): the organize_desk_fail repo's video lags its state by 9
+  frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
+  Lanes 21 and 103 are in sync.
 
 ## Status rows older than their records
 
-- hiw-500 and fractal: fresh facing sets fail (12.4 px = 4.8 %, 15.2 px = 4.8 %;
-  `unitree__g1.md`, `everyday-robots__mobile-manipulator.md`) while `docs/status.md` says close.
 - dual-franka camera_right: 7 setups written on 2026-11-18 (40 h), `docs/status.md` still NaN.
 - g2-cohort-02: 33 % of a 42-episode sample sync-flagged; `docs/status.md` (b) says 0 h.
 
@@ -301,7 +309,11 @@ new names. Kuavo walking episodes fail by design (base not calibrated), with the
 - **Side tables in scratch** (`/e/scratch/reformo/blanchon1/r4r-cache/`): robocasa365 mg /
   composite / atomic, nvidia-kitchen-demos, handson (joints), fractal and language-table (IK).
   Every episode is covered, but the tables are not under `priors/` and scratch refuses new files
-  and is purged; without them those datasets (about 3,000 h) cannot be produced.
+  and is purged; without them those datasets (about 3,000 h) cannot be produced. A verified copy
+  of every `side_table` the priors name (12 tables, also bridgedata2, kuka, molmoact; 9.5 GB) is
+  in `/e/project1/reformo/blanchon1/archives/side-tables-2026-11-18.tar` (paths relative to
+  `/e/scratch/reformo/blanchon1/r4r-cache/`, `.sha256` beside it): if scratch loses them,
+  restore them there with `tar xf`. The priors still point at scratch.
 - **Per-dataset keying tools in scratch** (fineart background assignment, dual-franka keys,
   language-table labels, LingYu head fits, Kuavo offsets): the delivered episodes are all keyed;
   new episodes would need them ported.

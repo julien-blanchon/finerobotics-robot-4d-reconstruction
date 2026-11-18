@@ -100,7 +100,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | habit | habit | robot real | 164 | franka__fr3 | unvalidated 164 |
 | actionnet | actionnet | robot real | 156 | fourier__gr1t1 | passing 156 |
 | lingyu-realworld-robotics | lingyu-realworld-robotics | robot real | 139 | TeleAvatar | close 139 |
-| full_folding | full_folding | robot real | 131 | enactic__openarm | close 131 |
+| full_folding | full_folding | robot real | 131 | enactic__openarm | passing 131 |
 | dreamdojo-gr1 | dreamdojo-gr1 | robot real | 105 | fourier__gr1 | passing 88; unvalidated 17 |
 | bridgedata2 | bridgedata2 | robot real | 100 | trossen__widowx_250 | failing 50; unvalidated 50 |
 | touchscale | touchscale | egocentric human | 100 | — | skipped (egocentric) 100 |

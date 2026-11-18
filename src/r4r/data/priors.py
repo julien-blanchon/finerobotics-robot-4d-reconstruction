@@ -114,6 +114,9 @@ Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
+`fit_check: {"confirm_px": 15, "notes": ...}`: an episode the fit check flags keeps its records
+unless the light solve brings the check's matches closer by more than `confirm_px`
+(`LightConfig.confirm`, `rago.light.gain`; default: the flag alone frees them).
 
 `ee` defines each arm's end effector (`r4r.effectors`, docs/output-spec.md): `{"right":
 {"preset": "franka_hand", "body": "panda_hand", "position": [0, 0, 0.1034], "orientation": [1,
@@ -493,6 +496,8 @@ class DatasetPriors:
     # Bursts of frames per episode in the light route (`rago.light.LightConfig.bursts`; None: its
     # default)
     light_bursts: int | None = None
+    # The fit check's confirmation (pixels; `LightConfig.confirm`; None: off)
+    fit_check: float | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -786,6 +791,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         ee=_effectors(raw.get("ee", {}), str(path)),
         action=raw.get("action"),
         light_bursts=int(raw["light_bursts"]) if raw.get("light_bursts") else None,
+        fit_check=_fit_check(raw.get("fit_check"), str(path)),
         raw=raw,
         notes=raw.get("notes", ""),
     )
@@ -875,6 +881,14 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
         {str(k): float(v) for k, v in raw.get("offsets", {}).items()},
         float(raw.get("time_offset", 0.0)),
         {str(k): float(v) for k, v in raw.get("joint_time_offsets", {}).items()},
+    )
+
+
+def _fit_check(raw: JsonObject | None, where: str) -> float | None:
+    if raw is None:
+        return None
+    return float(
+        _checked(raw, frozenset({"confirm_px", "notes"}), f"{where}: fit_check")["confirm_px"]
     )
 
 

@@ -142,7 +142,9 @@ def keyframe_episode[C: IntVar, T: IntVar](
 ) -> tuple[Tensor[[C, T, *Mat4x4]], Tensor[[T, int, *Mat4x4]], dict[str, object]]:
     """An episode from a few bursts of frames (`rago.light`): with `checked` cameras (episode
     scope, held at their record), the fit check first (epipolar distance of the verified
-    matches under the held poses), which frees them when it flags the episode; then the light
+    matches under the held poses), which frees them when it flags the episode (with
+    `config.confirm` and nothing else free, the records are kept unless the solve brings the
+    matches closer by more than that: `light.gain`, summary `check_gain_px`); then the light
     solve of what is `free` (nothing: the held poses). Returns every camera's
     `world_from_camera`, every body's `world_from_body` and the summary entries (check and
     solve errors, pixels).
@@ -181,6 +183,9 @@ def keyframe_episode[C: IntVar, T: IntVar](
         at_views = rearrange(poses[:, steps], "c k i j -> (c k) i j")
         return light.check(links, at_views, view_camera, intrinsics, lens, static)
 
+    # `config.confirm`: a flagged episode with nothing else free keeps its records unless the
+    # solve brings the matches closer by more than that (`light.gain`)
+    confirming = config.confirm > 0 and not free
     if checked:
         fit = checked_at(held)
         summary["check_px"] = _rounded(fit.median_px)
@@ -239,7 +244,24 @@ def keyframe_episode[C: IntVar, T: IntVar](
     )
     if checked:
         summary["check_after_px"] = _rounded(checked_at(poses).median_px)
+    views = [rearrange(p[:, steps], "c k i j -> (c k) i j") for p in (held, poses)]
+    if confirming and not _confirmed(
+        summary, light.gain(links, *views, view_camera, intrinsics, lens, static), config.confirm
+    ):
+        return held, moved_kinematics(robot, episode), summary
     return poses, world, summary
+
+
+def _confirmed(summary: dict[str, object], gain: float, confirm: float) -> bool:
+    """Whether the light solve's `gain` (`light.gain`) confirms the fit check's flag: more than
+    `confirm` pixels (NaN: no evidence against the records); records kept otherwise."""
+
+    summary["check_gain_px"] = _rounded(gain)
+    if gain > confirm:
+        return True
+    summary["flagged"] = False
+    summary["kept"] = f"records: gain {gain:.1f} px <= {confirm}"
+    return False
 
 
 def _rounded(value: float) -> float | None:

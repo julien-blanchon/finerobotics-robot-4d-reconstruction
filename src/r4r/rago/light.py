@@ -83,6 +83,9 @@ class LightConfig:
     # The fit check flags an episode whose median epipolar distance exceeds this (pixels;
     # DROID's 320×180 exteriors: 4-19 px where the record fits, 36 px on episode 1000)
     flag: float = 25.0
+    # When > 0, a flagged episode keeps its records unless the light solve brings its matches
+    # closer by more than this (pixels; `gain`); 0: the flag alone frees them
+    confirm: float = 0.0
     bundle: BundleConfig = field(
         default_factory=lambda: BundleConfig(cauchy=0.01, lm=LMConfig(rounds=2, iterations=15))
     )
@@ -290,6 +293,49 @@ def check(
     matches between two `static` cameras when there are some (verified over all moments at
     once), else over all."""
 
+    pixels = epipolar_px(links, world_from_view, view_camera, intrinsics, lens, static)
+    pixels = pixels[torch.isfinite(pixels)]
+    if not len(pixels):
+        return FitCheck(math.nan, 0)
+    return FitCheck(float(pixels.median()), len(pixels))
+
+
+def gain(
+    links: Links[int],
+    before: Tensor[[int, *Mat4x4]],
+    after: Tensor[[int, *Mat4x4]],
+    view_camera: Tensor[[int]],
+    intrinsics: Tensor[[int, *Mat3x3]],
+    lens: Lens[int] | None,
+    static: Tensor[[int]],
+) -> float:
+    """How much closer the fit check's matches are under the poses `after` than `before`: the
+    median over the matches of each one's epipolar distance before minus after (pixels; NaN
+    without matches).
+
+    Paired per match, so the wrong matches cancel: on DROID's exteriors half the matches can be
+    wrong (30-130 px off any pose), and the check's median then jumps between the two modes
+    with a decode difference of 1-2 grey levels (episode 63691: 8 or 87 px), while this stays
+    within a few pixels (records that fit: -5 to 10 px; episode 3066, a record 11 cm off: 23 to
+    51 px)."""
+
+    args = (view_camera, intrinsics, lens, static)
+    difference = epipolar_px(links, before, *args) - epipolar_px(links, after, *args)
+    difference = difference[torch.isfinite(difference)]
+    return float(difference.median()) if len(difference) else math.nan
+
+
+def epipolar_px(
+    links: Links[int],
+    world_from_view: Tensor[[int, *Mat4x4]],
+    view_camera: Tensor[[int]],
+    intrinsics: Tensor[[int, *Mat3x3]],
+    lens: Lens[int] | None,
+    static: Tensor[[int]],
+) -> Tensor[[int]]:
+    """The fit check's distance of each match (`check`; NaN where undefined), over the matches
+    between two `static` cameras when there are some, else over all."""
+
     camera_a, camera_b = view_camera[links.view_a], view_camera[links.view_b]
     both = static[camera_a] & static[camera_b]
     if bool(both.any()):
@@ -297,8 +343,6 @@ def check(
             links.view_a[both], links.pixel_a[both], links.view_b[both], links.pixel_b[both]
         )
         camera_a, camera_b = camera_a[both], camera_b[both]
-    if not len(links.view_a):
-        return FitCheck(math.nan, 0)
     xa = _normalised(intrinsics, lens, camera_a, links.pixel_a)
     xb = _normalised(intrinsics, lens, camera_b, links.pixel_b)
     relative = se3.inverse(world_from_view[links.view_b]) @ world_from_view[links.view_a]
@@ -306,14 +350,10 @@ def check(
     line_b = (essential @ xa[..., None])[..., 0]
     line_a = (essential.transpose(1, 2) @ xb[..., None])[..., 0]
     residual = (xb * line_b).sum(-1).abs()
-    pixels = torch.minimum(
+    return torch.minimum(
         residual / line_b[:, :2].norm(dim=-1).clamp_min(1e-12) * intrinsics[camera_b, 0, 0],
         residual / line_a[:, :2].norm(dim=-1).clamp_min(1e-12) * intrinsics[camera_a, 0, 0],
     )
-    pixels = pixels[torch.isfinite(pixels)]
-    if not len(pixels):
-        return FitCheck(math.nan, 0)
-    return FitCheck(float(pixels.median()), len(pixels))
 
 
 def _normalised[K: IntVar](

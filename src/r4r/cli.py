@@ -1456,9 +1456,10 @@ class Reconstruct:
                 self.stride,
                 unknowns.free,
                 checked,
-                LightConfig()
-                if priors.light_bursts is None
-                else LightConfig(bursts=priors.light_bursts),
+                LightConfig(
+                    **({} if priors.light_bursts is None else {"bursts": priors.light_bursts}),
+                    **({} if priors.fit_check is None else {"confirm": priors.fit_check}),
+                ),
                 {n: b.agreement for n, b in priors.bodies.items() if b.agreement},
             )
             poses[index] = found_poses

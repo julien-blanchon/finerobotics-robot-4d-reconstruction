@@ -16,7 +16,12 @@ Per frame, scene camera and arm whose TCP is drawn in view, at 512 px wide (`WID
   (the mask's within the components that come within `NEAR` px of the drawn gripper), and
   the across offset of their ends (pixels within `END` px of each extremity): a fingertip
   drawn short, long or beside the real one, which the silhouette scores dilute;
-- `ee_score`: max(`ee_m2r`, `ee_d2m`, `ee_tip`), the per-frame verdict's input.
+- `ee_score`: the per-frame verdict's input, `ee_m2r` (the best of the four against checked
+  clicks, docs/verification.md; the others stay as diagnostics: the drawn distal bodies and
+  the mask's extremity disagree on many good frames, cables, covers, held objects).
+
+A window where the mask finds no robot (fewer than `MIN_PIXELS` pixels) gives NaN: SAM 3 misses
+the gripper alone in some crops, which is no evidence of an error.
 
 The mask is SAM 3's "robot arm" (or any robot mask) of the frame at any size.
 """
@@ -167,7 +172,11 @@ def frame_scores(
         part = silhouette(scene, view, t, scale, (h, WIDTH), bodies[a]) > 0 if bodies[a] else robot
         m = small & window
         d = part & window
-        m2r = float(np.percentile(to_robot[m], Q)) if m.sum() >= MIN_PIXELS else 0.0
+        if m.sum() < MIN_PIXELS:  # no robot found around the drawn TCP: no evidence either way
+            for k in out:
+                out[k].append(nan)
+            continue
+        m2r = float(np.percentile(to_robot[m], Q))
         d2m = float(np.percentile(to_mask[d], Q)) if d.sum() >= MIN_PIXELS else nan
         x0, x1 = int(max(u - radius, 0)), int(min(u + radius + 1, WIDTH))
         y0, y1 = int(max(v - radius, 0)), int(min(v + radius + 1, h))
@@ -177,7 +186,7 @@ def frame_scores(
         out["ee_d2m"].append(d2m)
         out["ee_shift"].append(shift)
         out["ee_tip"].append(tip)
-        out["ee_score"].append(float(np.nanmax([m2r, d2m, tip])))
+        out["ee_score"].append(m2r)
     return out
 
 
@@ -372,3 +381,48 @@ def segment_crops(
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out, **arrays)
     return stats
+
+
+def select_crops(
+    shard: Path, dataset: str | None, frames: int, wrists: bool = True, margin: float = 0.03
+) -> dict:
+    """`{episode: {camera: {frame: [[x0, y0, side], ...]}}}` for every episode of a shard: the
+    frames `choose` picks per camera (scene views, and wrist views when `wrists`) and the crops
+    around their TCPs (`crop_boxes`)."""
+
+    from r4r.checks.scene import scenes_from_shard
+
+    out: dict[str, dict[str, dict[str, list]]] = {}
+    for scene in scenes_from_shard(shard, dataset=dataset):
+        for name, view in scene.views.items():
+            if view.role != "scene" and not wrists:
+                continue
+            for t in choose(scene, view, frames, margin):
+                boxes = crop_boxes(scene, view, t)
+                if boxes:
+                    cams = out.setdefault(str(scene.episode), {}).setdefault(name, {})
+                    cams[str(int(scene.frames[t]))] = boxes
+    return out
+
+
+def main() -> None:
+    import json
+    import sys
+    from pathlib import Path
+
+    args = sys.argv[1:]
+    if not args or args[0] != "segment":
+        raise SystemExit(
+            "python -m r4r.checks.tips segment DATASET CROPS.json OUT.npz [--size 336] "
+            '[--prompt "robot arm"]'
+        )
+    size = int(args[args.index("--size") + 1]) if "--size" in args else 336
+    prompt = args[args.index("--prompt") + 1] if "--prompt" in args else "robot arm"
+    took = segment_crops(
+        args[1], json.loads(Path(args[2]).read_text()), Path(args[3]), prompt, size
+    )
+    print(json.dumps(took))
+
+
+if __name__ == "__main__":
+    main()

@@ -557,40 +557,55 @@ class Produce:
 
             widths = video_widths(dataset_root(self.dataset))
             skip = set(check_estimates(pq.read_table(checks).to_pylist(), widths))
-        chosen = path.with_name(
-            path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json")
-        )
-        masks = path.with_name(path.name.replace("shard-", "qa-masks-").replace(".parquet", ".npz"))
-        if not masks.exists():
+        named = path.name.replace(".parquet", "")
+        chosen = path.with_name(named.replace("shard-", "qa-frames-") + ".json")
+        masks = path.with_name(named.replace("shard-", "qa-masks-") + ".npz")
+        if config.masks != "none" and not masks.exists():
             selection = select(path, self.dataset, config, skip)
-            if not selection:  # every scene camera judged by the CPU estimate: no GPU job
-                write_rows([], out)
-                return
-            chosen.write_text(json.dumps(selection))
-            python = os.environ.get("R4R_SAM3_PYTHON", "")
-            if not python:
-                raise SystemExit("qa: set R4R_SAM3_PYTHON (the SAM 3 environment) or --skip qa")
-            src = str(Path(__file__).resolve().parents[1])
-            args = [python, "-m", "r4r.checks.masks", "segment", self.dataset, str(chosen)]
-            args += [str(masks), "--prompt", qa.prompt]
-            began = time.perf_counter()
-            if self.gpu_run:
-                line = f"cd {shlex.quote(str(Path.cwd()))} && env PYTHONPATH={shlex.quote(src)} "
-                line += f"HF_HUB_OFFLINE=1 {shlex.join(args)}"
-                subprocess.run([*shlex.split(self.gpu_run), line], check=True)
-            else:
-                env = dict(os.environ, PYTHONPATH=src, HF_HUB_OFFLINE="1")
-                subprocess.run(args, env=env, check=True)
-            clock.gpu_wall += time.perf_counter() - began
+            if selection:  # else every scene camera is judged by the CPU estimate
+                chosen.write_text(json.dumps(selection))
+                args = ["-m", "r4r.checks.masks", "segment", self.dataset, str(chosen)]
+                self._sam3([*args, str(masks), "--prompt", qa.prompt], clock)
+        tip_masks = None
+        if config.tips:
+            from r4r.checks.tips import select_crops
+
+            crops = path.with_name(named.replace("shard-", "tips-crops-") + ".json")
+            tip_masks = path.with_name(named.replace("shard-", "tips-masks-") + ".npz")
+            if not tip_masks.exists():
+                found = select_crops(path, self.dataset, config.tips, config.tip_wrists)
+                crops.write_text(json.dumps(found))
+                if found:
+                    args = ["-m", "r4r.checks.tips", "segment", self.dataset, str(crops)]
+                    self._sam3([*args, str(tip_masks), "--size", str(config.tip_size)], clock)
         frames: list[dict] = []
-        write_rows(score(path, masks, self.dataset, config, skip, frames), out)
+        write_rows(score(path, masks, self.dataset, config, skip, frames, tip_masks), out)
         if config.tips:
             import pyarrow.parquet as pq
 
             from r4r.checks.tips import frame_table
 
-            tips_out = path.with_name(path.name.replace("shard-", "tips-"))
-            pq.write_table(frame_table(frames), tips_out)
+            pq.write_table(
+                frame_table(frames), path.with_name(named.replace("shard-", "tips-") + ".parquet")
+            )
+
+    def _sam3(self, args: list[str], clock: _Clock) -> None:
+        """A command in the SAM 3 environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` when
+        set; its wall time counts as GPU time."""
+
+        python = os.environ.get("R4R_SAM3_PYTHON", "")
+        if not python:
+            raise SystemExit("qa: set R4R_SAM3_PYTHON (the SAM 3 environment) or --skip qa")
+        src = str(Path(__file__).resolve().parents[1])
+        began = time.perf_counter()
+        if self.gpu_run:
+            line = f"cd {shlex.quote(str(Path.cwd()))} && env PYTHONPATH={shlex.quote(src)} "
+            line += f"HF_HUB_OFFLINE=1 {shlex.join([python, *args])}"
+            subprocess.run([*shlex.split(self.gpu_run), line], check=True)
+        else:
+            env = dict(os.environ, PYTHONPATH=src, HF_HUB_OFFLINE="1")
+            subprocess.run([python, *args], env=env, check=True)
+        clock.gpu_wall += time.perf_counter() - began
 
     def _gpu(self, args: list[str], clock: _Clock, onetime: bool = False) -> None:
         """One `r4r` command that uses the GPU: through `--gpu-run`, else in this process. Its

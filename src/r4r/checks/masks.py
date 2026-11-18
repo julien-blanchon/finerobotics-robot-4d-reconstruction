@@ -91,11 +91,13 @@ class QaConfig:
     masks: str = "nocam"
     # The end-effector check (`r4r.checks.tips`): `tips` frames per camera (0: off), the risky
     # moments first (`tips.choose`: each arm's farthest reach and nearest approach to the
-    # camera, then spread), masked with the others; per frame and arm in view the window
+    # camera, then spread), a crop around each drawn TCP masked at `tip_size` px by the SAM 3
+    # engine (`tips.segment_crops`); per frame and arm in view the window
     # scores, `tips-<k>.parquet`; a camera is flagged (`tips`) when its worst frame's
     # `ee_score` is over `tip_px` (px at 512). Wrist views judge the other arms
     # (`tip_wrists`). Calibration: docs/verification.md, 'Error tail and the end-effector check'
     tips: int = 0
+    tip_size: int = 336
     tip_px: float = 30.0
     tip_wrists: bool = True
 
@@ -155,7 +157,6 @@ def select(
     """`{episode: {camera: [source frame indices]}}` for every episode of a shard, without the
     (episode, camera) pairs in `skip` (those a CPU estimate already judges)."""
 
-    from r4r.checks import tips
     from r4r.checks.scene import scenes_from_shard
 
     config = config or QaConfig()
@@ -170,8 +171,6 @@ def select(
                 and not (skip and (int(scene.episode), name) in skip)
             ):
                 steps = choose(scene, view, config)
-            if config.tips and (view.role == "scene" or config.tip_wrists):
-                steps = sorted({*steps, *tips.choose(scene, view, config.tips, config.margin)})
             if steps:
                 cams[name] = [int(scene.frames[t]) for t in steps]
         if cams:
@@ -393,19 +392,23 @@ def score(
     config: QaConfig | None = None,
     skip: set[tuple[int, str]] | None = None,
     frames: list[dict] | None = None,
+    tip_masks: Path | None = None,
 ) -> list[dict]:
     """Rows (`r4r.checks.eval` columns) of every masked camera of a shard's episodes: the mask
     scores (`METHODS`) of the cameras the mask QA chose (not in `skip`: a CPU estimate judges
     those), and with `config.tips` the end-effector check's per-camera rows (`TIP_METHODS`:
     the worst frame's `ee_score`, the frames judged); its per-frame rows (episode, camera,
-    frame, arm, `ee_*`) are appended to `frames` when given."""
+    frame, arm, `ee_*`) are appended to `frames` when given. `tip_masks`: the end-effector
+    check's own masks (crops pasted into frames, `r4r.checks.tips.segment_crops`); without it
+    the check reads `masks`."""
 
     from r4r.checks import tips
     from r4r.checks.scene import scenes_from_shard
 
     config = config or QaConfig()
-    found = read_masks(masks)
-    episodes = {e for e, _ in found}
+    found = read_masks(masks) if masks.exists() else {}
+    tipped = read_masks(tip_masks) if tip_masks is not None and tip_masks.exists() else found
+    episodes = {e for e, _ in found} | {e for e, _ in tipped}
     rows = []
     for scene in scenes_from_shard(shard, episodes, dataset=dataset):
         began = time.process_time()
@@ -414,10 +417,8 @@ def score(
         arms = tips.arm_names(shard) if config.tips else []
         part = []
         for name, view in scene.views.items():
-            if (scene.episode, name) not in found:
-                continue
             base = {"dataset": scene.dataset, "episode": scene.episode, "camera": name}
-            chosen = (
+            chosen = (scene.episode, name) in found and (
                 config.masks != "none"
                 and (view.role == "scene" or config.wrists)
                 and not (skip and (scene.episode, name) in skip)
@@ -441,8 +442,12 @@ def score(
                             "estimate_px": value if pixel else np.nan,
                         }
                     )
-            if config.tips and (view.role == "scene" or config.tip_wrists):
-                masked = found[scene.episode, name]
+            if (
+                config.tips
+                and (view.role == "scene" or config.tip_wrists)
+                and (scene.episode, name) in tipped
+            ):
+                masked = tipped[scene.episode, name]
                 part += _tip_rows(scene, view, masked, bodies, arms, base, frames)
         seconds = time.process_time() - began
         rows += [r | {"seconds": seconds} for r in part]

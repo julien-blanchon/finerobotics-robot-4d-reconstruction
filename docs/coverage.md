@@ -34,10 +34,10 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 |---|---|---|---|---|---|---|---|---|---|
 | robot real | 18,195 | 2,681 | 1,187 | 2,676 | 1,023 | 335 | 0 | 0 | 26,096 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 2,137 | 0 | 0 | 9,197 | 0 | 7,969 | 0 | 0 | 19,302 |
+| UMI / handheld gripper | 2,137 | 0 | 0 | 11,362 | 0 | 5,803 | 0 | 0 | 19,302 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 53,245 | 2,681 | 1,187 | 12,011 | 1,321 | 8,308 | 137,625 | 8,437 | 224,815 |
+| **all** | 53,245 | 2,681 | 1,187 | 14,176 | 1,321 | 6,142 | 137,625 | 8,437 | 224,815 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -59,7 +59,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | abc-130k | abc-130k | robot real | 2,498 | i2rt__yam | passing 2,475; unvalidated 23 |
 | gen-humanwholebody | gen-humanwholebody | other | 2,490 | — | skipped (no robot or device) 2,490 |
 | groot-x-embodiment-sim | groot-x-embodiment-sim | robot sim | 2,255 | fourier__gr1, franka__panda, galaxea__r1_pro, unitree__g1 | passing 2,242; unvalidated 13 |
-| hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | not attempted 2,165 |
+| hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | unvalidated 2,165 |
 | hifi-umi-2k | hifi-umi-2k | UMI / handheld gripper | 2,137 | simpleai_umi_4.0 | passing 2,137 |
 | robocasa365 | robocasa365 | robot sim | 2,019 | franka__panda | passing 2,019 |
 | open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | passing 609; unvalidated 364; blocked 964; not attempted 30 |
@@ -274,7 +274,8 @@ moved 7-12 cm, and the cross-hand jaw tips went from 21 to 7 px.
 
 **Next steps.**
 1. HiFi: done (jaws, translations from checked jaw-tip clicks, 7.1 px fresh; `priors/onboarding/umi.md`).
-2. The datasets with a **static second view** first, as they validate the trajectory directly:
+2. Static second view: hy-embodied tried (2026-11-18): one `cam_high` pose for the whole dataset
+   fails on fresh clicks (27.2 px, n 22; setups differ): per-setup top camera next. Remaining:
    soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), deform360 (dome), hy-embodied
    (`cam_high`, if static). Then the shared-frame bimanual ones by cross-hand clicks:
    realomni-10kh (9,011 h), openneodata umi-dual (1,909 h), iumi (1,169 h).

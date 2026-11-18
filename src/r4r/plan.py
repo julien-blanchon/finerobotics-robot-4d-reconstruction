@@ -18,8 +18,8 @@ Held values:
   (a pose without ranges is only a start);
 - a focal when given or recorded; distortion and kinematic refinements at their priors' values;
 - a dataset-scope body at its written correction (or with zero ranges);
-- a frame-scope base at its recorded motion when the record is a pose or carries a fitted
-  `base_odometry.correction`.
+- a frame-scope base at its recorded motion when the record is a pose, legged odometry
+  (`r4r.odometry.legged`) or carries a fitted `base_odometry.correction`.
 
 `dataset_plan` counts the routes over a dataset from its priors and episodes table alone (no
 episode is loaded) and costs them with the per-episode timings measured on this cluster
@@ -121,7 +121,8 @@ def _body_state(priors: DatasetPriors, name: str) -> str:
         odometry = priors.base_odometry
         if odometry is None:
             return "missing: frame scope with no recorded motion"
-        if odometry.kind != "pose" and odometry.correction is None:
+        # A recorded pose, or legged odometry (attitude and contacts, nothing to scale)
+        if odometry.kind not in ("pose", "legged") and odometry.correction is None:
             return "setup: odometry not calibrated (no base_odometry.correction)"
         return "held"
     fitted = body.position is not None and body.orientation is not None

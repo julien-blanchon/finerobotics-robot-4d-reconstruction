@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from r4r.data import priors as checked_priors
+    from r4r.odometry.legged import LeggedOdometry
+    from r4r.rago.robot import Robot
     from r4r.types import RGB, Mat3x3, Mat4x4
 
 IMAGE_PREFIX = "observation.images."
@@ -264,6 +266,13 @@ def load_episode(
         cameras.append(stream)
     cameras = _world_cameras(cameras, every, priors, record, robot, root, feature)
     state, base_motion = _measurements(every, priors, feature, stride)
+    if priors.base_odometry is not None and priors.base_odometry.kind == "legged":
+        description = _description(root, robot, priors)
+        joints = priors.joint_map(_joints(robot, priors.replaced))
+        odometry = legged_odometry(every, priors, description, joints, feature)
+        if odometry.flags:
+            raise ValueError(f"legged odometry flagged: {'; '.join(odometry.flags)}")
+        base_motion = odometry.motion[_measured_steps(every, priors, stride)]
     return Episode(
         name=f"{root.name}/episode_{episode:06d}",
         fps=tables.fps / stride,
@@ -455,12 +464,97 @@ def _measurements(
     video/joint-state offset, in frames at the dataset's rate whatever the stride), clamped.
     """
 
-    count = len(every["timestamp"])
-    index = (torch.arange(0, count, stride) + priors.state_shift).clamp(0, count - 1)
+    index = _measured_steps(every, priors, stride)
     # Text columns (e.g. JSON records) come as lists: only tensors are measurements
     rows = {name: column[index] for name, column in every.items() if torch.is_tensor(column)}
-    motion = None if priors.base_odometry is None else _base_motion(priors, rows)
-    return _columns(rows, feature), motion
+    odometry = priors.base_odometry
+    recorded = odometry is not None and odometry.kind != "legged"  # legged: `legged_odometry`
+    return _columns(rows, feature), _base_motion(priors, rows) if recorded else None
+
+
+def _measured_steps(
+    every: Mapping[str, Column], priors: DatasetPriors, stride: int
+) -> Tensor[[int]]:
+    """The rows measured with every `stride`-th frame: frame t's from row t + `state_shift`."""
+
+    count = len(every["timestamp"])
+    return (torch.arange(0, count, stride) + priors.state_shift).clamp(0, count - 1)
+
+
+def episode_legged_odometry(root: Path, episode: int) -> LeggedOdometry[int, int]:
+    """One episode's legged odometry (`legged_odometry`) from its recorded state alone, with
+    its flags, without reading any video (the `legged_odometry` setup stage)."""
+
+    opened = _root(root)
+    tables, robot = opened.tables, opened.robot
+    record = load_episode_record(root, episode)
+    own = {} if record is None else record.camera_stations
+    priors = _episode_priors(
+        root,
+        episode_group(root, episode),
+        None if record is None else record.station,
+        tuple(sorted(own.items())),
+    )
+    odometry = priors.base_odometry
+    if odometry is None or odometry.kind != "legged":
+        raise ValueError(f"episode {episode}: its priors have no legged base_odometry")
+    feature = priors.state_feature or _state_feature(robot)
+    every = tables.rows(episode, _needed([], feature, priors, record))
+    description = _description(root, robot, priors)
+    joints = priors.joint_map(_joints(robot, priors.replaced))
+    return legged_odometry(every, priors, description, joints, feature)
+
+
+def legged_odometry(
+    every: Mapping[str, Column],
+    priors: DatasetPriors,
+    description: Path,
+    joints: tuple[JointMap, ...],
+    feature: str | tuple[str, ...],
+) -> LeggedOdometry[int, int]:
+    """The base's motion from the legs and the IMU (`base_odometry` kind `legged`,
+    `r4r.odometry.legged`) at every row of the episode `every` (all of them: the estimate
+    integrates step by step), from its joint state `feature` mapped by `joints` onto
+    `description`."""
+
+    from r4r.odometry.legged import episode_odometry
+    from r4r.rago.robot import qpos_from_state
+
+    spec = priors.base_odometry
+    assert spec is not None and spec.kind == "legged"
+    rows = {name: column for name, column in every.items() if torch.is_tensor(column)}
+    values = _columns(rows, spec.feature)
+    robot = _legs_robot(description)
+    qpos = qpos_from_state(robot, _columns(rows, feature), joints)
+    signs = torch.tensor(spec.load_signs or [1.0] * len(spec.feet), dtype=values.dtype)
+    gyro = values[:, list(spec.gyro_columns)] if spec.gyro_columns else None
+    return episode_odometry(
+        robot,
+        qpos,
+        _odometry_base(priors, robot),
+        spec.feet,
+        values[:, list(spec.columns)],
+        values[:, list(spec.load_columns)] * signs,
+        rows["timestamp"].double(),
+        gyro,
+    )
+
+
+@functools.cache
+def _legs_robot(description: Path) -> Robot[int, int, int]:
+    """A description compiled once per process for legged odometry (no cameras or mounts)."""
+
+    from r4r.rago.robot import load_robot
+
+    return load_robot(description)
+
+
+def _odometry_base(priors: DatasetPriors, robot: Robot[int, int, int]) -> str:
+    """The body the odometry moves: the priors' frame-scope body nearest the root (as the
+    reconstruction applies it, `r4r.reconstruction.moving_base`), else the root body."""
+
+    frame = [robot.body(n) for n, b in priors.bodies.items() if b.scope == "frame"]
+    return robot.body_names[min(frame) if frame else robot.body_parent.index(0, 1)]
 
 
 def _recorded_intrinsics(

@@ -430,10 +430,13 @@ on the video resolution. Other models (rational, Double Sphere, FOV) must be con
   | `pose` | planar x, y, θ columns (simulators, odometry); or a full pose: x, y, z with a quaternion (w, x, y, z) or roll, pitch, yaw |
   | `velocity` | body-frame vx, vy, ω |
   | `caster` | wheel angles left, right[, steering], with radius, half track, steering offset |
+  | `legged` | not recorded: estimated from the IMU quaternion (x, y, z, w columns) and the stance feet (`feet`: sole point per foot; `load_columns`/`load_signs`: an effort per foot that grows with its load; `gyro_columns` for the IMU flag), `r4r.odometry.legged`; flagged episodes fail |
 
   Validate it against an on-robot camera's rotation where the camera's joints are still
   (commanded turn rates can be poor: HSR). First check whether the base moves within episodes
-  at all. Legged odometry (stance foot) ⬜.
+  at all. Legged robots: `legged` (IMU + stance-foot kinematics; Kuavo lane01, validated on
+  static floor points, `priors/onboarding/leju__kuavo-4.md`). A walking station can carry its own
+  `base_odometry` (`stations.<name>.base_odometry`).
 
 ## Tune on the sample, then freeze
 

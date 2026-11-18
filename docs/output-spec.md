@@ -50,7 +50,7 @@ LeRobot v3 dataset (`r4r merge`). Code: `src/r4r/output.py` (columns), `src/r4r/
 | `observation.ee.<arm>.aperture` | 1 | jaw opening (parallel gripper, equal to `.gripper`), thumb–index fingertip distance (hand); absent for suction cups and tools |
 | `observation.ee.<arm>.fingertips` | F × 3 | hands, multi-finger grippers and grippers whose fingers swing on arcs (HSR): fingertip positions in the episode frame |
 | `observation.ee.<arm>.actuation` | 1 | optional: a suction cup's or a tool's recorded actuation |
-| `observation.base.pose` | 7 | robot base in the episode frame; identity for static robots; NaN in every frame for a mobile base whose motion is not recorded (feature info `available: false`) |
+| `observation.base.pose` | 7 | robot base in the episode frame; identity for static robots; for a walking robot, from legged odometry (IMU attitude and stance feet, no camera); NaN in every frame for a mobile base whose motion is not recorded (feature info `available: false`) |
 | `observation.state_aligned` | J | joint state in the description's convention (below) |
 | `action_aligned` | J | only for absolute joint-target actions (below) |
 

@@ -2201,6 +2201,19 @@ with the CPU rule's flags kept:
   GPU; on HF cpu-upgrade that is ~$0.6 for the 2.64 M episodes of the passing and close real
   datasets.
 
+### Kuavo lane100 tail at its source (2026-11-19)
+
+The lane100 row above (100 % of 14 facing clicks over 30 px, "along the gripper, constant") scored
+the palm, the only end-effector point the output had, against fingertip clicks. Fixed in the
+priors (`leju__kuavo-4.md`, 'lane100 tail: fingertips, left hand, head camera'): fingertips
+delivered for lanes 01/100/19, the left dexhand's fingers mirrored from the right (1.5 cm off),
+the head camera moved by (1.8, 1.0, 3.3) cm. Fresh never-used facing/reach clicks, checked, own
+arm, n 59: palm as delivered 45.4 px (> 30 px 85 %); fingertips on main 17.9 (37 %, > 50 px 12 %);
+as written 15.7 (32 %, 7 %); with the per-episode offsets refitted on the moved camera (gate 4,
+sample; rollout ~$0.25) 12.4 (27 %, 7 %). Half of what is left is card-pinch gestures that the
+hand state records as a closed fist. `priors/qa-risk.json` lane100 0.7632 -> 0.3047 (19 of 59 >
+30 px as written).
+
 ## Automatic per-episode error detector (2026-11-18)
 
 *Extended the same night by the per-camera risk (reason `risk`, on by default), and an optional

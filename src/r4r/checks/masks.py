@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from r4r.checks.scene import Scene, View
 
 WIDTH = 512  # working width: every pixel figure is at 512 px wide, as the click bar
@@ -76,6 +78,14 @@ class QaConfig:
     # of the episodes whose clicks are > 100 px off, 70 % of those > 50 px, 57 % of > 30 px)
     flag_method: str = "mask_m2d"
     flag_px: float = 3.0
+    # The CPU rule, on every scene camera with no GPU: `r4r check`'s camera error estimate
+    # (motion, else edge shift; `checks.parquet` `camera` rows) over `check_px` at 512 px wide
+    # (calibration 2026-11-18, docs/verification.md 'Automatic per-episode error detector': as
+    # good as the masks at a lower flag rate)
+    check_px: float = 20.0
+    # Which scene cameras get SAM 3 masks: `none`, `nocam` (only those without a CPU estimate:
+    # the masks add little where the estimate exists) or `all`
+    masks: str = "nocam"
 
 
 def _effectors_in_view(scene: Scene, view: View, t: int, margin: float) -> np.ndarray:
@@ -124,8 +134,14 @@ def choose(scene: Scene, view: View, config: QaConfig) -> list[int]:
     return steps
 
 
-def select(shard: Path, dataset: str | None = None, config: QaConfig | None = None) -> dict:
-    """`{episode: {camera: [source frame indices]}}` for every episode of a shard."""
+def select(
+    shard: Path,
+    dataset: str | None = None,
+    config: QaConfig | None = None,
+    skip: set[tuple[int, str]] | None = None,
+) -> dict:
+    """`{episode: {camera: [source frame indices]}}` for every episode of a shard, without the
+    (episode, camera) pairs in `skip` (those a CPU estimate already judges)."""
 
     from r4r.checks.scene import scenes_from_shard
 
@@ -136,12 +152,29 @@ def select(shard: Path, dataset: str | None = None, config: QaConfig | None = No
         for name, view in scene.views.items():
             if view.role != "scene" and not config.wrists:
                 continue
+            if skip and (int(scene.episode), name) in skip:
+                continue
             steps = choose(scene, view, config)
             if steps:
                 cams[name] = [int(scene.frames[t]) for t in steps]
         if cams:
             out[str(scene.episode)] = cams
     return out
+
+
+def _robust(masks_of: Callable[[np.ndarray], np.ndarray], images: np.ndarray) -> np.ndarray:
+    """`masks_of(images)`, split in halves while the GPU runs out of memory (a shared GPU)."""
+
+    try:
+        return masks_of(images)
+    except RuntimeError as error:  # torch.OutOfMemoryError is a RuntimeError
+        if "out of memory" not in str(error).lower() or len(images) == 1:
+            raise
+        import torch
+
+        torch.cuda.empty_cache()
+        half = len(images) // 2
+        return np.concatenate([_robust(masks_of, images[:half]), _robust(masks_of, images[half:])])
 
 
 def segment(
@@ -183,7 +216,7 @@ def segment(
         if not group:
             return
         start = time.perf_counter()
-        found = masks_of(np.concatenate([g[2] for g in group]))
+        found = _robust(masks_of, np.concatenate([g[2] for g in group]))
         stats["mask_s"] += time.perf_counter() - start
         stats["calls"] += 1
         at = 0
@@ -391,8 +424,43 @@ def episode_flags(
 VERDICTS = ("ok", "flagged", "nan")
 
 
+def video_widths(root: Path) -> dict[str, float]:
+    """Camera -> video width (px) from a LeRobot root's `meta/info.json`."""
+
+    info = json.loads((root / "meta" / "info.json").read_text())
+    out = {}
+    for key, feature in info["features"].items():
+        if feature.get("dtype") != "video":
+            continue
+        width = (feature.get("info") or {}).get("video.width")
+        names = feature.get("names") or []
+        if width is None and "width" in names:
+            width = feature["shape"][names.index("width")]
+        if width:
+            out[key.split(".")[-1]] = float(width)
+    return out
+
+
+def check_estimates(rows: list[dict], widths: dict[str, float]) -> dict[tuple[int, str], float]:
+    """(episode, camera) -> `r4r check`'s camera error estimate at 512 px wide (`camera` rows of
+    `checks.parquet`, in video pixels; `widths`: camera -> video width), finite ones only."""
+
+    out = {}
+    for r in rows:
+        if r.get("method") != "camera" or r.get("role") != "scene":
+            continue
+        value, width = r.get("estimate_px"), widths.get(str(r["camera"]))
+        if value is not None and width and np.isfinite(value):
+            out[int(r["episode"]), str(r["camera"])] = float(value) * WIDTH / width
+    return out
+
+
 def camera_verdicts(
-    record: dict, flags: dict, rows: list[dict], config: QaConfig | None = None
+    record: dict,
+    flags: dict,
+    rows: list[dict],
+    config: QaConfig | None = None,
+    estimates: dict[str, float] | None = None,
 ) -> dict[str, dict]:
     """Per camera of one episode, the QA verdict (`docs/output-spec.md`, `qa`):
 
@@ -402,13 +470,15 @@ def camera_verdicts(
     - `flagged`: a rule fired, listed in `reasons`: `sync` / `frozen` (the episode is not
       valid), `fit` (the light route's fit check), `fallback` (the camera's setup has no block
       and took the dataset-level values), `correct` (`r4r correct` found a turn past its gate,
-      so the camera is off by more than it corrects), `failed` (no reconstruction), `qa` (the
-      camera's `flag_method` over `flag_px`);
-    - `ok`: scored by the mask QA, and no rule fired.
+      so the camera is off by more than it corrects), `failed` (no reconstruction), `check`
+      (`r4r check`'s camera error estimate over `check_px`), `qa` (the camera's mask score
+      `flag_method` over `flag_px`);
+    - `ok`: judged by the CPU estimate or the masks, and no rule fired.
 
     `record`: the episode's shard record (`cameras`, `corrections`, `error`); `flags`: its row
     of `flags.parquet` (`sync_flagged`, `frozen`, `fit_flagged`, `fallback`); `rows`: its
-    `qa-<k>.parquet` rows. Returns `{camera: {"verdict", "reasons", "qa_px"}}`."""
+    `qa-<k>.parquet` rows; `estimates`: camera -> CPU estimate at 512 px (`check_estimates`).
+    Returns `{camera: {"verdict", "reasons", "qa_px", "check_px"}}`."""
 
     config = config or QaConfig()
     scored: dict[str, float] = {}
@@ -429,7 +499,7 @@ def camera_verdicts(
     out = {}
     for camera, how in (record.get("cameras") or {}).items():
         if how == "not calibrated":
-            out[camera] = {"verdict": "nan", "reasons": "", "qa_px": None}
+            out[camera] = {"verdict": "nan", "reasons": "", "qa_px": None, "check_px": None}
             continue
         reasons = list(episode)
         if "*=" in fallback or f"{camera}=" in fallback:
@@ -437,12 +507,20 @@ def camera_verdicts(
         fix = corrections.get(camera)
         if isinstance(fix, dict) and not fix.get("applied") and " > " in str(fix.get("reason")):
             reasons.append("correct")  # a turn past the gate: the camera is off by more
+        estimate = (estimates or {}).get(camera)
+        if estimate is not None and estimate > config.check_px:
+            reasons.append("check")
         value = scored.get(camera)
         if value is not None and value > config.flag_px:
             reasons.append("qa")
-        verdict = "flagged" if reasons else ("ok" if value is not None else "nan")
-        qa_px = None if value is None else round(value, 2)
-        out[camera] = {"verdict": verdict, "reasons": ",".join(reasons), "qa_px": qa_px}
+        judged = value is not None or estimate is not None
+        verdict = "flagged" if reasons else ("ok" if judged else "nan")
+        out[camera] = {
+            "verdict": verdict,
+            "reasons": ",".join(reasons),
+            "qa_px": None if value is None else round(value, 2),
+            "check_px": None if estimate is None else round(estimate, 2),
+        }
     return out
 
 

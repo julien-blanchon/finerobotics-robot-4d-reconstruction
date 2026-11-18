@@ -502,6 +502,58 @@ cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
   12655 by its scatter (3.4 cm).
 - **arx5:** 0 of 6 written (held-out scatter 4.3-6.7 px against 4.2), as in its validation (1 of 3).
 
+### hy-embodied `hand_rotation`: cost per episode (2026-11-18)
+
+The setup stage that gives hy-embodied's cam_high its rotation per episode (`r4r.setup_hands`,
+`priors/onboarding/umi.md`) runs SAM 3 on 8 frames of each of 250,533 episodes. First version: SAM 3
+at its native 1,008 px input, images through the processor on the CPU, full-size masks, 8 images
+per forward, one model load per 500 episodes. Now (`r4r hands`, `src/r4r/rago/hands.py`):
+
+- **input 336 px** (a multiple of 336: the backbone's windows are 24 patches; 504 pads to 672 and
+  costs as much). The frames are 424 × 240, so 1,008 was a 4× upsampling;
+- **GPU-side preprocessing** (resize, normalise), the text prompt embedded once, **centroids
+  reduced on the GPU** from the mask decoder's low-resolution masks (only centroid, area, box and
+  score leave the GPU; centroids within 0.3 px of the full-size ones);
+- **batches across episodes** (64-128 images), bf16 (fp32 on T4 / CPU), one model load per job
+  or per 5,000 episodes on the cluster;
+- **decoding in DataLoader worker processes** (each seeks to its 8 frames), prefetched and
+  pinned, overlapping the GPU; frame counts from `meta/episodes` (no data-file reads);
+- HF mode `hands` (`jupiter/hf/r4r_hf.py launch … --mode hands`): a few long-lived jobs, each a
+  contiguous slice of episodes, one SAM 3 pass, then the solve on every core; one
+  `rows.parquet` per job, merged by `collect --into`.
+
+Rejected: 4-6 frames (fresh pass rate 22-23 of 24 against 24, pilot 35-38 of 41), 504 px (no
+saving), `torch.compile` (fails on the cluster's aarch64 Triton; left to the shared SAM 3 engine).
+
+**Accuracy** (checked jaw-tip clicks, `priors/onboarding/umi.md`): unchanged. 1,008 px: 9.8 px
+(n 121), pilot 39 / 41, fresh 24 / 24. 336 px, cluster: 10.0 px, 38 / 41, 24 / 24. 336 px on HF
+(A10G, x86 decode): **9.9 px** (p90 27.5), 39 / 41, 24 / 24; 944 of 1,000 random episodes pass.
+
+**HF pilots** (1,000 episodes per GPU job; seconds per 1,000 episodes of job work after the install;
+`$` = that × the flavour's price):
+
+| flavour | dtype | episodes | SAM 3 forward s | decode wait s | solve s | job s / 1k | GPU util | $ / 1k episodes |
+|---|---|---|---|---|---|---|---|---|
+| l4x1, **first version** (1,008 px, batch 8) | bf16 | 200 | 2,187 | (in line) | — | ~2,200 | — | **0.49** |
+| l4x1 | bf16 | 1,000 random | 218 | 3 | 32 | 277 | 78 % | 0.062 |
+| a10g-small, 3 decode workers | bf16 | 1,000 random | 149 | 340 | 87 | 600 | 29 % | 0.167 (I/O-bound) |
+| **a10g-small, 16 decode workers** | bf16 | 1,000 contiguous | 149 | 4 | 6 | **185** | 78 % | **0.051** |
+| t4-medium | fp32 | 1,000 random | 1,312 | 2 | 39 | 1,383 | 95 % | 0.23 |
+| t4-small | fp32 | 1,000 random | 1,387 | 4 | 108 | 1,528 | 91 % | 0.17 |
+| cpu-upgrade | fp32 | 100 | 12,892 | 45 | 56 | 13,272 | — | 0.11 |
+
+- Decoding from the mounted repo is latency-bound (0.3-1.1 s per episode of worker time, CPU
+  15-43 % busy): it needs ~16 decode processes even on 4 vCPUs. Contiguous slices (as a real run
+  takes them) also make the solve 5-15× cheaper (the episodes share data files).
+- **Full run projection** (250,533 episodes, a10g-small, 16 decode workers, contiguous slices):
+  185 s per 1,000 → **12.9 machine-h, ~$13** (+ ~2 min install and model download per job: 10 jobs
+  of ~1.3 h add ~$0.3). L4: ~$14. Before: ~2,200 s per 1,000 on L4, ~$122. Stage-level saving:
+  ~9.5×. SAM 3's forward is 80 % of the job; the ≤ $8 target needs the shared SAM 3 engine
+  (compile, CUDA graphs, fp8), which `r4r.rago.hands` is written to take.
+- Pilot spend $0.89 (7 jobs). HF jobs default to 16 decode processes (`job.py`). Records (each
+  job's `result.json`, `util.jsonl`, `rows.parquet`; the local benchmarks):
+  `archives/hands-cost-2026-11-18.tar`.
+
 ### Cost of every dataset on HF Jobs
 
 `jupiter/hf/cost_table.py docs/production.md` (the tables below). Per-episode routes on

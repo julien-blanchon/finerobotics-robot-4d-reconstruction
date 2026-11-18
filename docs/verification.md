@@ -2817,3 +2817,8 @@ episodes (33 %); no constant offset clears them (one cleared), including 2077 (t
 The wrist-camera mount is confirmed by the own jaws in the hand views. On in-sync episodes the
 other-arm hand views give 10.9 px (n 5, checked), not ~44 px: the earlier hand-view failure was
 the out-of-sync episodes. Nothing written; status close. Details in `priors/onboarding/agibot__g2.md`.
+
+**robocoin lane02 genfit (2026-11-18).** 17 checked own-arm clicks on open-gripper frames of 15
+setups without their own camera (200 targets read): LOEO none 35.1 px, best (left base) 29.1, a
+17 % gain. lane02's cam_high is per setup (466 setups), so a dataset-level camera or base
+correction cannot fix it. Not written; details in `priors/onboarding/agilex__cobot_magic.md`.

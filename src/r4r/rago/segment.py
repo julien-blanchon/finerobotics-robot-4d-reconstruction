@@ -19,7 +19,9 @@ Ref: SAM 3 (Meta, 2025), `facebook/sam3` on the Hugging Face hub
 
 from __future__ import annotations
 
+import itertools
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -33,7 +35,9 @@ if TYPE_CHECKING:
 MODEL = "facebook/sam3"
 # Instances above this score are the robot; pixels above this probability belong to them
 SCORE, PIXEL = 0.4, 0.5
-BATCH = 8
+# Frames per forward pass (`R4R_SAM3_BATCH`: larger on a GPU with the memory for it)
+BATCH = int(os.environ.get("R4R_SAM3_BATCH", "8"))
+AHEAD = 4
 
 
 # Pixel thresholds whose passing share is a soft mask's probability (`--soft`)
@@ -60,10 +64,11 @@ def read(path: Path, soft: bool = False) -> dict[int, dict[int, np.ndarray]]:
 
 
 def segmenter(
-    prompt: str, device: str = "cuda", soft: bool = False
+    prompt: str, device: str = "", soft: bool = False
 ) -> Callable[[np.ndarray], np.ndarray]:
     """A function from RGB frames [N, H, W, 3] uint8 to robot masks [N, H, W] bool: the union
-    of SAM 3's instances for `prompt` (bf16); `soft`: [N, H, W] float, the share of the `SOFT`
+    of SAM 3's instances for `prompt` (bf16 on a GPU that has it, else fp32; `device` default:
+    `cuda` when there is one, else `cpu`); `soft`: [N, H, W] float, the share of the `SOFT`
     pixel thresholds the union passes."""
 
     import torch
@@ -71,7 +76,11 @@ def segmenter(
     # Not an r4r dependency: the module runs in the SAM 3 environment
     from transformers import Sam3Model, Sam3Processor  # type: ignore[pyrefly:missing-import]
 
-    model = Sam3Model.from_pretrained(MODEL, torch_dtype=torch.bfloat16).to(device).eval()
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    half = device.startswith("cuda") and torch.cuda.is_bf16_supported(including_emulation=False)
+    dtype = torch.bfloat16 if half else torch.float32
+    print(f"SAM 3 on {device} ({dtype}), batch {BATCH}", flush=True)
+    model = Sam3Model.from_pretrained(MODEL, torch_dtype=dtype).to(device).eval()
     processor = Sam3Processor.from_pretrained(MODEL)
 
     def masks(images: np.ndarray) -> np.ndarray:
@@ -81,7 +90,7 @@ def segmenter(
             chunk = list(images[start : start + BATCH])
             inputs = processor(images=chunk, text=[prompt] * len(chunk), return_tensors="pt")
             inputs = {
-                k: v.to(device, torch.bfloat16) if torch.is_floating_point(v) else v.to(device)
+                k: v.to(device, dtype) if torch.is_floating_point(v) else v.to(device)
                 for k, v in inputs.items()
             }
             with torch.no_grad():
@@ -112,15 +121,36 @@ def main() -> None:
     root, folder = dataset_root(dataset), Path(outdir)
     folder.mkdir(parents=True, exist_ok=True)
     soft = "--soft" in args
+    todo = [
+        (setup, episodes)
+        for setup, episodes in json.loads(Path(selection).read_text()).items()
+        if not (folder / f"{setup}.npz").exists()
+    ]
+    if not todo:
+        return
     segment = segmenter(prompt, soft=soft)
-    for setup, episodes in json.loads(Path(selection).read_text()).items():
+    work = [(setup, int(e), frames) for setup, episodes in todo for e, frames in episodes.items()]
+
+    def decode(item: tuple[str, int, list[int]]) -> np.ndarray:
+        _, episode, frames = item
+        return keyframes(root, episode, frames, [camera])[camera].permute(0, 2, 3, 1).numpy()
+
+    # The next episodes' frames are decoded while the model masks this one's (at most
+    # `AHEAD` episodes ahead)
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool, queue, pending = ThreadPoolExecutor(2), deque(), iter(work)
+    for item in itertools.islice(pending, AHEAD):
+        queue.append(pool.submit(decode, item))
+    for setup, episodes in todo:
         path = folder / f"{setup}.npz"
-        if path.exists():
-            continue
         start, arrays = time.perf_counter(), {}
         for episode, frames in episodes.items():
-            images = keyframes(root, int(episode), frames, [camera])[camera]
-            masks = segment(images.permute(0, 2, 3, 1).numpy())
+            images = queue.popleft().result()
+            for item in itertools.islice(pending, 1):
+                queue.append(pool.submit(decode, item))
+            masks = segment(images)
             if soft:
                 arrays[f"e{episode}_p"] = np.round(masks * 255).astype(np.uint8)
                 masks = masks > 0.5

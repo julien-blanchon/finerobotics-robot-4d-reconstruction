@@ -77,6 +77,7 @@ STEPS = ("setup", "reconstruct", "nan_cameras", "correct", "check", "frozen")
 SETUP_STAGES = {
     "arm_offsets": "r4r.arm_offsets:produce_stage",
     "silhouette": "r4r.setup_silhouette:produce_stage",
+    "lag": "r4r.setup_lag:produce_stage",
     "legged_odometry": "r4r.odometry.setup:produce_stage",
 }
 
@@ -120,6 +121,9 @@ class SetupContext:
     device: str
     threads: int
     gpu: Callable[[list[str]], None]
+    # A kept folder of robot masks (`--masks`) and whether the stages stop once masked
+    masks: Path | None = None
+    masks_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +239,15 @@ class Produce:
     # Steps left out of this run (e.g. `check frozen` to re-score clicks on the cameras alone);
     # a later run without them adds them (resumable)
     skip: tuple[str, ...] = ()
+    # Run the setup stages only (a calibration pass over files or setups), then stop: no
+    # reconstruction, no checks; the stages' priors and records are written as usual
+    setup_only: bool = False
+    # A folder for the setup stages' robot masks (SAM 3), kept and reused: masks already
+    # there are not computed again (masks made by a GPU run, fits on CPU machines)
+    masks: Path | None = None
+    # Setup stages stop once their masks are written (no fit, nothing written to the priors);
+    # with `--setup-only` and `--masks`: a GPU pass that only masks
+    masks_only: bool = False
 
     def run(self) -> None:
         from r4r.cli import dataset_root
@@ -259,6 +272,8 @@ class Produce:
         else:
             for out, selection in parts:
                 self._work(root, name, steps, worker, workers, out, selection)
+        if self.setup_only:
+            return
         if self.finalize in ("yes", "only") or (self.finalize == "auto" and workers == 1):
             for out, selection in parts:
                 finalize(root, _target(out, root), selection, self.shard_size, steps)
@@ -287,6 +302,12 @@ class Produce:
                 args += ["--episodes", *map(str, self.episodes)]
             if self.skip:
                 args += ["--skip", *self.skip]
+            if self.setup_only:
+                args.append("--setup-only")
+            if self.masks is not None:
+                args += ["--masks", str(self.masks)]
+            if self.masks_only:
+                args.append("--masks-only")
             procs.append(subprocess.Popen(args))
         codes = [p.wait() for p in procs]
         if any(codes):
@@ -308,11 +329,7 @@ class Produce:
         from r4r.data.lerobot import simulated
         from r4r.reconstruction import shard_path, shards
 
-        for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
-            os.environ[variable] = str(self.threads)
-        import torch
-
-        torch.set_num_threads(self.threads)
+        _limit_threads(self.threads)
         target = _target(out, root)
         target.mkdir(parents=True, exist_ok=True)
         mine = shards(selection, self.shard_size, worker, workers)
@@ -326,6 +343,9 @@ class Produce:
             raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
         if "setup" not in self.skip:
             self._setup(root, steps, target, mine, selection, clocks["setup"])
+        if self.setup_only:
+            self._log(name, steps, worker, workers, target, mine, [], clocks)
+            return
         with _timed(clocks["reconstruct"]):
             Reconstruct(
                 self.dataset,
@@ -360,10 +380,27 @@ class Produce:
             with _timed(clocks["frozen"]):
                 for path in paths:
                     frozen_shard(self.dataset, root, path)
+        self._log(name, steps, worker, workers, target, mine, paths, clocks)
+
+    def _log(
+        self,
+        name: str,
+        steps: Steps,
+        worker: int,
+        workers: int,
+        target: Path,
+        mine: list[int],
+        paths: list[Path],
+        clocks: dict[str, _Clock],
+    ) -> None:
+        """Append this worker's record (steps, CPU and GPU seconds) to its
+        `produce-<i>-of-<n>.json`."""
+
         record = {
             "dataset": name,
             "worker": f"{worker}/{workers}",
             "shards": mine,
+            "setup_only": self.setup_only,
             "episodes": sum(len(_episodes_of(p)) for p in paths),
             "threads": self.threads,
             "steps": _steps_json(steps),
@@ -402,6 +439,8 @@ class Produce:
             self.device,
             self.threads,
             lambda args: self._gpu(args, clock),
+            self.masks,
+            self.masks_only,
         )
         for stage in steps.setup:
             with _timed(clock):
@@ -469,6 +508,16 @@ class Produce:
             )
         else:
             clock.gpu_wall += took
+
+
+def _limit_threads(threads: int) -> None:
+    """This process's (and its children's) CPU threads."""
+
+    for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[variable] = str(threads)
+    import torch
+
+    torch.set_num_threads(threads)
 
 
 EPISODE_SECONDS = re.compile(r"^episode \d+: .*\((\d+(?:\.\d+)?) s\)$")

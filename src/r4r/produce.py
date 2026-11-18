@@ -87,6 +87,7 @@ SETUP_STAGES = {
     "lag": "r4r.setup_lag:produce_stage",
     "legged_odometry": "r4r.odometry.setup:produce_stage",
     "lens_group": "r4r.setup_lens:produce_stage",
+    "episode_silhouette": "r4r.setup_episode_silhouette:produce_stage",
 }
 
 

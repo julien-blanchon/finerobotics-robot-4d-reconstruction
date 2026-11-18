@@ -168,13 +168,14 @@ convention. This is exactly what `qpos_from_state` builds from the joint mapping
   URDF/MJCF joint name;
 - SI units (rad, m), with signs, offsets and unit conversions applied;
 - r4r's refined joint offsets (`kinematics.offsets`) and lag correction (`state_shift`,
-  `kinematics.time_offset`) applied, at the video frame times. A full solve adds its own
+  `kinematics.time_offset`, and `kinematics.joint_time_offsets` for a joint group on its own
+  clock) applied, at the video frame times. A full solve adds its own
   bundle offsets.
 
 Gripper joints appear as their description joints (for example finger positions in metres). The
 raw `observation.state` is not changed. `meta/r4r.json` records the mapping
 (`state_mapping`: raw column, sign, `from` → `to` range and fitted `offset` per joint;
-`lag_frames`: `state_shift` and `time_offset`), so the conversion can be reversed.
+`lag_frames`: `state_shift`, `time_offset` and any `joint_time_offsets`), so the conversion can be reversed.
 
 **`action_aligned`** is written only when the dataset's action is an absolute joint target in
 the state's columns: its feature info says `vector.space: joint` and `vector.reference:

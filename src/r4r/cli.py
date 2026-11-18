@@ -446,6 +446,7 @@ def _prepare_rig(
                 qpos_from_state(robot, e.state.to(device), e.joints),
                 {} if k is None else k.offsets,
                 0.0 if k is None else k.time_offset / stride,
+                {} if k is None else {g: v / stride for g, v in k.joint_time_offsets.items()},
             ),
             {c.name: c.frames for c in e.cameras if c.name in names},
             None if e.base_motion is None else e.base_motion.to(device),
@@ -1184,7 +1185,13 @@ class Preview:
         fitted = episode.priors.kinematics
         qpos = qpos_from_state(robot, episode.state, episode.joints)
         if fitted is not None:
-            qpos = corrected_qpos(robot, qpos, fitted.offsets, fitted.time_offset / self.stride)
+            qpos = corrected_qpos(
+                robot,
+                qpos,
+                fitted.offsets,
+                fitted.time_offset / self.stride,
+                {g: v / self.stride for g, v in fitted.joint_time_offsets.items()},
+            )
         names = tuple(c.name for c in streams)
         index = [robot.camera(n) for n in names]
         k = []

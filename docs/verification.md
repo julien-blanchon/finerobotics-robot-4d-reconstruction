@@ -2070,6 +2070,88 @@ p90 33.6, 12 % > 30 px, 0 % > 50 px (n 32)**. The archive's 15 % includes the hs
 - Per-frame image refinement: a dark-blob fingertip snap is far worse (41 px); the SAM 3 crop
   check stays as measured in the next section (AUC ~0.7, drawn meshes are HSR collision shapes).
 
+### Video order: G2 cohorts and the audit of every other root (2026-11-19)
+
+**G2 cohort-01 / 02: written.** The same bug as G1 (onboarding `agibot__g2.md`): 10,145 and
+3,434 episodes moved, every file resolved; scene-cut share at boundaries 0.13 → 0.56 and
+0.14 → 0.55; hand-camera ρ ~0 → +0.52..+0.68 on 20 moved episodes per cohort. 14 fresh moved
+episodes per cohort: sync flags 14/14 → 1/14 and 14/14 → 0/14. Fresh checked clicks (blind
+reader agents, check pass, arm identity):
+
+| | n | median | p90 | > 30 px | > 50 px |
+|---|---|---|---|---|---|
+| cohort-01 moved, before / after | 9 / 8 | 79.1 / **8.2** | 98.5 / 32.7 | 89 / 12 % | 78 / 12 % |
+| cohort-02 moved, before / after | 14 / 26 | 36.6 / **12.8** | 85.9 / 53.8 | 50 / 23 % | 36 / 15 % |
+
+Cohort-02's remaining tail is its known along-the-gripper error (top_head 50-61 px), not sync.
+
+**A scene-cut gate.** State continuity alone also links unrelated episodes that start and end
+at one rest pose: the first audit pass would have "moved" 1,805 YAM and 9,754 UMI-dual episodes.
+`r4r video-order` now samples 12 reordered files and writes only when the share of segment
+boundaries on a strong cut (frame change > 5× the local median) rises by ≥ 0.2 from the
+delivered to the recovered order (G1 0.29 → 0.70, G2 0.13-0.14 → 0.55-0.56; refused below).
+
+**Audit.** All 945 delivery roots: 184 hold video files with more than one run of indices; 122
+of them are robot or UMI roots (not geometry twins). Dry runs on those (2 failed: fastumi-dual-arm
+has no priors description, roboturk's state is not a column); 71 move nothing (no continuation:
+the delivered order is the only one the states allow). Every root that would move episodes, with
+the cut gate (sync = flag share on the QA calibration's clicked episodes, where measured):
+
+| root | status | h | episodes in multi-run files | would move | cut share delivered → recovered | sync | |
+|---|---|---|---|---|---|---|---|
+| openneodata/umi-dual | - | 1,909 | 21% | 9,754 | 0.97 → 0.27 | — | refused |
+| openneodata/umi-single | - | 1,095 | 11% | 2,511 | 0.97 → 0.27 | — | refused |
+| molmoact2-yam/bimanual-yam | passing | 704 | 13% | 1,805 | 0.92 → 0.21 | 0% | refused |
+| robomind2/agilex-5b28c0d50bec | passing | 392 | 6% | 786 | 0.36 → 0.39 | 5% | refused |
+| axis/sim-panda-cohort-01 | passing | 3,155 | 0% | 657 | 0.27 → 0.95 | — | **written** |
+| robocoin/lane07-agilex-cobot-magic | - | 15 | 33% | 653 | 0.55 → 0.16 | — | refused |
+| open-x-embodiment/stanford-robocook | - | 6 | 25% | 597 | 0.63 → 0.08 | — | refused |
+| robocoin/lane08-agilex-cobot-magic | - | 7 | 47% | 474 | 0.86 → 0.29 | — | refused |
+| hiw-500/hiw-500 | close | 378 | 4% | 390 | 0.03 → 0.48 | 9% | **written** |
+| robocoin/lane02-agilex-cobot-magic | close | 114 | 8% | 374 | 0.89 → 0.20 | 2% | refused |
+| robocoin/lane14-agilex-cobot-magic | - | 3 | 25% | 345 | 0.96 → 0.10 | — | refused |
+| realsource-world/realsource-world | passing | 341 | 4% | 236 | 0.98 → 0.28 | 3% | refused |
+| let-base/real-dex-hand-publisher-code-depth | - | 7 | 30% | 174 | 0.97 → 0.34 | — | refused |
+| groot-x-embodiment-sim/r1-pro--88b805276a6ee956 | passing | 254 | 58% | 158 | 0.04 → 0.46 | — | **written** |
+| openneodata/ur5e | passing | 692 | 13% | 153 | 0.96 → 0.23 | 0% | refused |
+| robocoin/lane05-agilex-cobot-magic | - | 44 | 1% | 90 | 0.99 → 0.13 | — | refused |
+| let-base/real-dex-hand | - | 6 | 71% | 66 | 1.00 → 0.22 | — | refused |
+| community-v3/arx5-bimanual--cdea7d96894d | - | 1 | 45% | 65 | 0.76 → 0.37 | — | refused |
+| groot-x-embodiment-sim/r1-pro--27a56b20e8901882 | passing | 75 | 18% | 56 | 0.33 → 0.70 | — | **written** |
+| axis/sim-sawyer-cohort-02 | passing | 108 | 1% | 52 | 0.30 → 1.00 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--827ad90f08b8bddb | passing | 42 | 51% | 45 | 0.07 → 0.48 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--2bfae587997bc55d | passing | 50 | 29% | 44 | 0.04 → 0.48 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--3a20c4f8d6b2e140 | passing | 141 | 30% | 44 | 0.08 → 0.56 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--44da7833cafa08d9 | passing | 90 | 18% | 44 | 0.00 → 0.46 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--0840d309ff8e7a2f | passing | 110 | 92% | 42 | 0.07 → 0.45 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--43c40c232369bf8f | passing | 46 | 35% | 36 | 0.07 → 0.48 | — | **written** |
+| community-v3/so101-follower--cf1b8ce6c977 | - | 1 | 58% | 30 | 1.00 → 0.26 | — | refused |
+| groot-x-embodiment-sim/r1-pro--d2c0af162c8fd19e | passing | 26 | 64% | 30 | 0.04 → 0.48 | — | **written** |
+| hy-embodied/hy-embodied | - | 2,165 | 2% | 26 | 0.54 → 0.39 | — | refused |
+| robocoin/lane21-agilex-cobot-magic | - | 22 | 1% | 24 | 1.00 → 0.56 | 0% | refused |
+| groot-x-embodiment-sim/r1-pro--0613531d77bd3321 | passing | 20 | 27% | 20 | 0.19 → 0.63 | — | **written** |
+| open-x-embodiment/uiuc-d3field | - | 4 | 33% | 17 | 0.00 → 0.00 | — | refused |
+| groot-x-embodiment-sim/r1-pro--230e7b71e310bc33 | passing | 22 | 27% | 16 | 0.00 → 0.48 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--ad209c38c1c94dc0 | passing | 60 | 71% | 16 | 0.11 → 0.56 | — | **written** |
+| realomni-10kh/realomni-10kh | - | 9,011 | 0% | 13 | 0.24 → 0.88 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--b7b120a290d216f6 | passing | 36 | 84% | 12 | 0.00 → 0.41 | — | **written** |
+| groot-x-embodiment-sim/r1-pro--975e46f226578525 | passing | 22 | 25% | 12 | 0.00 → 0.46 | — | **written** |
+| community-v3/arx5--fc6cd1abd624 | - | 4 | 8% | 10 | 1.00 → 0.62 | — | refused |
+| abc-130k/abc-640x480 | passing | 1,752 | 7% | 9 | 0.08 → 0.77 | 0% | **written** |
+| galaxea-open-world/r1-lite | passing | 484 | 0% | 8 | 0.03 → 0.66 | 5% | **written** |
+| abc-130k/abc-848x480 | passing | 723 | 4% | 5 | 0.00 → 0.62 | 2% | **written** |
+- Written: AgiBot G1 / G2-01 / G2-02, hiw-500 (close; 8 random moved episodes: sync flags 7/8 →
+  1/8, the one left a frozen arm state), the two axis sims, 16 GR00T r1-pro sim roots,
+  realomni-10kh and four passing roots with 5-9 moved episodes (abc-640, abc-848, r1-lite).
+- Refused: every real-robot root whose delivered boundaries already sit on cuts (0.55-1.00):
+  their "continuations" are rest-pose coincidences. The high sync-flag rates outside AgiBot
+  (actionnet 24 %, deco50 22 %) have no multi-run files: another cause.
+- robomind2/dual-franka-real-all-tasks and tianyi-mobile were still running at the time of
+  writing (0 % sync flags; 15 and 1 h in multi-run files).
+- HSR grasps (follow-up 3): the right per-frame opening fixes the grasp tail clicks (49 → 4,
+  40 → 8, 27 → 13 px), but a dark-pixel estimate from the hand camera is worse (fresh 11 clicks
+  23.9 → 35.6 px): not adopted (`toyota__hsr.md`).
+
 ## Error tail and per-camera risk (2026-11-18, late)
 
 The question: in passing datasets ~11 % of clicked scene cameras are over 30 px while medians

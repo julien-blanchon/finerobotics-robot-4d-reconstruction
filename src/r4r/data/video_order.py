@@ -17,6 +17,13 @@ runs (episodes at a common rest pose tie on the jump alone; the runs' orders set
 true start of each episode is the sum of the spans before it. A file with no such merge is
 left as delivered.
 
+State continuity alone also links unrelated episodes that start and end at one rest pose
+(bimanual YAM, RoboCook). Scene cuts settle it: a new recording starts with a cut, so on a
+sample of reordered files (`CUT_FILES`) the share of segment boundaries that fall on a strong
+cut (frame change > `CUT` × the local median) must rise from the delivered order to the
+recovered one by `CUT_GAIN`, or nothing is written (AgiBot G2 cohort-02: 0.06 → 0.41; YAM
+0.81 → 0.22 and RoboCook 0.62 → 0.12, refused).
+
     r4r video-order DATASET [--write]
 
 `--write` stores the starts that differ from the delivery in
@@ -42,6 +49,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 CONTINUOUS = 0.02  # largest state jump (state units, median over columns) of a continuation
+CUT = 5.0  # a boundary's frame change over the median change of the second around it
+CUT_FILES = 12  # reordered files sampled for the cut evidence
+CUT_GAIN = 0.2  # least rise of the strong-cut share from the delivered to the recovered order
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +207,68 @@ def dataset_orders(root: Path, feature: str, keys: Sequence[str]) -> list[FileOr
     return out
 
 
+def cut_strengths(path: Path, times: Sequence[float]) -> np.ndarray:
+    """Per boundary time (seconds in a video file): the change between the frames before and at
+    it, over the median frame change within ±0.6 s (80×60 grey)."""
+
+    import av
+    import cv2
+
+    out = []
+    container = av.open(str(path))
+    try:
+        stream = container.streams.video[0]
+        base = float(stream.time_base or 1.0)
+        for time in times:
+            container.seek(int(max(time - 1.0, 0.0) / base), stream=stream)
+            previous, changes = None, []
+            for frame in container.decode(stream):
+                at = float(frame.pts * base)
+                grey = cv2.resize(
+                    frame.to_ndarray(format="gray"), (80, 60), interpolation=cv2.INTER_AREA
+                )
+                grey = grey.astype(np.float32)
+                if previous is not None and at > time - 0.6:
+                    changes.append((at, float(np.abs(grey - previous).mean())))
+                previous = grey
+                if at > time + 0.6:
+                    break
+            if not changes:
+                out.append(np.nan)
+                continue
+            middle = float(np.median([c for _, c in changes]))
+            out.append(min(changes, key=lambda c: abs(c[0] - time))[1] / (middle + 1e-3))
+    finally:
+        container.close()
+    return np.array(out)
+
+
+def cut_evidence(
+    root: Path, orders: Sequence[FileOrder], seed: int = 0
+) -> tuple[float, float, int]:
+    """Strong-cut share of the segment boundaries in the delivered and in the recovered order,
+    on up to `CUT_FILES` reordered files with moved episodes, and the boundaries counted."""
+
+    import random
+
+    info = json.loads((root / "meta" / "info.json").read_text())
+    moved = [o for o in orders if o.moved()]
+    random.Random(seed).shuffle(moved)
+    shares: dict[str, list[float]] = {"delivered": [], "recovered": []}
+    for order in moved[:CUT_FILES]:
+        path = root / info["video_path"].format(
+            video_key=order.key, chunk_index=order.file[0], file_index=order.file[1]
+        )
+        for name, starts in (("delivered", order.delivered), ("recovered", order.starts)):
+            first = min(starts.values())
+            times = sorted(t for t in starts.values() if t > first + 1e-6)
+            shares[name] += list(cut_strengths(path, times) > CUT)
+    n = len(shares["delivered"])
+    if not n:
+        return float("nan"), float("nan"), 0
+    return float(np.mean(shares["delivered"])), float(np.mean(shares["recovered"])), n
+
+
 def moved_table(orders: Sequence[FileOrder]) -> pa.Table:
     """Rows (`episode_index`, `video_key`, `from_timestamp`) of the starts that differ from the
     delivery."""
@@ -251,7 +323,13 @@ class VideoOrder:
         for o in orders:
             if o.reason.startswith("unresolved"):
                 print(f"  {o.key} {o.file}: {o.reason}")
-        if self.write:
+        delivered, recovered, n = cut_evidence(root, orders)
+        confirmed = n > 0 and recovered - delivered >= CUT_GAIN
+        print(
+            f"scene cuts at segment boundaries ({n}): delivered {delivered:.2f}, recovered "
+            f"{recovered:.2f}: {'confirmed' if confirmed else 'not confirmed, nothing to write'}"
+        )
+        if self.write and confirmed:
             path = priors_path(root)
             target = path.with_suffix(".video-starts.parquet")
             pq.write_table(moved, target)

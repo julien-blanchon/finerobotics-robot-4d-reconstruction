@@ -299,11 +299,6 @@ new names. Kuavo walking episodes fail by design (base not calibrated), with the
   frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
   Lanes 21 and 103 are in sync.
 
-## Status rows older than their records
-
-- dual-franka camera_right: 7 setups written on 2026-11-18 (40 h), `docs/status.md` still NaN.
-- g2-cohort-02: 33 % of a 42-episode sample sync-flagged; `docs/status.md` (b) says 0 h.
-
 ## Risks that are not manual steps
 
 - **Side tables in scratch** (`/e/scratch/reformo/blanchon1/r4r-cache/`): robocasa365 mg /

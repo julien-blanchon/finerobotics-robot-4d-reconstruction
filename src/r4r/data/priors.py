@@ -154,6 +154,7 @@ import functools
 import json
 import logging
 import math
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
@@ -166,7 +167,8 @@ if TYPE_CHECKING:
     import numpy as np
     import pyarrow as pa
 
-PRIORS = Path(__file__).resolve().parents[3] / "priors"
+# The priors tree: the checkout's `priors/`, or `$R4R_PRIORS` (an installed wheel, e.g. an HF Job)
+PRIORS = Path(os.environ.get("R4R_PRIORS") or Path(__file__).resolve().parents[3] / "priors")
 
 logger = logging.getLogger(__name__)
 

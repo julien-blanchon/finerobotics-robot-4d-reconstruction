@@ -19,6 +19,8 @@ camera in `stations`, or a block without a pose and without a `fitted` record):
    uncalibrated as before (NaN under `--uncalibrated nan`) and later runs do not try it again.
 
 A setup whose videos are not on disk is skipped and not recorded (it is tried once they are).
+`r4r produce --masks DIR` keeps the masks in `DIR/<camera>` and reuses those there (a GPU run
+with `--masks-only` masks, a CPU run fits); `--masks-only` stops after masking.
 Every attempt is also appended to `<out>/setup-silhouette-<camera>.jsonl`. `scope: selection`
 fits the setups of the whole selection once, under a lock (setups that span shards);
 `scope: shard` fits those of this worker's episodes (a setup inside one shard, e.g. a file)
@@ -97,6 +99,8 @@ class Options:
     free_body: str = ""
     # The focal held for the fits when the priors give none (see `r4r silhouette --focal`)
     focal: float = 0.0
+    # Frames masked per episode (`SilhouetteConfig.kept`; the fit uses every masked frame)
+    kept: int = 3
     gate: Gate = Gate()
     # Setups fitted per run at most (0: all)
     limit: int = 0
@@ -176,11 +180,13 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
         return
     root, camera = context.root, o.camera
     runs, _ = setup_runs(root, camera)
-    # Kept after a failure: a rerun reuses its masks (`r4r segment` skips written setups)
+    # Kept after a failure: a rerun reuses its masks (`r4r segment` skips written setups);
+    # `--masks`: a folder kept and shared between runs (masks from a GPU run)
     work = context.target / f".setup-silhouette-{camera}-{names[0]}"
-    masks = work / "masks"
+    masks = work / "masks" if context.masks is None else context.masks / camera
     masks.mkdir(parents=True, exist_ok=True)
-    config = silhouette.SilhouetteConfig(free_body=o.free_body)
+    work.mkdir(parents=True, exist_ok=True)
+    config = silhouette.SilhouetteConfig(free_body=o.free_body, kept=o.kept)
     chosen: dict[str, dict[str, list[int]]] = {}
     for name in names:
         numbers = _setup_sample(runs[name], o.samples + o.held, False)
@@ -207,6 +213,10 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
         + (["--python", sam3] if sam3 else [])
     )
     gpu_s = time.perf_counter() - began
+    if context.masks_only:
+        print(f"setup silhouette {camera}: {len(names)} setups masked in {gpu_s:.0f} s")
+        shutil.rmtree(work, ignore_errors=True)
+        return
     base = Silhouette(
         context.dataset, camera, stations=tuple(names), samples=o.samples, held=o.held,
         seeds=o.seeds, mirror=o.mirror, free_body=o.free_body, focal=o.focal,

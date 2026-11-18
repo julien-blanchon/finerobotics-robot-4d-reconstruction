@@ -26,19 +26,35 @@ indicators that the odometry should not be trusted, any of which fails the episo
 
 - `imu`: a non-finite orientation, an attitude jump (> `max_attitude_step` rad in a step), a
   quaternion whose rotation rate disagrees with the gyro (median over the episode above
-  `max_gyro_mismatch` rad/s), or whose heading drifts from the gyro's integrated vertical rate
-  by more than `max_gyro_yaw_drift` degrees;
+  `max_gyro_mismatch` rad/s), or whose heading departs from the gyro's integrated vertical rate
+  by more than `max_gyro_yaw_drift` degrees in a way a steady drift does not explain (below);
 - `contact`: the loaded foot is the raised one on more than `max_conflict` of the timesteps,
   or no foot is both loaded and down on more than `max_unsupported` of them;
 - `speed`: the base moves faster than `max_speed` (m/s, over `speed_window` s);
 - `values`: non-finite joint, effort or sole values.
+
+**Heading against the gyro.** The quaternion's heading `q` and the gyro's integrated vertical
+rate `g` (both from the first usable timestep) are fitted as `q − g = c₀ + c₁ t + c₂ g`: `c₁` a
+steady drift of one against the other, `c₂` a gyro scale error, the rest a residual. When they
+part by more than `max_gyro_yaw_drift` degrees:
+
+- `heading="keep"` (default): a steady drift (the gyro's scale within `max_gyro_scale`, a
+  residual under `max_heading_residual` degrees) no faster than the gyro's own bias while
+  walking (`|c₁| ≤ min_drift_rate` deg/s) keeps the quaternion as recorded: the gyro,
+  integrated at the recording rate, is then the likelier to be off;
+- `heading="correct"`: also a faster steady drift (`≤ max_drift_rate` deg/s) is taken as the
+  quaternion's, and its heading corrected by `−c₁ t` (the stats' `heading_corrected_deg`: the
+  largest correction). Validated less well than `keep` (Kuavo lane01: 11 of 13 corrected
+  episodes within 20 px), so not the default;
+- anything else (a gyro scale off, quaternion jumps, a faster drift) flags the episode;
+  `heading="flag"` flags every departure (the first rule, 2026-11-18).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import torch
 
@@ -66,6 +82,11 @@ class LeggedConfig:
     max_attitude_step: float = 0.3  # rad per timestep
     max_gyro_mismatch: float = 0.15  # rad/s, median
     max_gyro_yaw_drift: float = 8.0  # deg, heading against the integrated gyro
+    heading: Literal["flag", "keep", "correct"] = "keep"  # module doc
+    min_drift_rate: float = 0.25  # deg/s: slower, the gyro's own bias: the quaternion is kept
+    max_drift_rate: float = 1.5  # deg/s (`correct`): faster drifts are flagged
+    max_gyro_scale: float = 0.03  # |c₂|
+    max_heading_residual: float = 6.0  # deg, after the drift
     path_window: float = 1.0  # s: the distance walked is measured on this moving average
 
 
@@ -118,7 +139,7 @@ def legged_motion[T: IntVar, NFoot: IntVar](
 ) -> LeggedOdometry[T, NFoot]:
     """The base's motion from its sole points in the base frame (`soles`, forward kinematics),
     its attitude (`world_from_base` rotations), each foot's load proxy and the timestamps (s);
-    `gyro` (base-frame rates, rad/s) is only used by the IMU flag (module doc)."""
+    `gyro` (base-frame rates, rad/s) checks the IMU and its heading (module doc)."""
 
     config = config or LeggedConfig()
     flags: list[str] = []
@@ -133,6 +154,12 @@ def legged_motion[T: IntVar, NFoot: IntVar](
         flags.append("imu: non-finite orientation")
         attitude = torch.where(attitude.isfinite(), attitude, torch.eye(3).to(attitude))
 
+    steps = torch.diff(time)
+    dt = float(steps.median()) if len(steps) else 0.0
+    measured = attitude
+    if gyro is not None and gyro.isfinite().all() and count > 3 and dt > 0:
+        attitude, heading_flags = _heading(attitude, gyro, time, usable, config, stats)
+        flags += heading_flags
     world = (attitude[:, None] @ soles[..., None])[..., 0]  # [T, F, 3]: world axes, from base
     heights = world[..., 2] - world[..., 2].min(-1, keepdim=True).values
     weights, support = contact_weights(heights, load, config)
@@ -146,8 +173,6 @@ def legged_motion[T: IntVar, NFoot: IntVar](
     motion = se3.inverse(pose[:1]) @ pose
 
     # Flags on the usable timesteps
-    steps = torch.diff(time)
-    dt = float(steps.median()) if len(steps) else 0.0
     planar = position[usable, :2]
     stats["duration_s"] = float(time[usable][-1] - time[usable][0]) if count > 2 else 0.0
     stats["path_m"] = _walked(planar, max(1, round(config.path_window / dt)) if dt > 0 else 1)
@@ -166,7 +191,7 @@ def legged_motion[T: IntVar, NFoot: IntVar](
             stats["max_speed"] = float(speed.max())
             if stats["max_speed"] > config.max_speed:
                 flags.append(f"speed: {stats['max_speed']:.2f} m/s")
-    flags += _imu_flags(attitude, gyro, dt, usable, config, stats)
+    flags += _imu_flags(measured, gyro, dt, usable, config, stats)
     return LeggedOdometry(motion, weights, tuple(flags), stats)
 
 
@@ -206,16 +231,51 @@ def _imu_flags(
         stats["gyro_mismatch"] = mismatch
         if mismatch > config.max_gyro_mismatch:
             flags.append(f"imu: orientation rate off the gyro by {mismatch:.2f} rad/s")
-        # Heading: the quaternion's yaw against the gyro's world-vertical rate, integrated
-        vertical = (attitude @ gyro[..., None])[:, 2, 0][usable]
-        integrated = torch.cumsum(0.5 * (vertical[1:] + vertical[:-1]) * dt, 0)
-        heading = torch.atan2(attitude[usable, 1, 0], attitude[usable, 0, 0])
-        turned = torch.cumsum(_wrapped(torch.diff(heading)), 0)
-        drift = math.degrees(float((integrated - turned).abs().max()))
-        stats["gyro_yaw_drift_deg"] = drift
-        if drift > config.max_gyro_yaw_drift:
-            flags.append(f"imu: heading off the integrated gyro by {drift:.0f} deg")
     return flags
+
+
+def _heading(
+    attitude: Tensor[[int, *Mat3x3]],
+    gyro: Tensor[[int, *XYZ]],
+    time: Tensor[[int]],
+    usable: slice,
+    config: LeggedConfig,
+    stats: dict[str, float],
+) -> tuple[Tensor[[int, *Mat3x3]], list[str]]:
+    """The quaternion's heading against the integrated gyro (module doc, "Heading against the
+    gyro"): the attitude, its steady heading drift corrected when that explains the departure,
+    and the flags."""
+
+    vertical = (attitude @ gyro[..., None])[:, 2, 0][usable]
+    elapsed = time[usable] - time[usable][0]
+    integrated = torch.cat(
+        (vertical[:1] * 0, torch.cumsum(0.5 * (vertical[1:] + vertical[:-1]) * elapsed.diff(), 0))
+    )
+    heading = torch.atan2(attitude[usable, 1, 0], attitude[usable, 0, 0])
+    turned = torch.cat((heading[:1] * 0, torch.cumsum(_wrapped(torch.diff(heading)), 0)))
+    apart = turned - integrated
+    drift = math.degrees(float(apart.abs().max()))
+    stats["gyro_yaw_drift_deg"] = drift
+    if drift <= config.max_gyro_yaw_drift:
+        return attitude, []
+    design = torch.stack((torch.ones_like(elapsed), elapsed, integrated), -1)
+    fit = torch.linalg.lstsq(design, apart[:, None]).solution[:, 0]
+    rate, scale = math.degrees(float(fit[1])), float(fit[2])
+    residual = math.degrees(float((apart - design @ fit).abs().max()))
+    stats["heading_drift_rate"], stats["gyro_scale"] = rate, scale
+    stats["heading_residual_deg"] = residual
+    steady = abs(scale) <= config.max_gyro_scale and residual <= config.max_heading_residual
+    if config.heading != "flag" and steady and abs(rate) <= config.min_drift_rate:
+        return attitude, []
+    if config.heading == "correct" and steady and abs(rate) <= config.max_drift_rate:
+        angle = -fit[1] * (time - time[usable][0])
+        stats["heading_corrected_deg"] = math.degrees(float(angle.abs().max()))
+        turn = se3.so3_exp(torch.stack((0 * angle, 0 * angle, angle), -1)).to(attitude)
+        return turn @ attitude, []
+    return attitude, [
+        f"imu: heading off the integrated gyro by {drift:.0f} deg (drift {rate:.2f} deg/s, "
+        f"gyro scale {scale:+.1%}, residual {residual:.0f} deg)"
+    ]
 
 
 def _wrapped[T: IntVar](angle: Tensor[[T]]) -> Tensor[[T]]:

@@ -568,6 +568,19 @@ running seconds (`r4r_hf.py cost` over 27 runs) plus about $0.30 for the three j
 while running (G1 t4-small about 2,560 s, the two SAM 3-on-CPU runs) and $0.001 for four probe
 jobs. Nothing left running; the bucket keeps the pilots' runs (bundles and probe files removed).
 
+## UMI / handheld grippers (not in the generated tables)
+
+The generated tables cover `docs/status.md`'s robot roots; the UMI roots are listed here (records:
+`priors/onboarding/umi.md`, routes: `priors/production.json`). Every one is the fast route: the
+recorded device poses drive floating chains, no video is read per episode beyond the checks.
+
+| dataset | status, h | route | per-episode steps | measured per episode (CPU-s) | projected CPU-h | flagged or NaN | validation |
+|---|---|---|---|---|---|---|---|
+| realomni-10kh/realomni-10kh | close, 9,011 | both hands' records (one VIO world), lens build per episode and hand (`lens_group` setup stage) | `lens_group` (8 frames per camera), check, frozen | not re-measured here | — | cameras below the lens gate NaN; lost-pose frames NaN per hand | own fingertips 11.8 px (n 28); cross-hand 27.5 px on 45 checked calibration clicks: the inter-device relative pose carries a time-varying ~2.7 cm error that no calibration removes (umi.md, 'RealOmni cross-hand diagnosis') |
+| hifi-umi-2k/hifi-umi-2k | passing, 2,137 | both hands in one world, four fisheyes held, jaws from `gripper_angle_rad` | check, frozen | minutes for the dataset (16 episodes in 2.8 s) | — | head stereo ignored | cross-hand 7.1 px (n 15), left gripper 7.5 px (n 56) |
+| openneodata/umi-single | unvalidated, 1,095 | the hand's record (re-based on its start), wrist fisheye held (290.9 px, lag +1), TCP and opening from checked clicks | check, frozen | 0.46 (reconstruct 0.09, check 0.28, frozen 0.09; `r4r produce`, 3 episodes, 4 threads) | 5.9 | none | fresh checked own-fingertip clicks 16.0 px (n 40, 26 episodes); trajectory without a second view |
+| openneodata/umi-dual | not in production, 1,909 | per hand as umi-single | — | — | — | — | each hand re-based on its own start: the hands' relative placement is not recorded, so the two chains cannot be written in one episode frame; fresh checked own-fingertip clicks per hand 15.9 px (n 54, 34 episodes) |
+
 ## Asked about, outside the passing and close rows
 
 - **PrimeBot** (failing): per-unit corrections from checked clicks on 7 of 9 units (unit 000 added

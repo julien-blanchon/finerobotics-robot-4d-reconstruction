@@ -70,16 +70,16 @@ class CrossConfig:
     # to the dataset root (bodies whose visuals the description drops, e.g. a housing around
     # the wrist lens)
     meshes: tuple[tuple[str, str], ...] = ()
-    stride: int = 8
+    stride: int = 16
     parts: int = 12  # convex pieces per mesh for the silhouettes (`convex_parts`)
     scale: float = 0.375  # alignment at this share of the video's size
     min_iou: float = 0.4
-    half: int = 30  # timesteps each side pooled per solve
+    half: int = 40  # timesteps each side pooled per solve
     sigma: tuple[float, float, float, float] = (0.04, 0.04, 0.04, 0.05)  # m, m, m, rad
     huber: float = 6.0
     local: bool = True
     gap: int = 90  # timesteps from an observation that still count as covered
-    flag_split_px: float = 10.0
+    flag_split_px: float = 16.0
     min_coverage: float = 0.3
     min_observations: int = 20
     mode: str = "flag"  # flagged episodes: keep the correction ("flag") or write none ("skip")

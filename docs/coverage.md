@@ -34,10 +34,10 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 |---|---|---|---|---|---|---|---|---|---|---|
 | robot real | 18,597 | 2,007 | 1,037 | 1,802 | 42 | 75 | 2,350 | 0 | 0 | 25,911 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 4,302 | 9,011 | 0 | 3,190 | 0 | 2,996 | 4.8 | 0 | 0 | 19,503 |
+| UMI / handheld gripper | 4,302 | 9,011 | 0 | 5,441 | 0 | 745 | 4.8 | 0 | 0 | 19,503 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 55,812 | 11,017 | 1,037 | 5,130 | 340 | 3,075 | 2,355 | 137,625 | 8,437 | 224,830 |
+| **all** | 55,812 | 11,017 | 1,037 | 7,381 | 340 | 824 | 2,355 | 137,625 | 8,437 | 224,830 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -69,9 +69,9 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | fetchman-data | fetchman-data | robot sim | 1,445 | unitree__g1 | passing 1,445 |
 | robocoin | robocoin | robot real | 1,295 | agibot__g1, agilex__cobot_magic, ai2robotics__alphabot-2, discover-robotics__airbot-mmk2, galaxea__r1_lite, galbot__g1, leju__kuavo-4, realman__rmc-aida-l, trossen__aloha, unitree__g1, unitree__g1-inspire | passing 196; close 441; failing 238; unvalidated 410; blocked 10 |
 | tracker-pov | tracker-pov | egocentric human | 1,197 | — | skipped (egocentric) 1,197 |
-| iumi | iumi | UMI / handheld gripper | 1,169 | umi_bimanual_gripper | not attempted 1,169 |
+| iumi | iumi | UMI / handheld gripper | 1,169 | umi_bimanual_gripper | unvalidated 1,169 |
 | egoverse | egoverse | egocentric human | 1,147 | — | skipped (egocentric) 1,147 |
-| daimon-infinity | daimon-infinity | UMI / handheld gripper 1,083; egocentric human 42 | 1,124 | daimon_dual_ugripper, daimon_ugripper_left, daimon_ugripper_right | not attempted 1,083; skipped (egocentric) 42 |
+| daimon-infinity | daimon-infinity | UMI / handheld gripper 1,083; egocentric human 42 | 1,124 | daimon_dual_ugripper, daimon_ugripper_left, daimon_ugripper_right | unvalidated 1,083; skipped (egocentric) 42 |
 | robomind2 | robomind-v2 | robot real 1,050; robot sim 23 | 1,072 | agilex__cobot_magic, agilex__cobot_magic_mobile, arx__x5, franka__panda, ur__ur5e, x-humanoid__tianyi2, x-humanoid__tien-kung | passing 570; failing 147; unvalidated 309; blocked 23; not attempted 23 |
 | xperience-10m | xperience-10m | egocentric human | 1,057 | — | skipped (egocentric) 1,057 |
 | interndata-m1 | interndata-m1 | robot sim | 1,038 | agilex__aloha_agilex, franka__panda | passing 874; blocked 164 |
@@ -245,6 +245,8 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 | hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing**; left gripper alone 7.5 px (n 56, 49 fresh episodes) |
 | realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | lens build per episode and hand from the upstream camera_info (fx 198 / 240 px at 512) by the `lens_group` setup stage; lost poses NaN; fresh checked clicks: own fingertips 11.8 px (n 28), cross-hand **22.3 px** (n 11): **close**; cross-hand diagnosed (45 checked calibration clicks, 27.5 px): a time-varying inter-device tracking error (2.7 cm median, grows over the episode); timing, constant, per-session and per-episode corrections and the light-route relative solve do not remove it |
 | openneodata umi-single (1,095 h) / umi-dual (1,909 h) | `rot6d` (first two columns, README); each hand re-based on its own start (nominal (0.15, 0, 0.17) at frame 0): the dual hands' relative placement is not recorded | video 1 frame ahead (`state_shift` +1) | one fisheye per hand, 290.9 px, ~8 cm behind the record's origin (`r4r fit`, single; dual held at it) | fast route, 0.46 CPU-s per episode with the checks | TCP and opening from checked own-tip clicks; fresh checked own-fingertip clicks single **16.0 px** (n 40, 26 episodes), dual per hand **15.9 px** (n 54, 34 episodes; the hands' relative placement is not recorded, dual not in production); no second view of the trajectory: **unvalidated** |
+| daimon-infinity ugripper-left / -right (1,063 h), dual (20 h) | `quat_xyzw`; Daimon DM-DataClaw, stereo + IMU VIO | none | one wrist fisheye per hand, 222-226 px, the 1920x1080 frame letterboxed (crop 0, 48, 512, 288); mount per physical device up to ~7° apart (majority held) | fast route, 0.71 CPU-s per episode with the checks | jaws in the camera frame from checked clicks (opening anchored at the 100 mm stroke), per-device encoder offsets; fresh checked own-jaw clicks **9.8 px** (n 89, 45 episodes); no second view: **unvalidated**; dual: own 10.2 px, cross-hand 64.8 px (the hands' recorded frames disagree), not in production |
+| iumi (1,169 h) | `quat_wxyz`; the record is the Insta360 lens pose itself (`T_w_cam`), each side in its own world | none | one fisheye per hand at the record's origin; lens from the per-body source calibration (Mei → Kannala-Brandt, 143 px) | fast route, 0.67 CPU-s per episode | fresh checked own-jaw clicks **5.3 px** (n 101, 56 episodes); the two sides' worlds are not related by one transform per episode (cross-hand LOO 51-58 px): **unvalidated**, not in production |
 
 <img src="assets/stills/umi-fastumi-show.jpg" alt="FastUMI never-used episode 18148: the box fingers drawn over the real fingers, open and closed" width="100%">
 

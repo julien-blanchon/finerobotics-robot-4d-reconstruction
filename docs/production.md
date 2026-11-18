@@ -45,16 +45,17 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
+| qa | the mask QA (`r4r.checks.masks`): per scene camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet` ([verification](verification.md#per-episode-qa-from-robot-masks-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px}`; `--skip qa` |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
 - **Output** (`OUT/<family>/<dataset>/`): `shard-<k>.parquet` in the columns of
-  [`docs/output-spec.md`](output-spec.md), `checks-<k>`/`frozen-<k>.parquet` per shard,
+  [`docs/output-spec.md`](output-spec.md), `checks-<k>`/`frozen-<k>`/`qa-<k>.parquet` per shard (with the QA's `qa-frames-<k>.json` and `qa-masks-<k>.npz`),
   `produce-<i>-of-<n>.json` per process (CPU and GPU seconds per step), then the finalize files.
   Real datasets are those whose `meta/episodes` does not say simulated; simulated ones that do
   not say so are listed in the config without checks.
   `r4r merge DATASET OUT DEST` turns the shards into the LeRobot twin.
-- **`flags.parquet`**, per episode: `route`, `error` (failed, with the reason), `uncalibrated`
+- **`flags.parquet`**, per episode: `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
   (cameras NaN), `fit_flagged`, `sync_rho` / `sync_flagged`, `frozen`, `corrected` (corrections
   applied), `setup` (its keys) and `fallback`: the episode's key has no block in the priors (a new
   or unknown unit, station or session) or the table keys other episodes but not this one, so it

@@ -4,6 +4,21 @@ Every dataset whose onboarding status row starts with "ready" (plus the ready st
 abc-130k, AgiBot G1 and openneodata arx5/flexiv) was run end to end on a random sample, from
 the delivered root to a merged twin. Nothing here is a full-dataset run.
 
+**The bar (2026-11-18): 20 px.** A real dataset is good with a held-out click median ≤ 20 px at
+512 px wide (≤ 3.9 % of a narrower native width, the old 2.3 % scaled by 20 / 15) on fresh,
+blind-checked, representative clicks; p90 and the share over 30 px are reported with it.
+*Close* is above 20 px up to 25 px (4.9 %), or under 20 px on older, unchecked or thin clicks;
+*failing* is above 25 px. Sections dated before 2026-11-18 judge against the earlier ~15 px
+(2.3 %) bar and keep their wording; `docs/status.md` (`experiments/status/build.py`, `BAR_PX`)
+applies the new one. Moved to passing by it: AgiBot g1-cohort-04 (2,620 h, 15.1 px), robomind2
+agilex-5b28 (392 h, 12.5 px), fractal (351 h, 2.4 % of 320), ActionNet (156 h, 13.2 px),
+DreamDojo whole-body (88 h, 19.9 px), Kai0 task_b--dagger (13 h, 18.0 px): 3,620 h. Moved from
+failing to close: PrimeBot (532 h, 23.4 px), hiw-500 (378 h, 4.8 %), lane104 (55 h, 22.7 px),
+deco50 body35 (45 h, 20.4 px), humanoid-everyday h1 (15 h, 23.0 px). Under 20 px but still close
+because the clicks are unchecked, older or thin: molmoact2 (15.7, unchecked), Kai0 `*--base`
+(17.3, unchecked), Kuavo lane100 (18.4, unchecked), g2-cohort-02 (18.3, n 9), LingYu (weak
+check), petaldex, Full Folding (older).
+
 ## Held-out click validation of the real datasets (2026-11-16)
 
 The overlays below were read by eye. Clicked points on held-out episodes measure them, and

@@ -34,10 +34,10 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 |---|---|---|---|---|---|---|---|---|---|
 | robot real | 14,575 | 5,276 | 2,212 | 2,676 | 1,023 | 335 | 0 | 0 | 26,096 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 0 | 0 | 0 | 2,323 | 0 | 16,979 | 0 | 0 | 19,302 |
+| UMI / handheld gripper | 2,137 | 0 | 0 | 186 | 0 | 16,979 | 0 | 0 | 19,302 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 47,488 | 5,276 | 2,212 | 5,137 | 1,321 | 17,318 | 137,625 | 8,437 | 224,815 |
+| **all** | 49,625 | 5,276 | 2,212 | 3,000 | 1,321 | 17,318 | 137,625 | 8,437 | 224,815 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -60,7 +60,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | gen-humanwholebody | gen-humanwholebody | other | 2,490 | — | skipped (no robot or device) 2,490 |
 | groot-x-embodiment-sim | groot-x-embodiment-sim | robot sim | 2,255 | fourier__gr1, franka__panda, galaxea__r1_pro, unitree__g1 | passing 2,242; unvalidated 13 |
 | hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | not attempted 2,165 |
-| hifi-umi-2k | hifi-umi-2k | UMI / handheld gripper | 2,137 | simpleai_umi_4.0 | unvalidated 2,137 |
+| hifi-umi-2k | hifi-umi-2k | UMI / handheld gripper | 2,137 | simpleai_umi_4.0 | passing 2,137 |
 | robocasa365 | robocasa365 | robot sim | 2,019 | franka__panda | passing 2,019 |
 | open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | passing 259; close 351; unvalidated 364; blocked 964; not attempted 30 |
 | 2026-challenge-demos | 2026-challenge-demos | robot sim | 1,953 | galaxea__r1_pro | passing 1,953 |
@@ -242,7 +242,7 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 | dataset | rotation reading (checked) | lag | camera mounts | output | check |
 |---|---|---|---|---|---|
 | fastumi single arm (186 h) | `rpy` (Rz Ry Rx); the intrinsic reading puts the camera 30 cm off the device with a 220 px focal | video 2 frames (100 ms) behind the record | one fisheye, 124.7 px; orientation within 9° over 4 episodes, translation ±8 cm | fast route, 12 episodes in 1.1 s | fresh own-finger clicks **4.4 px** (n 24, p90 8.8, all 24 checked ok) on 12 never-used episodes: mount orientation, lens, fingers and gripper mapping right; the trajectory is checked only by the fit's track residual (1.9 px), no second view |
-| hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | cross-hand: each hand's cameras see the other device drawn near its gripper; marker-handle clicks **27 px** leave-one-out (n 6, rough, fitting the marker's offset): not at the 20 px bar, not a validation |
+| hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing** (the left gripper has only 2 validation clicks) |
 
 <img src="assets/stills/umi-fastumi-show.jpg" alt="FastUMI never-used episode 18148: the box fingers drawn over the real fingers, open and closed" width="100%">
 
@@ -254,17 +254,20 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 <sub><b>HiFi-UMI</b>, rig on 3 episodes (1.43 px): columns left down, left up, right down, right up;
 each hand's cameras draw the other device (axes and rod) at its gripper.</sub>
 
+<img src="assets/stills/umi-hifi-jaws.jpg" alt="HiFi-UMI validation episode 70686 with the jaws drawn" width="60%">
+
+<sub><b>HiFi-UMI with jaws</b>, validation episode 70686 (fast route): the own jaws on the real
+fingers in the up cameras, the other gripper's jaws on its beak.</sub>
+
 **What is solid, what is not.** The pose record drives the cameras with the right rotation
 convention and lag, and per-camera orientation and intrinsics are well determined (track
 residuals 1.5-2 px). The **hand-eye translation** is weakly observable from a hand-held
-camera's own tracks (2-13 cm between episodes): it needs a second view of the device. The
-gripper opening is modelled for FastUMI only (HiFi's `gripper_angle_rad` has no stated mapping).
+camera's own tracks (2-13 cm between episodes): it needs a second view of the device. On
+HiFi the other hand's cameras and the own jaws in view gave that second view: the up cameras
+moved 7-12 cm, and the cross-hand jaw tips went from 21 to 7 px.
 
 **Next steps.**
-1. HiFi: model the jaws (opening from `gripper_angle_rad`, measured on the head views) and click
-   the jaw tips of the other hand on fresh episodes (checked), instead of the marker handle;
-   fit the mount translations with the cross-hand clicks on a calibration set
-   (`rig --picks`), validate on a held-out set.
+1. HiFi: done (jaws, translations from checked jaw-tip clicks, 7.1 px fresh; `priors/onboarding/umi.md`).
 2. The datasets with a **static second view** first, as they validate the trajectory directly:
    soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), deform360 (dome), hy-embodied
    (`cam_high`, if static). Then the shared-frame bimanual ones by cross-hand clicks:

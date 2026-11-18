@@ -426,3 +426,66 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def max_reach(scene: Scene, view: View, margin: float = 0.03) -> float:
+    """The farthest any TCP gets from its position at the first usable frame (m, over the usable
+    frames where it is drawn inside the image): the per-camera risk's pose input (the error
+    tail grows with reach, docs/verification.md); NaN when no TCP is in view."""
+
+    from r4r.data.episode import usable_steps
+
+    if scene.effectors is None:
+        return float("nan")
+    steps = [t for t in usable_steps(len(scene.frames)) if view.calibrated(t)]
+    if not steps:
+        return float("nan")
+    w, h = view.size
+    tcp = scene.effectors[steps]
+    best = float("nan")
+    for i, t in enumerate(steps):
+        pixels = tcp_pixels(scene, view, t, 1.0)
+        for a, (u, v) in enumerate(pixels):
+            inside = np.isfinite(u) and margin * w <= u < (1 - margin) * w
+            if not (inside and margin * h <= v < (1 - margin) * h):
+                continue
+            gap = float(np.linalg.norm(tcp[i, a] - tcp[0, a]))
+            if np.isfinite(gap) and not gap <= best:
+                best = gap
+    return best
+
+
+def reach_rows(shard: Path, dataset: str | None = None) -> list[dict]:
+    """`reach` rows (`r4r.checks.eval` columns, metres) of every scene camera of a shard's
+    episodes (`max_reach`): CPU only."""
+
+    from r4r.checks.scene import scenes_from_shard
+
+    rows = []
+    for scene in scenes_from_shard(shard, dataset=dataset):
+        for name, view in scene.views.items():
+            if view.role != "scene":
+                continue
+            value = max_reach(scene, view)
+            if np.isfinite(value):
+                rows.append(
+                    {"dataset": scene.dataset, "episode": scene.episode, "camera": name}
+                    | {"role": "scene", "perturbation": "", "confidence": 1.0}
+                    | {"method": "reach", "score": value, "estimate_px": float("nan")}
+                )
+    return rows
+
+
+def risk(
+    estimate: float | None, reach: float | None, prior: float, coef: dict[str, float]
+) -> float:
+    """p(click error > 30 px at 512) of a scene camera (`priors/qa-risk.json`): a logistic of
+    log1p(the CPU estimate, px at 512), the TCP's farthest reach (m, capped at 1.5) and the
+    logit of the dataset's calibrated tail share. A missing input takes 0 (estimate, reach)."""
+
+    e = 0.0 if estimate is None or not np.isfinite(estimate) else float(np.log1p(max(estimate, 0)))
+    r = 0.0 if reach is None or not np.isfinite(reach) else float(min(reach, 1.5))
+    p = min(max(prior, 1e-4), 1 - 1e-4)
+    z = coef["bias"] + coef["cam_est_l"] * e + coef["reach_m"] * r
+    z += coef["prior_logit"] * float(np.log(p / (1 - p)))
+    return float(1 / (1 + np.exp(-z)))

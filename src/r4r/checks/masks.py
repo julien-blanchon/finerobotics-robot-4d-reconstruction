@@ -100,6 +100,13 @@ class QaConfig:
     tip_size: int = 336
     tip_px: float = 30.0
     tip_wrists: bool = True
+    # The per-camera risk (`r4r.checks.tips.risk`, `priors/qa-risk.json`): p(error > 30 px)
+    # from the CPU estimate, the TCP's farthest reach and the dataset's calibrated tail; a scene
+    # camera is flagged (`risk`) above `risk_p` (calibration 2026-11-18: 0.109 reaches 80 % of
+    # the > 30 px cameras with the CPU rule, 0.053 90 %, 0.042 95 %; docs/verification.md,
+    # 'Error tail and per-camera risk'); None: the risk is reported, not used to flag
+    risk: bool = True
+    risk_p: float | None = 0.109
 
 
 def _effectors_in_view(scene: Scene, view: View, t: int, margin: float) -> np.ndarray:
@@ -558,6 +565,8 @@ def camera_verdicts(
     rows: list[dict],
     config: QaConfig | None = None,
     estimates: dict[str, float] | None = None,
+    risk_table: dict | None = None,
+    dataset: str = "",
 ) -> dict[str, dict]:
     """Per camera of one episode, the QA verdict (`docs/output-spec.md`, `qa`):
 
@@ -570,25 +579,18 @@ def camera_verdicts(
       so the camera is off by more than it corrects), `failed` (no reconstruction), `check`
       (`r4r check`'s camera error estimate over `check_px`), `qa` (the camera's mask score
       `flag_method` over `flag_px`), `tips` (the end-effector check's worst frame over
-      `tip_px`, `r4r.checks.tips`);
+      `tip_px`, `r4r.checks.tips`), `risk` (the scene camera's risk over `risk_p`);
     - `ok`: judged by the CPU estimate, the masks or the end-effector check, and no rule fired.
 
     `record`: the episode's shard record (`cameras`, `corrections`, `error`); `flags`: its row
     of `flags.parquet` (`sync_flagged`, `frozen`, `fit_flagged`, `fallback`); `rows`: its
     `qa-<k>.parquet` rows; `estimates`: camera -> CPU estimate at 512 px (`check_estimates`).
-    Returns `{camera: {"verdict", "reasons", "qa_px", "check_px", "tip_px"}}`."""
+    `risk_table`: `priors/qa-risk.json` (coefficients, dataset priors), for the scene cameras'
+    risk from the CPU estimate and the `reach` rows. Returns `{camera: {"verdict", "reasons",
+    "qa_px", "check_px", "tip_px", "risk"}}`."""
 
     config = config or QaConfig()
-    scored: dict[str, float] = {}
-    tipped: dict[str, float] = {}
-    for r in rows:
-        value = r["score"]
-        if value is None or not np.isfinite(value):
-            continue
-        if r["method"] == config.flag_method and r.get("role") == "scene":
-            scored[str(r["camera"])] = float(value)
-        elif r["method"] == "ee_score":
-            tipped[str(r["camera"])] = float(value)
+    scored, tipped, reach = _camera_scores(rows, config)
     fired = {
         "failed": record.get("error") is not None,
         "sync": flags.get("sync_flagged"),
@@ -607,6 +609,7 @@ def camera_verdicts(
                 "qa_px": None,
                 "check_px": None,
                 "tip_px": None,
+                "risk": None,
             }
             continue
         reasons = list(episode)
@@ -624,6 +627,9 @@ def camera_verdicts(
         tip = tipped.get(camera)
         if tip is not None and tip > config.tip_px:
             reasons.append("tips")
+        p = _camera_risk(config, risk_table, dataset, estimate, reach.get(camera))
+        if p is not None and config.risk_p is not None and p > config.risk_p:
+            reasons.append("risk")
         judged = value is not None or estimate is not None or tip is not None
         verdict = "flagged" if reasons else ("ok" if judged else "nan")
         out[camera] = {
@@ -632,8 +638,63 @@ def camera_verdicts(
             "qa_px": None if value is None else round(value, 2),
             "check_px": None if estimate is None else round(estimate, 2),
             "tip_px": None if tip is None else round(tip, 2),
+            "risk": None if p is None else round(p, 3),
         }
     return out
+
+
+def _camera_scores(
+    rows: list[dict], config: QaConfig
+) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    """Per camera from an episode's QA rows: the mask score (`flag_method`, scene views), the
+    end-effector check's worst frame (`ee_score`) and the TCP's reach (`reach`), finite only."""
+
+    scored: dict[str, float] = {}
+    tipped: dict[str, float] = {}
+    reach: dict[str, float] = {}
+    for r in rows:
+        value = r["score"]
+        if value is None or not np.isfinite(value):
+            continue
+        if r["method"] == config.flag_method and r.get("role") == "scene":
+            scored[str(r["camera"])] = float(value)
+        elif r["method"] == "ee_score":
+            tipped[str(r["camera"])] = float(value)
+        elif r["method"] == "reach":
+            reach[str(r["camera"])] = float(value)
+    return scored, tipped, reach
+
+
+def _camera_risk(
+    config: QaConfig,
+    table: dict | None,
+    dataset: str,
+    estimate: float | None,
+    reach: float | None,
+) -> float | None:
+    """The scene camera's risk (`r4r.checks.tips.risk`), None without a table or any input."""
+
+    if not config.risk or not table or (estimate is None and reach is None):
+        return None
+    from r4r.checks.tips import risk
+
+    prior = table["prior"].get(_family_name(dataset), table["default_prior"])
+    return risk(estimate, reach, prior, table["coef"])
+
+
+def _family_name(dataset: str) -> str:
+    """`family/name` of a dataset given as `family/datasets/name` or `family/name`."""
+
+    parts = dataset.split("/")
+    return f"{parts[0]}/{parts[-1]}" if len(parts) >= 2 else dataset
+
+
+def risk_table() -> dict:
+    """`priors/qa-risk.json` (the per-camera risk's coefficients and dataset priors)."""
+
+    from r4r.data.priors import PRIORS
+
+    return json.loads((PRIORS / "qa-risk.json").read_text())
 
 
 def main() -> None:

@@ -149,7 +149,7 @@ def _verdicts(directory: Path) -> dict[int, JsonObject]:
             "verdict": row["verdict"],
             "reasons": [r for r in str(row.get("reasons") or "").split(",") if r],
             "qa_px": row.get("qa_px"),
-        }
+        } | {k: row[k] for k in ("risk", "tip_px") if k in row}
     return out
 
 

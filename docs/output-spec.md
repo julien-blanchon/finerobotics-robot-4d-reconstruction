@@ -225,10 +225,21 @@ Quality and provenance, not features. The file can be dropped later.
     - `ok`: the mask QA scored the camera and no rule fired.
   - `reasons` (when flagged): `sync` or `frozen` (the episode is not `valid`), `fit` (the
     light route's fit check), `fallback` (the camera's setup has no block in the priors and
-    took the dataset-level values), `correct` (`r4r correct` found a turn past its gate), `qa`
-    (the mask QA: the mean distance from the SAM 3 robot mask to the drawn robot, `qa_px`, over
-    the dataset's `qa.flag_px`, default 3 px at 512 wide).
+    took the dataset-level values), `correct` (`r4r correct` found a turn past its gate), `check`
+    (`r4r check`'s camera error estimate over 20 px at 512), `qa` (the mask QA: the mean
+    distance from the SAM 3 robot mask to the drawn robot, `qa_px`, over the dataset's
+    `qa.flag_px`, default 3 px at 512 wide), `risk` (the camera's `risk` over the dataset's
+    `qa.risk_p`, default 0.109), `tips` (the optional end-effector check's worst frame,
+    `tip_px`, over `qa.tip_px`).
   - `qa_px`: that distance (px at 512 wide, median over 6 frames), `null` when not scored.
+  - `risk`: the scene camera's probability of a click error over 30 px at 512
+    (`r4r.checks.tips.risk`: `r4r check`'s estimate, the farthest reach of a TCP drawn in the
+    view, the dataset's calibrated tail in `priors/qa-risk.json`; calibration in
+    [`docs/verification.md`](verification.md), 'Error tail and per-camera risk'); `null` for
+    wrist views and cameras without either input. Threshold it to trade flagged cameras for
+    recall: 0.109 keeps ~5 % over 30 px among the kept cameras at 43 % flagged, 0.053 ~4 % at
+    58 %.
+  - `tip_px`: the end-effector check's worst frame (px at 512), when `qa.tips` ran.
 
   A `flagged` camera is not written NaN: its columns stay as reconstructed, the verdict says
   not to trust them without review. `r4r produce` also writes the verdicts as

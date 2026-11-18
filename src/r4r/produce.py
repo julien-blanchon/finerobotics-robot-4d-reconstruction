@@ -121,6 +121,8 @@ class Qa:
     masks: str = "nocam"  # SAM 3 on `none`, `nocam` (cameras without a CPU estimate) or `all`
     tips: int | None = None  # end-effector check frames per camera (default `QaConfig.tips`)
     tip_px: float | None = None  # default: `QaConfig.tip_px`
+    risk: bool | None = None  # the per-camera risk (default `QaConfig.risk`)
+    risk_p: float | None = None  # its flag threshold (default `QaConfig.risk_p`; 1: report only)
 
     def config(self) -> QaConfig:
         from r4r.checks.masks import QaConfig
@@ -134,6 +136,10 @@ class Qa:
             base = dataclasses.replace(base, tips=self.tips)
         if self.tip_px is not None:
             base = dataclasses.replace(base, tip_px=self.tip_px)
+        if self.risk is not None:
+            base = dataclasses.replace(base, risk=self.risk)
+        if self.risk_p is not None:
+            base = dataclasses.replace(base, risk_p=self.risk_p)
         return base
 
     @classmethod
@@ -545,8 +551,13 @@ class Produce:
         if out.exists() or not path.exists():
             return
         config = qa.config()
+        extra: list[dict] = []
+        if config.risk:
+            from r4r.checks.tips import reach_rows
+
+            extra = reach_rows(path, self.dataset)
         if config.masks == "none" and not config.tips:
-            write_rows([], out)
+            write_rows(extra, out)
             return
         skip: set[tuple[int, str]] = set()
         checks = path.with_name(path.name.replace("shard-", "checks-"))
@@ -579,7 +590,8 @@ class Produce:
                     args = ["-m", "r4r.checks.tips", "segment", self.dataset, str(crops)]
                     self._sam3([*args, str(tip_masks), "--size", str(config.tip_size)], clock)
         frames: list[dict] = []
-        write_rows(score(path, masks, self.dataset, config, skip, frames, tip_masks), out)
+        rows = score(path, masks, self.dataset, config, skip, frames, tip_masks)
+        write_rows(rows + extra, out)
         if config.tips:
             import pyarrow.parquet as pq
 
@@ -847,6 +859,9 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         qa = episode_flags(listed, config)
         for row in listed:
             qa_rows.setdefault(int(row["episode"]), []).append(row)
+    from r4r.checks.masks import risk_table
+
+    risks = risk_table() if config.risk else None
     keying = _keying(root)
     flags, seconds, verdicts = [], [], []
     for path in expected:
@@ -884,7 +899,13 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
             # Per camera: ok / flagged (with the reasons) / nan (`camera_verdicts`; without
             # the mask QA, only the episode-level rules can flag)
             judged = camera_verdicts(
-                r, flags[-1], qa_rows.get(number, []), config, estimates.get(number, {})
+                r,
+                flags[-1],
+                qa_rows.get(number, []),
+                config,
+                estimates.get(number, {}),
+                risks,
+                f"{root.parent.parent.name}/{root.name}",
             )
             flags[-1]["qa_cameras"] = ";".join(f"{c}={v['verdict']}" for c, v in judged.items())
             verdicts += [{"episode": number, "camera": c} | v for c, v in judged.items()]

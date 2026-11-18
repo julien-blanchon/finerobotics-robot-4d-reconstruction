@@ -121,11 +121,14 @@ class Correction:
 
 def view_steps(scene: Scene, view: View, effectors: np.ndarray, config: PartsConfig) -> list[int]:
     """`config.frames` timesteps spread over those where an end effector (`effectors [T, A, 3]`,
-    episode frame) projects inside the image, in front of the camera."""
+    episode frame) projects inside the image, in front of the camera (never the first or the
+    last frame, `usable_steps`)."""
+
+    from r4r.data.episode import usable_steps
 
     w, h = view.size
     inside = np.zeros(len(scene.frames), bool)
-    for t in range(len(scene.frames)):
+    for t in usable_steps(len(scene.frames)):
         if not view.calibrated(t):
             continue
         cfw = view.camera_from_world[t]

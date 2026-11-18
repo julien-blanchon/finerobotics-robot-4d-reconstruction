@@ -4,6 +4,8 @@
 - `sync` for every calibrated camera: does the video move when the state says the robot (or
   the camera) moves (`r4r.checks.sync`)? The episode is flagged when the mean `ρ` over its
   cameras is below `CheckConfig.sync_flag`;
+- `frozen` once per episode (added by `r4r check`, `r4r.checks.frozen`): the arms' recorded
+  state never moves while the video does (`episode_frozen`);
 - `edge`, `motion` and their combination `camera` for every calibrated scene camera: the 2D
   shift that puts the drawn robot on the image, an estimate of the camera's pixel error. It is
   reported, not used as a flag: against clicked fingertips it separates cameras above 30 px
@@ -51,10 +53,14 @@ class CheckConfig:
 
 
 def moments(steps: int, count: int, gap: int) -> list[int]:
-    """`count` timesteps spread over an episode of `steps`, each with `gap` steps after it."""
+    """`count` timesteps spread over an episode of `steps`, each with `gap` steps after it, both
+    within `usable_steps` (never the first or the last frame)."""
 
+    from r4r.data.episode import usable_steps
+
+    usable = usable_steps(steps)
     starts = np.linspace(0, steps - 1 - gap, count + 2)[1:-1].round().astype(int)
-    return sorted({int(s) for s in starts if s >= 0 and s + gap < steps})
+    return sorted({int(s) for s in starts if s in usable and s + gap in usable})
 
 
 def estimate(edge: edges.ShiftResult, moved: edges.ShiftResult, config: CheckConfig) -> float:
@@ -81,6 +87,14 @@ def episode_sync(rows: list[dict], config: CheckConfig) -> tuple[float, bool]:
         for r in rows
     )
     return rho, rho < config.sync_flag and not cleared
+
+
+def episode_frozen(rows: list[dict]) -> bool | None:
+    """Whether the episode's arm state is frozen (`r4r.checks.frozen`: the `frozen` row), None
+    when it was not checked."""
+
+    found = [r for r in rows if r["method"] == "frozen" and np.isfinite(r["score"])]
+    return bool(found[0]["score"] > 0) if found else None
 
 
 def check_episode(scene: Scene, root: Path, fps: float, config: CheckConfig) -> list[dict]:

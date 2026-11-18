@@ -45,6 +45,7 @@ import numpy as np
 import torch
 from einops import einsum, rearrange, repeat
 
+from r4r.data.episode import spread_steps, usable_steps
 from r4r.geometry import se3
 
 from . import virtual
@@ -1194,10 +1195,10 @@ def load(
     fitted = episode.priors.kinematics
     if fitted is not None:
         qpos = corrected_qpos(robot, qpos, fitted.offsets, fitted.time_offset)
-    if bool((qpos.abs() > CORRUPT).any()):
+    if _corrupt(qpos):
         return None
     if masks is not None:
-        frames = sorted(masks)
+        frames = [f for f in sorted(masks) if f in usable_steps(len(qpos))]
         world = forward_kinematics(robot, qpos[frames])
         kept = segmented_frames([masks[f] for f in frames], world, frames, model)
     else:
@@ -1225,7 +1226,8 @@ def load(
 
         free_points = torch.isin(model[0], torch.tensor(subtree, dtype=model[0].dtype))
         kept = dataclasses.replace(kept, free=free_points, free_bodies=tuple(subtree))
-        free_world = forward_kinematics(robot, qpos[:1])[0, subtree[0]]
+        first = usable_steps(len(qpos)).start
+        free_world = forward_kinematics(robot, qpos[first : first + 1])[0, subtree[0]]
         mount = next((b for b in bodies if b.name == config.free_body), None)
         free_prior = (
             torch.eye(4, dtype=torch.float64)
@@ -1251,9 +1253,17 @@ def load(
 
 
 def candidates(steps: int, config: SilhouetteConfig) -> list[int]:
-    """The `frames` evenly spaced frame indices of an episode of `steps` frames."""
+    """The `frames` evenly spaced frame indices of an episode of `steps` frames, never its first
+    or last (`spread_steps`)."""
 
-    return np.linspace(0, steps - 1, config.frames).round().astype(int).tolist()
+    return spread_steps(steps, config.frames)
+
+
+def _corrupt(qpos: Tensor[[int, int]]) -> bool:
+    """Whether the state holds corrupt values (|q| > `CORRUPT`) on a usable frame."""
+
+    usable = usable_steps(len(qpos))
+    return bool((qpos[usable.start : usable.stop].abs() > CORRUPT).any())
 
 
 def segment_frames(root: Path, number: int, config: SilhouetteConfig) -> list[int] | None:
@@ -1274,7 +1284,7 @@ def segment_frames(root: Path, number: int, config: SilhouetteConfig) -> list[in
     fitted = episode.priors.kinematics
     if fitted is not None:
         qpos = corrected_qpos(robot, qpos, fitted.offsets, fitted.time_offset)
-    if bool((qpos.abs() > CORRUPT).any()):
+    if _corrupt(qpos):
         return None
     frames = candidates(len(qpos), config)
     return [frames[i] for i in spread_frames(qpos[frames], config.kept)]

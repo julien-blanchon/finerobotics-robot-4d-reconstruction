@@ -67,10 +67,12 @@ def signals(
 ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Per wrist camera, the measured and predicted motion per sample (`[N]` each)."""
 
+    from r4r.data.episode import usable_steps
     from r4r.data.lerobot import keyframes
 
     every = max(1, round(fps / config.rate))
-    steps = np.arange(0, len(scene.frames), every)
+    usable = usable_steps(len(scene.frames))
+    steps = np.arange(usable.start, usable.stop, every)
     names = [n for n, v in scene.views.items() if v.role == "wrist"]
     if not names or len(steps) < 2:
         return {}

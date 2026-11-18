@@ -17,9 +17,11 @@ calibrated hours, the episode is wrong. The check needs no reconstruction and no
   (a robot driving with its arms parked).
 
 An episode is **frozen** when every arm's spread is under `arm_spread` while the video changes
-and nothing else recorded moves. One still arm of a bimanual robot is ordinary (one-arm tasks):
-it is listed (`still_arms`), not flagged. An episode whose arms and video are both still is
-idle. Without a detected end effector, every mapped joint counts as one arm (`state`).
+and nothing else recorded moves. An arm state that is exactly constant (spread 0, a stale record)
+needs only `stale_pairs` changing pairs: a short motion in a corner of the view changes few.
+One still arm of a bimanual robot is ordinary (one-arm tasks): it is listed (`still_arms`), not
+flagged. An episode whose arms and video are both still is idle. Without a detected end
+effector, every mapped joint counts as one arm (`state`).
 """
 
 from __future__ import annotations
@@ -48,6 +50,10 @@ class FrozenConfig:
     # change, and the share of pairs that must change
     video_change: float = 2.0
     changing_share: float = 0.5
+    # Arms whose state is exactly constant (spread 0: a stale record; a real arm at rest still
+    # reads encoder noise) need only this many changing pairs: a short reach in a corner of the
+    # view changes few of them (RoboMIND ur5e-real 4947, 11301, 19604: 3-4 of 11)
+    stale_pairs: int = 2
     # Timesteps sampled for the video
     frames: int = 12
     # Recorded base travel (metres, any axis) that counts as the base moving
@@ -111,10 +117,11 @@ def verdict(
     """The episode's flags from its arms' spreads, its video changes and whether anything else
     recorded (other joints, the base) moves."""
 
-    moving_video = bool(
-        len(changes) > 0 and np.mean(changes > config.video_change) >= config.changing_share
-    )
+    changing = changes > config.video_change
+    moving_video = bool(len(changes) > 0 and np.mean(changing) >= config.changing_share)
     still = sorted(a for a, s in spreads.items() if np.isfinite(s) and s < config.arm_spread)
+    stale = bool(spreads) and all(s == 0.0 for s in spreads.values())
+    moving_video |= stale and int(np.count_nonzero(changing)) >= config.stale_pairs
     return {
         "video_change": float(np.median(changes)) if len(changes) else float("nan"),
         "video_moves": moving_video,
@@ -140,13 +147,18 @@ def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig(
 
     import torch
 
+    from r4r.data.episode import spread_steps, usable_steps
     from r4r.data.lerobot import keyframes, load_episode
     from r4r.effectors import effectors
     from r4r.rago.robot import qpos_from_state
 
     loaded = load_episode(root, episode, decode=())
     robot = _robot(loaded.robot).to("cpu", torch.float64)
+    steps = len(loaded.state)
+    usable = usable_steps(steps)
+    # The first and the last frame are left out: some deliveries record them wrong
     qpos = qpos_from_state(robot, loaded.state.to(torch.float64), loaded.joints).numpy()
+    qpos = qpos[usable.start : usable.stop]
     found = effectors(robot, loaded.priors)
     bodies = {e.arm: e.body for e in found}
     # the end effectors' own joints (fingers): neither an arm's motion nor other motion
@@ -162,20 +174,45 @@ def check_episode(root: Path, episode: int, config: FrozenConfig = FrozenConfig(
     other = arm_spread(qpos, rest)
     other_moves = bool(np.isfinite(other) and other >= config.arm_spread)
     if loaded.base_motion is not None:
-        motion = loaded.base_motion.numpy()
+        motion = loaded.base_motion.numpy()[usable.start : usable.stop]
         other_moves |= bool(np.ptp(motion[:, :3, 3], axis=0).max() >= config.base_travel)
     cameras = sorted(loaded.cameras, key=lambda c: c.moving)  # a static camera first
     changes = np.zeros(0)
-    if cameras:
-        steps = len(loaded.state)
-        moments = sorted({round(i) for i in np.linspace(0, steps - 1, config.frames)})
+    if cameras and len(usable) > 1:
+        moments = spread_steps(steps, config.frames)
         frames = keyframes(root, episode, moments, [cameras[0].name])[cameras[0].name]
         changes = video_changes(frames.permute(0, 2, 3, 1).numpy())
     return {
         "episode": episode,
-        "frames": len(loaded.state),
+        "frames": steps,
         "camera": cameras[0].name if cameras else None,
         "spreads": spreads,
         "unmapped": sorted(set(bodies) - set(spreads)),
         **verdict(spreads, changes, config, other_moves),
+    }
+
+
+def check_row(
+    root: Path, episode: int, dataset: str, config: FrozenConfig = FrozenConfig()
+) -> dict:
+    """The `frozen` row of an episode in the shared result table (`r4r.checks.eval.COLUMNS`):
+    `score` 1 when frozen, else 0; `detail` the class (`frozen`, `idle`, `moving`), or the error
+    that stopped the check (score NaN)."""
+
+    import time
+
+    began = time.process_time()
+    base = {"dataset": dataset, "episode": episode, "camera": "", "role": "", "method": "frozen"}
+    try:
+        found = check_episode(root, episode, config)
+    except Exception as error:  # one unreadable episode must not stop the others
+        detail = f"error: {type(error).__name__}: {error}"[:300]
+        return base | {"score": float("nan"), "detail": detail}
+    kind = "frozen" if found["frozen"] else "idle" if found["idle"] else "moving"
+    return base | {
+        "camera": found["camera"] or "",
+        "score": float(found["frozen"]),
+        "confidence": found["video_change"],
+        "detail": kind,
+        "seconds": time.process_time() - began,
     }

@@ -77,3 +77,28 @@ class Episode[T: IntVar, NState: IntVar]:
     # A mobile base's recorded motion since the first timestep, in its own frame [T, 4, 4]
     # (from the priors' `base_odometry`), the start of its per-frame pose
     base_motion: Tensor[[T, *Mat4x4]] | None = None
+
+
+def usable_steps(steps: int) -> range:
+    """The timesteps of an episode of `steps` that fits, frame choices, click targets and checks
+    may use: every one but the first and the last.
+
+    Some deliveries record a wrong first or last frame (a state or a video out of step with the
+    rest, ActionNet's zero last row). Outputs still cover every frame; only what is fitted,
+    chosen or scored leaves the two ends out.
+    """
+
+    return range(1, steps - 1)
+
+
+def spread_steps(steps: int, count: int) -> list[int]:
+    """At most `count` distinct timesteps spread evenly over `usable_steps(steps)`, both of its
+    ends included (sorted; empty for an episode of fewer than three timesteps)."""
+
+    usable = usable_steps(steps)
+    if not usable or count <= 0:
+        return []
+    if count == 1:
+        return [usable[len(usable) // 2]]
+    last = len(usable) - 1
+    return sorted({usable[round(i * last / (count - 1))] for i in range(count)})

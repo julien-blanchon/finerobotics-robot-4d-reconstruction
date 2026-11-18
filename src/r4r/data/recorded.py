@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 import torch
 
 from ..geometry import alignment, se3
+from .episode import usable_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -108,7 +109,9 @@ def base_mounts(
     mapping = cast("tuple[checked_episode.JointMap, ...]", joints)
     placed = {}
     for name, pose in poses.items():
-        valid = pose.flatten(1).isfinite().all(1).nonzero()[:, 0]
+        usable = usable_steps(len(pose))  # never the first or the last frame
+        valid = pose[usable.start : usable.stop].flatten(1).isfinite().all(1)
+        valid = valid.nonzero()[:, 0] + usable.start
         if not len(valid):
             raise ValueError(f"recorded camera {name}: no valid frame in this episode")
         sample = valid[torch.linspace(0, len(valid) - 1, min(frames, len(valid))).long()]
@@ -145,7 +148,8 @@ def base_frame_poses(
     link = links[anchor]
     assert link is not None, f"recorded cameras: the anchor {anchor} needs a link"
     valid = torch.stack([p.flatten(1).isfinite().all(1) for p in poses.values()]).all(0)
-    index = valid.nonzero()[:, 0]
+    usable = usable_steps(len(valid))  # never the first or the last frame
+    index = valid[usable.start : usable.stop].nonzero()[:, 0] + usable.start
     if len(index) < 3:
         raise ValueError(f"recorded cameras: {len(index)} frames with every camera recorded")
     middle = int(index[len(index) // 2])

@@ -1249,6 +1249,7 @@ class Focal:
         from r4r.arrow.adapter import load_adapter
         from r4r.arrow.focal import self_drafted_focal
         from r4r.arrow.models.arrow import ARROW
+        from r4r.data.episode import spread_steps
         from r4r.data.lerobot import load_episode
 
         model = ARROW.from_pretrained(device="cuda")
@@ -1258,8 +1259,8 @@ class Focal:
         for e in self.episodes:
             cameras = load_episode(root, e, decode=(self.camera,)).cameras
             stream = next(c for c in cameras if c.name == self.camera)
-            pick = torch.linspace(0, len(stream.frames) - 1, min(self.frames, len(stream.frames)))
-            first, drafted = self_drafted_focal(model, encoder, stream.frames[pick.round().long()])
+            pick = spread_steps(len(stream.frames), self.frames)
+            first, drafted = self_drafted_focal(model, encoder, stream.frames[pick])
             estimates.append(drafted)
             known = stream.intrinsics
             recorded = "" if known is None else f", recorded {float(known[0, 0]):.1f}"
@@ -2481,9 +2482,11 @@ def _write_station(root: Path, name: str, block: JsonObject) -> None:
 class Check:
     """Per-episode checks of a reconstruction against its video, independent of the solve
     (CPU, `r4r.checks`): per calibrated camera the sync `ρ` (does the image change when the
-    state says the robot or the camera moves?), and per scene camera an estimate of its pixel
-    error (the 2D shift that best puts the drawn robot on the image's edges and motion). An
-    episode whose mean `ρ` is low is flagged: its state does not match its video. Reads
+    state says the robot or the camera moves?), per scene camera an estimate of its pixel
+    error (the 2D shift that best puts the drawn robot on the image's edges and motion), and
+    the frozen arm state (`r4r.checks.frozen`: the arms' state never moves while the video
+    does). An episode whose mean `ρ` is low is flagged: its state does not match its video; a
+    frozen one draws a still arm. Both are not valid in `meta/r4r.json`. Reads
     `<out>/<family>/<dataset>/shard-*.parquet` (`r4r reconstruct`) and writes the result table
     `checks.parquet` beside them, which `r4r merge` folds into `meta/r4r.json`."""
 
@@ -2507,8 +2510,9 @@ class Check:
             self._frozen()
             return
         from r4r.checks import windows
-        from r4r.checks.episode import CheckConfig, check_episode, episode_sync
+        from r4r.checks.episode import CheckConfig, check_episode, episode_frozen, episode_sync
         from r4r.checks.eval import write_rows
+        from r4r.checks.frozen import check_row
         from r4r.checks.scene import scenes_from_shard
         from r4r.data.lerobot import frame_rate
         from r4r.reconstruction import limit_threads
@@ -2519,7 +2523,7 @@ class Check:
         shards = sorted(target.glob("shard-*.parquet"))
         if not shards:
             raise SystemExit(f"no shards in {target}: run r4r reconstruct first")
-        config, fps, rows, flagged = CheckConfig(), frame_rate(root), [], 0
+        config, fps, rows, flagged, frozen = CheckConfig(), frame_rate(root), [], 0, 0
         wanted = set(self.episodes) or None
         for shard in shards:
             for scene in scenes_from_shard(shard, wanted, self.dataset):
@@ -2534,23 +2538,29 @@ class Check:
                         f"; windows: {row['detail']} over {row['confidence']:.0f}"
                         f" ({row['score']:+.1f} s){', cleared' if not bad else ''}"
                     )
+                found.append(check_row(root, scene.episode, self.dataset))
+                still = bool(episode_frozen(found))
                 rows += found
                 flagged += bad
+                frozen += still
                 errors = ", ".join(
                     f"{r['camera']} {r['estimate_px']:.0f} px"
                     for r in found
                     if r["method"] == "camera"
                 )
-                seconds = found[0]["seconds"] if found else 0.0
+                seconds = found[0].get("seconds", 0.0)
                 print(
                     f"episode {scene.episode}: sync rho {rho:+.2f}"
                     + (" FLAGGED (state and video disagree)" if bad else "")
                     + second
+                    + ("; FROZEN arm state (the video moves, the state does not)" if still else "")
                     + (f"; camera error estimates {errors}" if errors else "")
                     + f" ({seconds:.1f} s)"
                 )
         write_rows(rows, target / "checks.parquet")
-        print(f"{flagged} flagged; {len(rows)} rows -> {target / 'checks.parquet'}")
+        print(
+            f"{flagged} flagged, {frozen} frozen; {len(rows)} rows -> {target / 'checks.parquet'}"
+        )
 
     def _frozen(self) -> None:
         import json

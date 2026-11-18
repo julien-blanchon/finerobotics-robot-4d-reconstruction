@@ -26,6 +26,8 @@ import numpy as np
 import torch
 from einops import rearrange
 
+from r4r.data.episode import usable_steps
+
 if TYPE_CHECKING:
     from shape_extensions import IntVar
     from torch import Tensor
@@ -117,6 +119,15 @@ def track_video[T: IntVar, H: IntVar, W: IntVar](
     )
 
 
+def without_ends[M: IntVar](found: VideoTracks[M], steps: int) -> VideoTracks[int]:
+    """`found` without its observations at the first and the last of the video's `steps`
+    frames (`usable_steps`)."""
+
+    usable = usable_steps(steps)
+    keep = (found.frame >= usable.start) & (found.frame < usable.stop)
+    return VideoTracks(found.track[keep], found.frame[keep], found.pixel[keep])
+
+
 def require_tracks(track: Tensor[[int]], camera: str, episode: int) -> None:
     """Raise when a camera's video gave no tracks (blank, frozen or too short): the stages
     after it number tracks from `track.max()`."""
@@ -136,7 +147,8 @@ def klt_tracks[V: IntVar, C: IntVar](
 ) -> Tracks[int, V, C]:
     """Tracks of every camera's video (frame `t` of camera `c` is view (c, t)); each track is
     rigid with an unknown body, so all are flagged `moving` (the bundle attaches them).
-    `found`: each video's tracks when already computed (`track_video`)."""
+    `found`: each video's tracks when already computed (`track_video`). A video's first and
+    last frames give no observation (`usable_steps`): some deliveries record them wrong."""
 
     from .tracks import Tracks
 
@@ -148,6 +160,7 @@ def klt_tracks[V: IntVar, C: IntVar](
     offset = 0
     for c, video in enumerate(frames):
         one = found[c] if found is not None else track_video(video, config)
+        one = without_ends(one, len(video))
         tracks.append(one.track.to(view_time.device) + offset)
         views.append(lookup[c, one.frame.to(view_time.device)])
         pixels.append(one.pixel.to(view_time.device))

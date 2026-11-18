@@ -82,13 +82,18 @@ def zyx_angles(rotation: Tensor[[int, 3, 3]]) -> Tensor[[int, 3]]:
     """Yaw, pitch, roll of `R = Rz(yaw) Ry(pitch) Rx(roll)`, unwrapped along the first axis
     (time): consecutive angles differ by less than π, so a chain of hinges driven by them
     moves continuously. Pitch is in [−π/2, π/2]; at ±π/2 yaw and roll trade off (gimbal lock)
-    and only their sum or difference is defined, which FK reproduces either way."""
+    and only their sum or difference is defined, which FK reproduces either way. Non-finite
+    rows (a pose not recorded at that frame) stay NaN; the unwrapping runs over the others."""
 
     yaw = torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])
     pitch = torch.asin((-rotation[:, 2, 0]).clamp(-1.0, 1.0))
     roll = torch.atan2(rotation[:, 2, 1], rotation[:, 2, 2])
     angles = torch.stack((yaw, pitch, roll), 1)
-    step = torch.diff(angles, dim=0)
+    finite = angles.isfinite().all(1)
+    kept = angles[finite]
+    step = torch.diff(kept, dim=0)
     wrapped = torch.remainder(step + torch.pi, 2 * torch.pi) - torch.pi
-    angles[1:] = angles[:1] + torch.cumsum(wrapped, 0)
+    kept[1:] = kept[:1] + torch.cumsum(wrapped, 0)
+    angles[finite] = kept
+    angles[~finite] = torch.nan
     return angles

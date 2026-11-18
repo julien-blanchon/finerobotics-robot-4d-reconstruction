@@ -479,11 +479,18 @@ def _measurements(
 
 def _floating(rows: Mapping[str, Tensor], pose: FloatingPose) -> Tensor[[int, 6]]:
     """A recorded 6-DoF pose as the joints of a floating chain: x, y, z (m), then yaw, pitch,
-    roll of `Rz Ry Rx` (rad, unwrapped over the episode; priors `floating`)."""
+    roll of `Rz Ry Rx` (rad, unwrapped over the episode; priors `floating`). A frame whose
+    orientation is all zeros or not finite (the tracker lost the device: RealOmni writes zeros
+    and `state_valid` false) is not a pose: its six columns are NaN, so the chain's bodies and
+    cameras have no pose at that frame."""
 
     values = _columns(rows, pose.feature)
     position = pose.scale * values[:, list(pose.position)]
-    rotation = rotations.from_columns(values[:, list(pose.orientation)], pose.rotation)
+    orientation = values[:, list(pose.orientation)]
+    lost = ~orientation.isfinite().all(1) | (orientation.abs().sum(1) == 0)
+    rotation = rotations.from_columns(orientation, pose.rotation)
+    rotation[lost] = torch.nan
+    position = position.masked_fill(lost[:, None], torch.nan)
     return torch.cat([position, rotations.zyx_angles(rotation)], dim=1)
 
 

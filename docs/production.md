@@ -45,7 +45,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the mask QA (`r4r.checks.masks`): per scene camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet` ([verification](verification.md#per-episode-qa-from-robot-masks-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px}`; `--skip qa` |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `qa`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -55,7 +55,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
   Real datasets are those whose `meta/episodes` does not say simulated; simulated ones that do
   not say so are listed in the config without checks.
   `r4r merge DATASET OUT DEST` turns the shards into the LeRobot twin.
-- **`flags.parquet`**, per episode: `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
+- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
   (cameras NaN), `fit_flagged`, `sync_rho` / `sync_flagged`, `frozen`, `corrected` (corrections
   applied), `setup` (its keys) and `fallback`: the episode's key has no block in the priors (a new
   or unknown unit, station or session) or the table keys other episodes but not this one, so it
@@ -102,7 +102,6 @@ Projected cost of every passing or close dataset, all episodes: **6,886 CPU-h, 3
 | 521 | openneodata/arx5 | third view: the `silhouette` setup stage is configured and validated (1 of 3 clicked setups passes its gate, 8.2 px); not run over the 303 setups of 10+ episodes (~75 CPU-h, one locked worker); setups under 10 episodes stay NaN |
 | 410 | openneodata/flexiv-rizon4 | third view on the other 623 setups: no validated automatic per-setup route |
 | 138 | robomind2/dual-franka-real-all-tasks | camera_right on 21 unfitted keys and camera_left on unlabelled episodes: per-setup `r4r silhouette` (SAM 3, gated) not yet run |
-| 131 | full-folding/full_folding | base camera: no per-episode route (needs a focal and a working fit) |
 | 96 | robocoin/lane01-leju-kuavo | walking episodes: base-frame route |
 | 61 | kai0/task_c--base | top_head per file (870 files, 6 written): fix the arm model first, then add the `silhouette` setup stage to its config (as task_a) |
 | 59 | robomind2/agilex-5b28c0d50bec | ARX group (59 h): not validated, NaN |
@@ -137,7 +136,7 @@ Projected cost of every passing or close dataset, all episodes: **6,886 CPU-h, 3
 | actionnet/actionnet | close, 156 | T1 head (one-time 4° pitch from clicks); priors groups for hand12 (GR2, own head) and factory; station t2 (18.24° head) | groups from recorded statistics (`observation.state/max` col 9, q99 of cols 36/42), every episode; `station` t2 by task name (279 episodes) | `r4r check` sync flag, frozen-state check | 9.4 / 0.00 | 84 / 0.0 | per-episode head spread (3-4°) uncorrected, unflagged; other factory sessions 42-60 px | none per episode (T1, t2, GR2 heads from one-time clicks); a per-episode head (DINO, as `r4r correct`) is not wired in | 10 eps, 10 fast, 2 sync-flagged, 10 fallback key; vs main: main's reconstruct wrote no shard (groups of two descriptions in one shard) | **automatic** |
 | robocoin/lane01-leju-kuavo | close, 143 | head held (+19.5° pitch zero, 2026-11-18 camera shift); per-episode arm offsets `offset.zarm_*` refitted on the shifted head at gate 4 (HF refit 2026-11-18, every standing episode); walking episodes: base not calibrated | `station` standing / walking from the leg-joint range, every episode; standing: 10,177 with offsets, 799 gated out and 7 with no hand in view (drawn without offsets; `offset_fit` in the table), walking 6,914 fail with the reason (96 h) | **setup `arm_offsets`** (`r4r.arm_offsets`, gate 4: fits standing episodes never tried, ~12 CPU-s per episode on CPU; none left on the delivered data) + `r4r check` sync flag, frozen-state check | 3.3 / 0.00 | 17 / 0.0 | walking: failed episodes (96 h); gated-out standing episodes drawn without offsets, unflagged | none (the offset fit is the `arm_offsets` stage; its classifier trained once, `priors/robocoin/kuavo-arm-parts.pt`) | 10 eps, 6 failed/4 fast, 6 failed, 4 fallback key; vs main: identical (float32 rounding) | **automatic** |
 | lingyu/* | close, 139 | family priors; per-root head (green PCB blobs) and right-arm base, fast; only the head camera is validated | per-root episodes table (`station` = root) on 20 of 22 roots; the other 2 take the family head (`fallback`) | `r4r check` sync flag, frozen-state check | 22.9 / 0.00 | 154 / 0.0 | wrists drawn at ~25 px (above the bar), unflagged | none; per-root head/base fits are scratch scripts run once per root (a new root takes the family head) | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
-| full-folding/full_folding | close, 131 | wrists held (refitted 2026-11-18 on own-finger silhouettes + pad clicks: fresh checked 9.8 px, n 40); base camera **written NaN** (`nan_cameras`: its per-episode light solve is not validated) | none (the base camera moves every episode) | `nan_cameras: base` + `r4r check` sync flag, frozen-state check | 22.3 / 0.00 | 35 / 0.0 | base camera NaN in every episode | nothing places the base camera (focal unknown: lines, free-focal light solves 327-553 px and dark silhouettes do not pin it; robot masks needed) | 10 eps, 10 light, 10 with a NaN camera; vs main: identical (float32 rounding) | **partial** |
+| full-folding/full_folding | passing, 131 | wrists held (jaw refit 2026-11-18: fresh checked jaw tips 6.8 / 5.0 px); base camera **per episode** (setup stage `episode_silhouette`: SAM 3 masks of 10 frames, fisheye pose fit at f 460 held, seeds = 30 calibration cameras; joint 5 a quarter turn off in the description): fresh checked camera-box clicks 12.6 px at 512 (n 123, 30 episodes) | none (the base camera moves every episode) | gate: silhouette loss <= 3.04 (else base NaN; flag precision 0.75 on 30 fresh episodes) + `r4r check` sync flag, frozen-state check | — | — | base NaN on ~13 % of episodes (gate); 5 of 30 fresh episodes over 20 px (3 of them flagged) | none per episode (one-time: 487 checked calibration clicks on 30 episodes) | 3 eps, 3 fast, 0 with a NaN camera (`r4r produce`, setup stage on) | **automatic** |
 | robocoin/lane100-leju-kuavo-4 | close, 129 | head held (+22.4°); per-episode arm offsets from the table (11,963 written at gate 2) | `station` standing / walking, every episode; walking (1,912 episodes, 26.7 h) fail with the reason; standing gated out (2,609): no offsets, drawn | **setup `arm_offsets`** (`r4r.arm_offsets`, gate 2: fits standing episodes never tried; none left on the delivered data, the 2026-11-17 rollout covered every one) + `r4r check` sync flag, frozen-state check | 7.0 / 0.00 | 32 / 0.0 | walking failed; gated-out episodes (status: 21 h) unflagged | none (the offset fit is the `arm_offsets` stage) | 10 eps, 10 fast, 10 fallback key; vs main: identical (float32 rounding) | **automatic** |
 | dreamdojo-gr1/whole-body | close, 88 | ego mount held (head yaw +2.56° from clicks, once), fast | none | `r4r check` sync flag, frozen-state check | 3.6 / 0.00 | 22 / 0.0 | reaching hands (p90 40-49 px) unflagged; a per-episode DINO head (15.0 -> 13.2 px) not wired in | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
 | kai0/task_c--base | close, 61 | hands held; top_head per video file (`station.top_head`, 8 episodes per file) from a pooled silhouette fit per file; the dataset top_head is only a start, so a file not fitted yet is NaN | `station.top_head` = `c<chunk>-f<file>` from `meta/episodes`, every episode | `r4r check` sync flag, frozen-state check | 0.7 / 0.00 | 1 / 0.0 | top_head NaN on every file not fitted (864 of 870 files) | ARX X5 arm model off (60.8 px on fresh files whatever the camera); per-file run not done | 10 eps, 10 fast, 10 with a NaN camera, 9 fallback key; vs main: identical (float32 rounding) | **needs work** |
@@ -281,6 +280,75 @@ HF release failed (`observation.joint_pos` missing: that release renames the col
 delivery; a re-delivery from the current release would need the priors' joint map moved to the
 new names. Kuavo walking episodes fail by design (base not calibrated), with the reason.
 
+## Automatic per-episode error detector (2026-11-18)
+
+Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons) or
+`nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/r4r.json` `qa`; [output
+spec](output-spec.md)). Calibration against checked clicks:
+[verification](verification.md#automatic-per-episode-error-detector-2026-11-18).
+
+- **The rule (CPU, no GPU):** a camera is flagged when its episode is not `valid` (sync or
+  frozen), the light route's fit check flags it, its setup took the dataset fallback,
+  `r4r correct` found a turn past its gate, or `r4r check`'s camera error estimate is over
+  20 px at 512 px wide (`qa.check_px`). Wrist cameras are judged only by the episode rules.
+- **SAM 3** runs only on scene cameras without a CPU estimate (`qa.masks: nocam`; 0.1 % of the
+  calibration's scene cameras); its `mask_m2d` > 3 px (`qa.flag_px`) flags those. Where both
+  exist, the masks add one point of residual for 12 points more flags, so they are not run
+  (`qa.masks: all` turns them on).
+- **What it buys, passing datasets** (1,063 clicked scene cameras): 28 % flagged; among the
+  unflagged, 7 % are > 30 px (11 % before), 2 % > 50 px (5 %) and 0 % > 100 px (2 %).
+  No threshold reaches a near-zero residual at 30 px (the floor is ~5-6 % with half the
+  cameras flagged): a 30-50 px click error is mostly a per-frame fingertip error the checks do
+  not see. Gross errors (> 100 px) are flagged: 15 of 17.
+- **Cost.** The rule reads `r4r check` (sync, camera estimate) and the frozen check, both
+  already production steps; finalize adds nothing measurable. Measured on HF Jobs cpu-upgrade
+  ($0.03/h for 8 vCPU, one thread per worker), `check` + `frozen` cost 0.4-67 CPU-s per episode
+  (AgiBot G1: 67 s, 8 cameras), **$0.007 per 1k episodes on average, $19.7 over the 2.64 M
+  episodes of the datasets below**; G1 alone is $12.0 of it. SAM 3 on the cameras without a CPU
+  estimate: ~43 k frames, ~$2 on H200 ($42 per million frames, 33 frames/s). SAM 3 on every
+  scene camera would be ~$900 (21 M frames at 6 per camera), outside the ~$50 budget.
+- **Per dataset** (the calibration sample: clicked episodes, re-run on the current priors;
+  small samples, so a 0 % is an upper bound of a few percent, not a zero). The projected
+  residual of a dataset is its sample's share among the unflagged; the flagged share is its
+  sample's (the clicked episodes are random episodes of the dataset, some sets on facing or
+  reaching frames, which are harder than average):
+
+| dataset | status | scene cameras in the sample | flagged | > 30 px among unflagged (before) | > 50 px among unflagged (before) | detector CPU-s per episode (`check` + `frozen`, HF cpu-upgrade, 1 thread) | $ per 1k episodes | episodes | $ all episodes |
+|---|---|---|---|---|---|---|---|---|---|
+| abc-130k/abc-640x480 | passing | 29 | 0 % | 3 % (3 %) | 0 % (0 %) | 5.4 | 0.006 | 74,346 | 0.41 |
+| abc-130k/abc-848x480 | passing | 22 | 5 % | 5 % (5 %) | 0 % (0 %) | 4.8 | 0.005 | 21,418 | 0.11 |
+| actionnet/actionnet | passing | 34 | 68 % | 0 % (0 %) | 0 % (0 %) | 12.4 | 0.013 | 32,008 | 0.41 |
+| agibot-world/g1-cohort-04 | passing | 51 | 41 % | 7 % (20 %) | 3 % (16 %) | 67.5 | 0.070 | 171,013 | 12.03 |
+| agibot-world/g2-cohort-01 | passing | 57 | 14 % | 6 % (9 %) | 2 % (4 %) | 36.3 | 0.038 | 29,145 | 1.10 |
+| airoa-moma-5k/airoa-moma-5k | passing | 61 | 59 % | 8 % (15 %) | 0 % (0 %) | 1.0 | 0.001 | 1,184,240 | 1.20 |
+| dreamdojo-gr1/whole-body | passing | 48 | 58 % | 30 % (29 %) | 5 % (2 %) | 5.3 | 0.006 | 22,143 | 0.12 |
+| droid/droid | passing | 34 | 6 % | 3 % (3 %) | 0 % (0 %) | 2.9 | 0.003 | 95,658 | 0.29 |
+| galaxea-open-world/r1-lite | passing | 55 | 18 % | 7 % (11 %) | 0 % (2 %) | 11.0 | 0.011 | 20,551 | 0.24 |
+| molmoact2-yam/bimanual-yam | passing | 76 | 17 % | 5 % (8 %) | 0 % (0 %) | 5.5 | 0.006 | 32,246 | 0.19 |
+| open-x-embodiment/fractal20220817 | passing | 48 | 12 % | 5 % (4 %) | 2 % (2 %) | 0.5 | 0.001 | 87,212 | 0.04 |
+| open-x-embodiment/language-table | passing | 17 | 47 % | 0 % (6 %) | 0 % (0 %) | 1.0 | 0.001 | 442,226 | 0.47 |
+| openneodata/arx5 | passing | 65 | 12 % | 5 % (8 %) | 2 % (2 %) | 4.6 | 0.005 | 31,993 | 0.15 |
+| openneodata/ur5e | passing | 20 | 85 % | 0 % (0 %) | 0 % (0 %) | 0.9 | 0.001 | 32,987 | 0.03 |
+| realsource-world/realsource-world | passing | 38 | 8 % | 17 % (16 %) | 11 % (11 %) | 11.9 | 0.012 | 26,211 | 0.33 |
+| robocoin/lane102-galbot-g1 | passing | 21 | 29 % | 0 % (5 %) | 0 % (0 %) | 4.2 | 0.004 | 3,551 | 0.02 |
+| robointer-droid/robointer-droid | passing | 44 | 30 % | 3 % (5 %) | 0 % (2 %) | 2.9 | 0.003 | 95,378 | 0.28 |
+| robomind/agilex-real | passing | 30 | 3 % | 14 % (13 %) | 0 % (0 %) | 2.1 | 0.002 | 9,899 | 0.02 |
+| robomind/ur5e-real | passing | 17 | 65 % | 33 % (12 %) | 17 % (6 %) | 1.9 | 0.002 | 25,721 | 0.05 |
+| robomind2/agilex-5b28c0d50bec | passing | 80 | 86 % | 18 % (42 %) | 18 % (39 %) | 2.0 | 0.002 | 21,678 | 0.05 |
+| robomind2/dual-franka-real-all-tasks | passing | 58 | 0 % | 0 % (0 %) | 0 % (0 %) | 10.0 | 0.010 | 78,516 | 0.82 |
+| rw-rl/r1lite-plug-charger-to-power-strip | passing | 20 | 25 % | 0 % (0 %) | 0 % (0 %) | 20.1 | 0.021 | 2,308 | 0.05 |
+| rw-rl/r1lite-spray-bottle-head-install | passing | 21 | 48 % | 18 % (10 %) | 0 % (0 %) | 19.2 | 0.020 | 3,053 | 0.06 |
+| rw-rl/r1lite-tissue-box-replace | passing | 12 | 8 % | 9 % (17 %) | 0 % (0 %) | 16.6 | 0.017 | 4,012 | 0.07 |
+| trex/trex | passing | 25 | 4 % | 0 % (0 %) | 0 % (0 %) | 10.9 | 0.011 | 5,464 | 0.06 |
+| xvla-soft-fold/xvla-soft-fold | passing | 79 | 0 % | 10 % (10 %) | 1 % (1 %) | 4.4 | 0.005 | 1,542 | 0.01 |
+| agibot-world/g2-cohort-02 | close | 20 | 45 % | 9 % (35 %) | 9 % (20 %) | 51.7 | 0.054 | 12,759 | 0.69 |
+| deco50/body35 | close | 9 | 89 % | 0 % (22 %) | 0 % (11 %) | 4.0 | 0.004 | 7,100 | 0.03 |
+| hiw-500/hiw-500 | close | 22 | 55 % | 30 % (18 %) | 0 % (0 %) | 2.4 | 0.003 | 24,094 | 0.06 |
+| humanoid-everyday/h1 | close | 8 | 88 % | 100 % (25 %) | 0 % (12 %) | 10.8 | 0.011 | 4,885 | 0.05 |
+| robocoin/lane02-agilex-cobot-magic | close | 80 | 38 % | 28 % (50 %) | 14 % (28 %) | 3.7 | 0.004 | 16,258 | 0.06 |
+| robocoin/lane100-leju-kuavo-4 | close | 14 | 100 % | — (100 %) | — (50 %) | 9.7 | 0.010 | 16,485 | 0.17 |
+| robocoin/lane104-agilex-cobot-magic | close | 38 | 50 % | 42 % (37 %) | 16 % (16 %) | 3.3 | 0.003 | 8,537 | 0.03 |
+
 ## Hugging Face Jobs: runner, pilots and cost (2026-11-18)
 
 Everything `r4r produce` does per episode, per file or per setup can run on Hugging Face Jobs,
@@ -338,6 +406,12 @@ $H collect RUN DEST [--into priors]       # episodes: shards gathered + `--final
   and molmoact2 (`silhouette` per run, the 2026-11-18 night gate). `r4r segment` runs on the
   CPU when there is no GPU, bf16 only where the GPU has it (fp32 on T4), batch
   `R4R_SAM3_BATCH`.
+
+- **`episode_silhouette` setup stage** (`r4r.setup_episode_silhouette`, 2026-11-18, Full Folding): a
+  static camera re-placed every episode, fitted per episode from SAM 3 masks of 10 frames (focal and lens
+  held, seeds = the dataset's calibration cameras), gated on the silhouette loss; a passing pose is written
+  as the episode's recorded pose (`x, y, z, qw, qx, qy, qz` in the episodes table: fast route), a failing
+  episode keeps the camera NaN; `sil_loss.<camera>` marks every tried episode.
 
 ### Pilots per flavour
 
@@ -433,6 +507,156 @@ cpu-upgrade is 17× cheaper than cpu-xl and 27× cheaper than l4x1.
   12655 by its scatter (3.4 cm).
 - **arx5:** 0 of 6 written (held-out scatter 4.3-6.7 px against 4.2), as in its validation (1 of 3).
 
+### hy-embodied `hand_rotation`: cost per episode (2026-11-18)
+
+The setup stage that gives hy-embodied's cam_high its rotation per episode (`r4r.setup_hands`,
+`priors/onboarding/umi.md`) runs SAM 3 on 8 frames of each of 250,533 episodes. First version: SAM 3
+at its native 1,008 px input, images through the processor on the CPU, full-size masks, 8 images
+per forward, one model load per 500 episodes. Now (`r4r hands`, `src/r4r/rago/hands.py`):
+
+- **input 336 px** (a multiple of 336: the backbone's windows are 24 patches; 504 pads to 672 and
+  costs as much). The frames are 424 × 240, so 1,008 was a 4× upsampling;
+- **GPU-side preprocessing** (resize, normalise), the text prompt embedded once, **centroids
+  reduced on the GPU** from the mask decoder's low-resolution masks (only centroid, area, box and
+  score leave the GPU; centroids within 0.3 px of the full-size ones);
+- **batches across episodes** (64-128 images), bf16 (fp32 on T4 / CPU), one model load per job
+  or per 5,000 episodes on the cluster;
+- **decoding in DataLoader worker processes** (each seeks to its 8 frames), prefetched and
+  pinned, overlapping the GPU; frame counts from `meta/episodes` (no data-file reads);
+- HF mode `hands` (`jupiter/hf/r4r_hf.py launch … --mode hands`): a few long-lived jobs, each a
+  contiguous slice of episodes, one SAM 3 pass, then the solve on every core; one
+  `rows.parquet` per job, merged by `collect --into`.
+
+Rejected: 4-6 frames (fresh pass rate 22-23 of 24 against 24, pilot 35-38 of 41), 504 px (no
+saving), `torch.compile` (fails on the cluster's aarch64 Triton; left to the shared SAM 3 engine,
+which compiles: see 'SAM 3 engine' below).
+
+**Accuracy** (checked jaw-tip clicks, `priors/onboarding/umi.md`): unchanged. 1,008 px: 9.8 px
+(n 121), pilot 39 / 41, fresh 24 / 24. 336 px, cluster: 10.0 px, 38 / 41, 24 / 24. 336 px on HF
+(A10G, x86 decode): **9.9 px** (p90 27.5), 39 / 41, 24 / 24; 944 of 1,000 random episodes pass.
+
+**HF pilots** (1,000 episodes per GPU job; seconds per 1,000 episodes of job work after the install;
+`$` = that × the flavour's price):
+
+| flavour | dtype | episodes | SAM 3 forward s | decode wait s | solve s | job s / 1k | GPU util | $ / 1k episodes |
+|---|---|---|---|---|---|---|---|---|
+| l4x1, **first version** (1,008 px, batch 8) | bf16 | 200 | 2,187 | (in line) | — | ~2,200 | — | **0.49** |
+| l4x1 | bf16 | 1,000 random | 218 | 3 | 32 | 277 | 78 % | 0.062 |
+| a10g-small, 3 decode workers | bf16 | 1,000 random | 149 | 340 | 87 | 600 | 29 % | 0.167 (I/O-bound) |
+| **a10g-small, 16 decode workers** | bf16 | 1,000 contiguous | 149 | 4 | 6 | **185** | 78 % | **0.051** |
+| t4-medium | fp32 | 1,000 random | 1,312 | 2 | 39 | 1,383 | 95 % | 0.23 |
+| t4-small | fp32 | 1,000 random | 1,387 | 4 | 108 | 1,528 | 91 % | 0.17 |
+| cpu-upgrade | fp32 | 100 | 12,892 | 45 | 56 | 13,272 | — | 0.11 |
+
+- Decoding from the mounted repo is latency-bound (0.3-1.1 s per episode of worker time, CPU
+  15-43 % busy): it needs ~16 decode processes even on 4 vCPUs. Contiguous slices (as a real run
+  takes them) also make the solve 5-15× cheaper (the episodes share data files).
+- **Full run projection** (250,533 episodes, a10g-small, 16 decode workers, contiguous slices):
+  185 s per 1,000 → **12.9 machine-h, ~$13** (+ ~2 min install and model download per job: 10 jobs
+  of ~1.3 h add ~$0.3). L4: ~$14. Before: ~2,200 s per 1,000 on L4, ~$122. Stage-level saving:
+  ~9.5×. SAM 3's forward is 80 % of the job; the ≤ $8 target needs the shared SAM 3 engine
+  (compile, CUDA graphs, fp8), which `r4r.rago.hands` is written to take.
+- Pilot spend $0.89 (7 jobs). HF jobs default to 16 decode processes (`job.py`). Records (each
+  job's `result.json`, `util.jsonl`, `rows.parquet`; the local benchmarks):
+  `archives/hands-cost-2026-11-18.tar`.
+
+### SAM 3 engine: frames per dollar (`r4r.sam3_engine`, 2026-11-18)
+
+One SAM 3 batch engine for every stage that segments frames by a text prompt:
+`src/r4r/sam3_engine.py`. `r4r hands` (`hand_rotation`), `r4r segment` (the `silhouette`
+stage) and the mask QA (`r4r.rago.segment.segmenter`) run on it.
+
+```python
+from r4r.sam3_engine import Sam3Engine, defaults, stream
+engine = Sam3Engine(["hand"], size=336, want="instances", batch=128, **defaults())
+found = engine(frames)["hand"]          # frames: uint8 [N, H, W, 3] (list, array or tensor)
+found.instances[i]                      # [{c: [u, v], area, score, bbox}, ...] frame px
+Sam3Engine(["robot arm"], want="masks")(frames)["robot arm"].masks   # per frame bool [H, W]
+for key, found in stream(engine, keys, decode):   # decode(key) -> frames; keys in order
+    ...
+```
+
+- **What it changes against the processor pipeline:** the text is embedded once per prompt and
+  passed to the forward as an input, so one compiled graph serves every prompt; the backbone
+  runs once for all prompts; resize (the processor's uint8 antialiased bilinear) and normalise on
+  the GPU; a fixed batch (the last one padded) so `torch.compile` sees one shape; the backbone's
+  q/k/v in one linear, its rotary tables computed once, SDPA called directly; `want="boxes"`
+  skips the mask decoder; instances and masks reduced on the GPU (centroid, area and mask box of
+  each kept instance, or the union bit-packed), thresholded as `post_process_instance_segmentation`
+  does; optional fp8 linear layers in the backbone (`fp8=True`, Ada/Hopper/Blackwell).
+- **`torch.compile`** works on the cluster (GH200) and on HF: two patches in the engine (the
+  decoder's box sine encoding floor-divides a bf16 `arange`, for which Triton has no `isinf`;
+  its relative-position grid is an `arange` of tensor sizes, a graph break) and a C compiler in
+  the HF image (`jupiter/hf/entry.sh` installs gcc on GPU jobs with SAM 3). Compiling costs
+  60-120 s once per process. `max-autotune` (CUDA graphs, autotuned GEMMs) adds 5 % on L4 for
+  280 s of compile: not the default.
+- **Decoding:** `stream` decodes with threads (seek-decoding is waiting on reads; PyAV releases
+  the GIL), 4 consecutive keys per task, and a thread keeps its last 8 video files open
+  (`r4r.data.lerobot.keep_open`): episodes stored in one file share its open and index parse
+  (hy-embodied on GPFS: 17.9 -> 6.8 ms per frame, identical frames). HF cpu-upgrade (8 vCPU)
+  decodes hy-embodied's picks at 274 frames/s with 32 threads, 86 with 16 processes.
+- **Settings** (environment, read by `defaults()` and passed to HF jobs by `r4r_hf.py`):
+  `R4R_SAM3_COMPILE` (default on when a GPU and a C compiler are there), `R4R_SAM3_FP8` (default
+  off), `R4R_SAM3_BATCH` (`r4r segment`: 32), `R4R_SAM3_SIZE` (`r4r segment`: 1008),
+  `R4R_SAM3_WORKERS` (decode threads, 32). `r4r hands`: `--size 336 --batch 128 --workers 32`.
+
+**Quality** (fixture: 4 sets × 96 frames, never the first or last frame of an episode:
+hy-embodied cam_high "hand" and "tool" (its hand-held UMI grippers: SAM 3 scores "gripper" near 0
+on them and on OpenNeo's UMI wrist views), molmoact2 YAM top and OpenNeo ARX5 third_view "robot
+arm"; `experiments/sam3_engine/`). Against the current pipeline (processor, 1008 px, bf16, batch 8)
+on GH200: union-mask IoU, per reference instance the distance to the nearest centroid (median /
+p90 px), and the downstream `hand_rotation` solve of the 12 hands episodes (camera rotation
+difference to the reference solve, gate verdicts):
+
+| level | hands IoU | YAM IoU | ARX5 IoU | tool IoU | hand centroid px (median / p90) | arm centroid px (median / p90) | `hand_rotation`: verdicts, rotation |
+|---|---|---|---|---|---|---|---|
+| the pipeline run again | 0.9998 | 0.9996 | 0.9996 | 0.986 | 0.00 / 0.02 | 0.01 / 0.06 | 12 / 12, 0.001° |
+| engine 1008, bf16 (eager or compiled) | 0.995 | 0.983-0.994 | 0.990 | 0.971 | 0.04 / 0.15 | 0.1 / 0.6 | 12 / 12, 0.02° (max 0.35°) |
+| engine 1008, fp8 | 0.992 | 0.968 | 0.973 | 0.936 | 0.05 / 0.18 | 0.13-0.26 / 0.9-1.3 | 12 / 12, 0.01° |
+| engine 672 | 0.923 | 0.849 | 0.836 | 0.753 | 0.41 / 1.2 | 0.9-2.0 / 18-63 | 12 / 12, 0.13° (max 0.57°) |
+| engine 336, bf16 | 0.815 | 0.744 | 0.702 | 0.599 | 1.15 / 3.4 | 3.7-4.4 / 54-133 | 12 / 12, 0.28° (max 1.8°) = 1.1 px |
+| engine 336, fp8 | 0.815 | 0.744 | 0.693 | 0.590 | 1.16 / 3.2 | 3.8-4.2 / 54-127 | 12 / 12, 0.31° (max 1.6°) = 1.2 px |
+
+- The engine at 1008 is the pipeline within its noise (IoU ≥ 0.97, centroids ≤ 0.2 px; the
+  remaining difference is the GPU resize and batch composition: instances near the 0.4 score
+  flip). fp8 at 336 against bf16 at 336: hands IoU 0.975, centroids 0.14 px.
+- **Robot-arm masks need 1008** (silhouette, QA): at 336 a quarter of the IoU goes, and the p90
+  centroid moves 50-130 px (instances merge or split). **Hand centroids keep at 336**: 1.1 px
+  median, the solve moves 1 px, the same gate verdicts (as `r4r hands` found on clicks: 10.0 px
+  against 9.8). T4 runs fp16 (no bf16): same agreement as bf16 elsewhere (hands IoU 0.816 at 336
+  against its own 1008 baseline).
+
+**Throughput per HF flavour** (prices from `hf jobs hardware`, 2026-11-18; frames/s of the GPU
+part on fixture frames in a loop, model loaded and compiled; `$ / 1M` = price / frames/s;
+end-to-end = `stream` on 600 contiguous hy-embodied episodes × 8 frames read from the mounted
+repo, decode threads, the hands at 336):
+
+| flavour ($/h) | pipeline 1008 (batch 8) | engine 1008 compiled | engine 1008 fp8 | engine 336 compiled | engine 336 fp8 | end-to-end hands 336 |
+|---|---|---|---|---|---|---|
+| t4-small (0.40) | 2.2 f/s, $51 | 2.8, $40 (fp16) | — | 22.6, $4.93 (eager; compile no gain) | — | 27.6 f/s, **$4.03** |
+| l4x1 (0.80) | 3.7, $61 | 5.5, $40 | 4.2, $52 | 39.4, $5.64 (max-autotune 41.2, $5.39) | 29.3, $7.58 | 41.9 (16 processes, earlier run) |
+| a10g-small (1.00) | 5.1, $55 | 8.6, $32 | — | 59.8, $4.65 | — | 72.6 f/s, **$3.83** |
+| a100-large (2.50) | 13.2, $53 | 27.9, $25 | — | 195.6, $3.55 | — | 73 (12 processes, decode-bound) |
+| h200 (5.00) | 19.8, $70 | 67.0, $21 | 68.6, $20 | 474.7, $2.93 | 495.2, $2.80 | crashed (segfault, 64 threads; not rerun) |
+| rtx-pro-6000 (2.75) | 4.5\*, $172 | 41.8, $18 | 53.7, **$14** | 284.5, $2.68 | 374.0, **$2.04** | 358.5 f/s (steady 472), **$2.13** |
+
+\* the pipeline column times 96 frames including the first batches (RTX: mostly warm-up); the
+H200's 33 frames/s measured elsewhere was a longer run of the same pipeline.
+
+- GPU time at 336 (GH200 profile, compiled): GEMMs ~55 %, attention (cuDNN flash) ~18 %, fused
+  element-wise 23 % (GELU 10 %). fp8 helps where GEMMs are fast in fp8 and the rest is not the limit (RTX PRO 6000 +31 %,
+  H200 +4 %); on L4 it is slower (the per-row activation quantisation costs more than it saves).
+- **Recommended:** hands-type work (centroids, 336 px): **rtx-pro-6000, `R4R_SAM3_FP8=1`,
+  batch 128, 32-96 decode threads: $2.1 per 1M frames end-to-end** (a10g-small $3.8, t4-small
+  $4.0 if the RTX is not available). Masks of robot arms (1008 px): rtx-pro-6000 bf16 ($18 per
+  1M; fp8 $14 at IoU 0.97 against the pipeline) or h200 ($21).
+- **What it means:** hy-embodied `hand_rotation` (250,533 episodes × 8 frames = 2.0 M frames):
+  ~1.6 RTX-hours, **~$4.3** for SAM 3 (before: ~$13 on a10g-small with `r4r hands`' first
+  batched version, ~$122 with the first version), plus installs and the CPU solve. Mask QA on
+  the ~43 k frames without a CPU estimate (1008 px): ~$0.8 on rtx-pro-6000 (was ~$2 on H200).
+- Pilot spend: $3.25 (19 jobs, all stopped). Records: `archives/sam3-engine-2026-11-18.tar`
+  (fixture, every level's outputs and timings, HF logs).
+
 ### Cost of every dataset on HF Jobs
 
 `jupiter/hf/cost_table.py docs/production.md` (the tables below). Per-episode routes on
@@ -476,7 +700,7 @@ K (cpu-upgrade vCPU-s per JUPITER CPU-s): g1-cohort-04 1.59, abc-640x480 1.47, d
 | sharpadex/* | 300 | reconstruct, checks | — | 3 | 3.7 | 10.7 | 0.33 |
 | molmobot/franka-15.15 | 4,406 | reconstruct, checks | — | 3 | 3.6 | 10.5 | 0.32 |
 | robocasa365/datasets--mg | 1,615 | reconstruct, checks | — | 3 | 3.3 | 9.7 | 0.30 |
-| full-folding/full_folding | 131 | reconstruct, checks | — | 2 | 3.6 | 7.0 | 0.21 |
+| full-folding/full_folding | 131 | episode_silhouette (SAM 3 + fit), reconstruct, checks | ~1-2 GPU-h (masks) | 8 | 3.6 | 7.0 + masks | 0.21 + ~2.4 (projected, not piloted) |
 | abc-130k/abc-848x480 | 723 | reconstruct (light solve), checks | — | 2 | 3.4 | 6.6 | 0.20 |
 | robocoin/lane100-leju-kuavo-4 | 129 | setup stage (done) + reconstruct, checks | — | 2 | 3.3 | 6.4 | 0.20 |
 | interndata-m1/franka-panda | 64 | reconstruct, checks | — | 2 | 2.9 | 5.6 | 0.17 |

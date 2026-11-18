@@ -20,6 +20,8 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
    calibrated is recorded as failed with the reason.
 2. **nan_cameras** (config): cameras whose per-episode route is not validated are written NaN
    in every episode (they are still solved: the shard is rewritten after the reconstruction).
+   **crosshand** (config, CPU): a bimanual handheld record's second hand placed relative to the
+   first per episode and over time from the wrist images (`r4r.crosshand`), the shard rewritten.
 3. **correct** (config, GPU): `r4r correct` per listed camera (a per-episode rotation from the
    robot parts in its images, applied only within its gate). The part classifier is trained
    once (`train` episodes spread over the shards present) or copied from `classifier`, under a

@@ -149,6 +149,7 @@ class Sam3Engine:
                 shape = (width, scale * side, scale * side)
                 self.positions[shape] = encode((1, *shape), self.device, self.dtype)
         self.forward = self._forward
+        self.compiled = bool(compile)
         if compile:
             _compilable(self.model, size // 14)
             mode = None if compile is True else str(compile)
@@ -158,9 +159,12 @@ class Sam3Engine:
 
     # -- the model ----------------------------------------------------------------------------
 
-    def _forward(self, pixels: torch.Tensor) -> dict[str, tuple[torch.Tensor, ...]]:
-        """Per prompt: scores [B, Q], boxes [B, Q, 4] (xyxy, 0-1) and, unless `want` is
-        "boxes", mask logits [B, Q, h, w]."""
+    def _forward(
+        self, pixels: torch.Tensor, texts: tuple[tuple[torch.Tensor, torch.Tensor], ...]
+    ) -> list[tuple[torch.Tensor, ...]]:
+        """Per prompt (its text embedding and mask, as inputs: one compiled graph serves every
+        prompt): scores [B, Q], boxes [B, Q, 4] (xyxy, 0-1) and, unless `want` is "boxes",
+        mask logits [B, Q, h, w]."""
 
         from transformers.models.sam3.modeling_sam3 import (  # type: ignore[pyrefly:missing-import]
             box_cxcywh_to_xyxy,
@@ -177,9 +181,8 @@ class Sam3Engine:
         levels = vision.neck.fpn_layers[:3] if masks else vision.neck.fpn_layers[2:3]
         fpn = [layer(spatial) for layer in levels]
         position = [self._position(f) for f in fpn]
-        out = {}
-        for prompt in self.prompts:
-            text, text_mask = self.text[prompt]
+        out = []
+        for text, text_mask in texts:
             text, text_mask = text.expand(b, -1, -1), text_mask.expand(b, -1)
             encoded = model.detr_encoder(
                 vision_features=[fpn[-1]],
@@ -205,7 +208,7 @@ class Sam3Engine:
             )[0, ..., 0]
             scores = logits.float().sigmoid() * decoded.presence_logits[-1].float().sigmoid()
             if not masks:
-                out[prompt] = (scores, boxes.float())
+                out.append((scores, boxes.float()))
                 continue
             found = model.mask_decoder(
                 decoder_queries=last,
@@ -214,7 +217,7 @@ class Sam3Engine:
                 prompt_features=text,
                 prompt_mask=text_mask,
             )
-            out[prompt] = (scores, boxes.float(), found.pred_masks)
+            out.append((scores, boxes.float(), found.pred_masks))
         return out
 
     def _position(self, level: torch.Tensor) -> torch.Tensor:
@@ -230,7 +233,9 @@ class Sam3Engine:
         import torch
         import torchvision.transforms.v2.functional as tvf
 
-        out = torch.zeros(self.batch, 3, self.size, self.size, device=self.device, dtype=self.dtype)
+        # A compiled forward takes one shape: the last batch padded to the full size
+        rows = self.batch if self.compiled else len(frames)
+        out = torch.zeros(rows, 3, self.size, self.size, device=self.device, dtype=self.dtype)
         start = 0
         for group in _runs(frames):
             x = torch.stack(group).to(self.device, non_blocking=True).permute(0, 3, 1, 2)
@@ -240,14 +245,19 @@ class Sam3Engine:
             start += len(group)
         return out
 
-    def __call__(self, frames: Iterable[np.ndarray | torch.Tensor]) -> dict[str, Found]:
-        """Results per prompt for uint8 RGB frames [H, W, 3] (any number; sizes may differ)."""
+    def __call__(
+        self, frames: Iterable[np.ndarray | torch.Tensor], prompts: Sequence[str] = ()
+    ) -> dict[str, Found]:
+        """Results per prompt (`prompts`: some of the engine's, default all) for uint8 RGB
+        frames [H, W, 3] (any number; sizes may differ)."""
 
         import torch
 
         images = [_tensor(f) for f in frames]
-        found = {p: Found() for p in self.prompts}
-        parts: dict[str, dict[str, list]] = {p: {"masks": [], "soft": []} for p in self.prompts}
+        use = list(prompts) or self.prompts
+        texts = tuple(self.text[p] for p in use)
+        found = {p: Found() for p in use}
+        parts: dict[str, dict[str, list]] = {p: {"masks": [], "soft": []} for p in use}
         for start in range(0, len(images), self.batch):
             chunk = images[start : start + self.batch]
             t = time.perf_counter()
@@ -256,13 +266,13 @@ class Sam3Engine:
                 self._sync()
                 self.clock["pre"] += time.perf_counter() - t
                 t = time.perf_counter()
-                raw = self.forward(pixels)
-                raw = {p: tuple(x.clone() for x in v) for p, v in raw.items()}  # CUDA graphs
+                # Cloned: CUDA graphs reuse their output memory on the next replay
+                raw = [tuple(x.clone() for x in v) for v in self.forward(pixels, texts)]
                 self._sync()
                 self.clock["forward"] += time.perf_counter() - t
                 t = time.perf_counter()
                 sizes = [(int(i.shape[0]), int(i.shape[1])) for i in chunk]
-                for prompt, outputs in raw.items():
+                for prompt, outputs in zip(use, raw, strict=True):
                     self._post(outputs, sizes, start, found[prompt], parts[prompt])
                 self.clock["post"] += time.perf_counter() - t
             self.frames += len(chunk)
@@ -314,11 +324,11 @@ class Sam3Engine:
 
             torch.cuda.synchronize()
 
-    def warmup(self, height: int = 480, width: int = 640) -> float:
+    def warmup(self, height: int = 480, width: int = 640, prompts: Sequence[str] = ()) -> float:
         """One full batch on blank frames (compiles); returns its seconds."""
 
         t = time.perf_counter()
-        self([np.zeros((height, width, 3), np.uint8)] * self.batch)
+        self([np.zeros((height, width, 3), np.uint8)] * self.batch, prompts)
         self.clock = dict.fromkeys(self.clock, 0.0)
         self.frames = 0
         return time.perf_counter() - t

@@ -77,8 +77,10 @@ import tyro
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from r4r.crosshand import CrossConfig
+
 CONFIG_NAME = "production.json"
-STEPS = ("setup", "reconstruct", "nan_cameras", "correct", "check", "frozen", "qa")
+STEPS = ("setup", "reconstruct", "nan_cameras", "crosshand", "correct", "check", "frozen", "qa")
 # Setup stages (`setup` in the config): name -> `module:function`, called as
 # `function(context, options)` (`SetupContext`), imported only when a dataset uses it
 SETUP_STAGES = {
@@ -166,8 +168,16 @@ class Steps:
     qa: Qa | None = None
     qa_set: bool = False
     nan_cameras: tuple[str, ...] = ()
+    # The cross-hand correction of a bimanual handheld record (`r4r.crosshand.CrossConfig`)
+    crosshand: CrossConfig | None = None
     route: str = ""
     notes: str = ""
+
+
+def _crosshand(raw: object) -> CrossConfig | None:
+    from r4r.crosshand import CrossConfig
+
+    return None if raw is None else CrossConfig.parse(raw)  # type: ignore[arg-type]
 
 
 def config_path() -> Path:
@@ -198,6 +208,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 qa=Qa.parse(entry.get("qa")),
                 qa_set="qa" in entry,
                 nan_cameras=tuple(entry.get("nan_cameras", ())),
+                crosshand=_crosshand(entry.get("crosshand")),
                 route=entry.get("route", ""),
                 notes=entry.get("notes", ""),
             )
@@ -395,11 +406,14 @@ class Produce:
             check=False if "check" in self.skip else steps.check,
             frozen=False if "frozen" in self.skip else steps.frozen,
             nan_cameras=() if "nan_cameras" in self.skip else steps.nan_cameras,
+            crosshand=None if "crosshand" in self.skip else steps.crosshand,
         )
         if steps.nan_cameras:
             with _timed(clocks["nan_cameras"]):
                 for path in paths:
                     nan_cameras(path, steps.nan_cameras)
+        if steps.crosshand is not None:
+            self._crosshand(root, paths, steps.crosshand, clocks["crosshand"])
         for correction in steps.correct:
             with _timed(clocks["correct"]):
                 self._correct(out, target, correction, worker, workers, clocks["correct"])
@@ -482,6 +496,18 @@ class Produce:
             with _timed(clock):
                 run_setup(stage, context)
 
+    def _crosshand(self, root: Path, paths: list[Path], config: CrossConfig, clock: _Clock) -> None:
+        """The cross-hand correction of every shard (`r4r.crosshand`), its seconds per part."""
+
+        from r4r.crosshand import correct_shard
+
+        with _timed(clock):
+            for path in paths:
+                for key, value in correct_shard(
+                    self.dataset, root, path, config, self.threads
+                ).items():
+                    clock.extra[key] = round(float(clock.extra.get(key, 0.0)) + value, 2)  # type: ignore[arg-type]
+
     def _correct(
         self,
         out: Path,
@@ -516,7 +542,9 @@ class Produce:
         if out.exists() or not path.exists():
             return
         config = QaConfig(frames=qa.frames)
-        chosen = path.with_name(path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json"))
+        chosen = path.with_name(
+            path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json")
+        )
         masks = path.with_name(path.name.replace("shard-", "qa-masks-").replace(".parquet", ".npz"))
         if not masks.exists():
             chosen.write_text(json.dumps(select(path, self.dataset, config)))
@@ -639,6 +667,7 @@ def _steps_json(steps: Steps) -> dict[str, object]:
         "frozen": steps.frozen,
         "qa": None if not steps.qa_set else (dataclasses.asdict(steps.qa) if steps.qa else False),
         "nan_cameras": list(steps.nan_cameras),
+        "crosshand": None if steps.crosshand is None else steps.crosshand.model,
     }
 
 
@@ -778,6 +807,7 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
             sync = [c for c in found if c["method"] != "frozen"]
             rho, flagged = episode_sync(sync, CheckConfig()) if sync else (float("nan"), None)
             corrections = r.get("corrections") or {}
+            cross = r.get("crosshand") or {}
             flags.append(
                 {
                     "episode": number,
@@ -799,6 +829,8 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
                         for c, v in corrections.items()
                         if isinstance(v, dict) and v.get("applied")
                     ),
+                    "crosshand_split_px": cross.get("split_px"),
+                    "crosshand_flagged": cross.get("flagged") if cross else None,
                 }
             )
             seconds.append(float(r.get("seconds", 0.0)))
@@ -817,7 +849,10 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     onetime = sum(
         float(s.get("onetime_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
     )
-    by_step = {s: round(sum(rec["seconds"][s]["cpu"] for rec in logs) / done, 3) for s in STEPS}
+    by_step = {
+        s: round(sum(rec["seconds"].get(s, {}).get("cpu", 0.0) for rec in logs) / done, 3)
+        for s in STEPS
+    }
     tables = _root(root).tables
     total = tables.total_episodes
     hours = tables.info.get("total_frames", 0) / tables.fps / 3600
@@ -835,6 +870,7 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         "qa_scored": sum(f["qa_px"] is not None for f in flags),
         "qa_flagged": sum(bool(f["qa_flagged"]) for f in flags),
         "corrected": sum(bool(f["corrected"]) for f in flags),
+        "crosshand_flagged": sum(bool(f["crosshand_flagged"]) for f in flags),
         "fallback": sum(bool(f["fallback"]) for f in flags),
         "cpu_s_per_episode": round(cpu / done, 3),
         "cpu_s_per_episode_by_step": by_step,

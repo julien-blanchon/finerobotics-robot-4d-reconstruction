@@ -1,0 +1,676 @@
+"""`r4r produce`: a dataset's whole production route in one resumable, shardable command.
+
+The route comes from the dataset's priors (cameras, stations, groups, per-episode tables: how
+every episode gets its cameras) and from `priors/production.json` (which per-episode steps run
+after the reconstruction). Nothing is chosen by hand at run time and nothing asks for input:
+
+1. **reconstruct** (`r4r reconstruct --uncalibrated nan`): every episode by its route (fast,
+   light); a camera its setup leaves uncalibrated is written NaN, an episode whose robot is not
+   calibrated is recorded as failed with the reason.
+2. **nan_cameras** (config): cameras whose per-episode route is not validated are written NaN
+   in every episode (they are still solved: the shard is rewritten after the reconstruction).
+3. **correct** (config, GPU): `r4r correct` per listed camera (a per-episode rotation from the
+   robot parts in its images, applied only within its gate). The part classifier is trained
+   once (`train` episodes spread over the shards present) or copied from `classifier`, under a
+   lock, so sharded workers share it.
+4. **check** (real datasets, unless the config says otherwise): `r4r check` per shard, the sync
+   flag and per scene camera an error estimate (`sync_windows`: the windowed second stage on
+   flagged episodes).
+5. **frozen** (real datasets, unless the config says otherwise): the frozen-state row `r4r check`
+   adds (`r4r.checks.frozen.check_row`), per shard: an arm state that never moves while the
+   video does.
+
+Every fit, gate and check leaves out the episode's first and last frame (light bursts,
+silhouette frames, frozen moments, sync windows, check moments, part frames).
+
+Output under `<out>/<family>/<dataset>/`: the shards (`shard-<k>.parquet`, docs/output-spec.md),
+`checks-<k>.parquet` and `frozen-<k>.parquet` per shard, `produce-<i>-of-<n>.json` per worker
+(steps, CPU and GPU seconds), and after `--finalize` (automatic when one process covers every
+shard): `checks.parquet` (sync, camera and frozen rows, as `r4r check` writes them: `r4r merge`
+marks sync-flagged and frozen episodes not valid), `flags.parquet` (one row per
+episode: route, uncalibrated cameras, failure, sync flag, frozen, corrections applied) and
+`production.json` (measured cost per episode and the whole dataset's projection).
+
+Resumable: a written shard is skipped, an episode already corrected is skipped, a shard's
+check or frozen file is skipped once written. Shardable: `--shard i/n` takes the shards
+`k mod n = i` (one per node or process); `--workers N` starts N processes, each with its own part
+of this shard, at `--threads` CPU threads each. GPU steps go through `--gpu-run` (a command that
+runs a shell string on a free GPU, e.g. the cluster's gpu-slots wrapper) or run in this process
+on `--device`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import fcntl
+import json
+import os
+import re
+import resource
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import tyro
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+CONFIG_NAME = "production.json"
+STEPS = ("reconstruct", "nan_cameras", "correct", "check", "frozen")
+
+
+@dataclass(frozen=True, slots=True)
+class Correction:
+    """One `r4r correct` pass: its camera, training episodes, gate and a cached classifier."""
+
+    camera: str
+    train: int = 30
+    max_rotation: float = 6.0
+    classifier: str | None = None  # a `parts-<camera>.pt` to copy instead of training
+
+
+@dataclass(frozen=True, slots=True)
+class Steps:
+    """A dataset's production steps after `r4r reconstruct` (`priors/production.json`)."""
+
+    key: str | None = None  # the config entry that matched (None: defaults)
+    correct: tuple[Correction, ...] = ()
+    check: bool | None = None  # None: real datasets only
+    sync_windows: bool = False
+    frozen: bool | None = None  # None: real datasets only
+    nan_cameras: tuple[str, ...] = ()
+    route: str = ""
+    notes: str = ""
+
+
+def config_path() -> Path:
+    from r4r.data.priors import PRIORS
+
+    return PRIORS / CONFIG_NAME
+
+
+def steps_for(name: str, path: Path | None = None) -> Steps:
+    """The steps of dataset `name` (`<family>/<dataset>`): the first entry of the config whose
+    key (a regular expression) matches the whole name, else the defaults."""
+
+    path = path or config_path()
+    raw = json.loads(path.read_text()) if path.exists() else {}
+    for key, entry in raw.get("datasets", {}).items():
+        if re.fullmatch(key, name):
+            allowed = set(Steps.__slots__) - {"key"}
+            unknown = set(entry) - allowed
+            if unknown:
+                raise ValueError(f"{path}: {key}: unknown fields {sorted(unknown)}")
+            return Steps(
+                key=key,
+                correct=tuple(Correction(**c) for c in entry.get("correct", ())),
+                check=entry.get("check"),
+                sync_windows=bool(entry.get("sync_windows", False)),
+                frozen=entry.get("frozen"),
+                nan_cameras=tuple(entry.get("nan_cameras", ())),
+                route=entry.get("route", ""),
+                notes=entry.get("notes", ""),
+            )
+    return Steps()
+
+
+@dataclass(slots=True)
+class _Clock:
+    """CPU (this process and its children) and wall seconds of one step."""
+
+    wall: float = 0.0
+    cpu: float = 0.0
+    gpu_wall: float = 0.0
+    extra: dict[str, object] = field(default_factory=dict)
+
+
+@contextlib.contextmanager
+def _timed(clock: _Clock) -> Iterator[None]:
+    began_wall, began_cpu = time.perf_counter(), _cpu()
+    try:
+        yield
+    finally:
+        clock.wall += time.perf_counter() - began_wall
+        clock.cpu += _cpu() - began_cpu
+
+
+def _cpu() -> float:
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.process_time() + children.ru_utime + children.ru_stime
+
+
+@contextlib.contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@dataclass(frozen=True, slots=True)
+class Produce:
+    """A dataset's whole production route (module doc `r4r.produce`): reconstruct, the
+    per-episode steps of `priors/production.json` (correct, NaN cameras), checks and flags, in
+    shards, resumable; `--finalize` gathers the checks, the flags and the measured cost."""
+
+    dataset: tyro.conf.Positional[str]
+    out: tyro.conf.Positional[Path] = Path("production")
+    # Episodes to process (default: every episode of the dataset)
+    episodes: tuple[int, ...] = ()
+    # Episodes per shard
+    shard_size: int = 1000
+    # This process's part `i/n`: the shards k with k mod n = i (one per node)
+    shard: str = "0/1"
+    # Processes started for this part (each takes its own sub-part)
+    workers: int = 1
+    # CPU threads per process
+    threads: int = 4
+    # Command that runs a shell string on a free GPU (empty: GPU steps in this process)
+    gpu_run: str = ""
+    # Device of in-process GPU steps
+    device: str = "cuda"
+    # Gather checks, flags and costs when done: `auto` when this process covers every shard,
+    # `yes`, `no`, or `only` (gather, without running any step)
+    finalize: Literal["auto", "yes", "no", "only"] = "auto"
+    # Print the resolved steps and the route counts, without running
+    plan: bool = False
+    # Steps left out of this run (e.g. `check frozen` to re-score clicks on the cameras alone);
+    # a later run without them adds them (resumable)
+    skip: tuple[str, ...] = ()
+
+    def run(self) -> None:
+        from r4r.cli import dataset_root
+
+        root = dataset_root(self.dataset)
+        name = f"{root.parent.parent.name}/{root.name}"
+        steps = steps_for(name)
+        if self.plan:
+            from r4r.plan import dataset_plan, describe
+
+            print(json.dumps(_steps_json(steps), indent=1))
+            print(describe([dataset_plan(root, self.episodes or None)]))
+            return
+        worker, workers = (int(v) for v in self.shard.split("/"))
+        if not 0 <= worker < workers:
+            raise SystemExit(f"--shard {self.shard}: expected i/n with 0 <= i < n")
+        parts = output_parts(root, self._selection(root), self.out)
+        if self.finalize == "only":
+            pass
+        elif self.workers > 1:
+            self._spawn(worker, workers)
+        else:
+            for out, selection in parts:
+                self._work(root, name, steps, worker, workers, out, selection)
+        if self.finalize in ("yes", "only") or (self.finalize == "auto" and workers == 1):
+            for out, selection in parts:
+                finalize(root, _target(out, root), selection, self.shard_size, steps)
+
+    def _selection(self, root: Path) -> list[int]:
+        from r4r.data.lerobot import episode_count
+
+        return list(self.episodes) or list(range(episode_count(root)))
+
+    def _spawn(self, worker: int, workers: int) -> None:
+        """`workers` processes, process j taking the part `worker + workers * j` of
+        `workers * self.workers` (together: this process's part)."""
+
+        total = workers * self.workers
+        procs = []
+        for j in range(self.workers):
+            args = [
+                sys.executable, "-c", "from r4r.cli import main; main()", "produce",
+                self.dataset, str(self.out), "--shard", f"{worker + workers * j}/{total}",
+                "--shard-size", str(self.shard_size), "--threads", str(self.threads),
+                "--device", self.device, "--finalize", "no",
+            ]  # fmt: skip
+            if self.gpu_run:
+                args += ["--gpu-run", self.gpu_run]
+            if self.episodes:
+                args += ["--episodes", *map(str, self.episodes)]
+            if self.skip:
+                args += ["--skip", *self.skip]
+            procs.append(subprocess.Popen(args))
+        codes = [p.wait() for p in procs]
+        if any(codes):
+            raise SystemExit(f"workers exited with {codes}")
+
+    def _work(
+        self,
+        root: Path,
+        name: str,
+        steps: Steps,
+        worker: int,
+        workers: int,
+        out: Path,
+        selection: list[int],
+    ) -> None:
+        """This process's shards of one output part (`output_parts`): every step."""
+
+        from r4r.cli import Reconstruct
+        from r4r.data.lerobot import simulated
+        from r4r.reconstruction import shard_path, shards
+
+        for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+            os.environ[variable] = str(self.threads)
+        import torch
+
+        torch.set_num_threads(self.threads)
+        target = _target(out, root)
+        target.mkdir(parents=True, exist_ok=True)
+        mine = shards(selection, self.shard_size, worker, workers)
+        # Checked unless the dataset says it is simulated (unsaid: checked)
+        real = simulated(root) is not True
+        clocks = {s: _Clock() for s in STEPS}
+        print(f"{name}: {len(selection)} episodes, shards {mine} of worker {worker}/{workers}")
+        print(json.dumps(_steps_json(steps)))
+        with _timed(clocks["reconstruct"]):
+            Reconstruct(
+                self.dataset,
+                out,
+                episodes=tuple(selection),
+                shard_size=self.shard_size,
+                shard=f"{worker}/{workers}",
+                uncalibrated="nan",
+            ).run()
+        paths = [shard_path(target, k) for k in mine]
+        unknown = set(self.skip) - set(STEPS)
+        if unknown:
+            raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
+        if "reconstruct" in self.skip:
+            raise SystemExit("--skip reconstruct: every other step reads its shards")
+        steps = dataclasses.replace(
+            steps,
+            correct=() if "correct" in self.skip else steps.correct,
+            check=False if "check" in self.skip else steps.check,
+            frozen=False if "frozen" in self.skip else steps.frozen,
+            nan_cameras=() if "nan_cameras" in self.skip else steps.nan_cameras,
+        )
+        if steps.nan_cameras:
+            with _timed(clocks["nan_cameras"]):
+                for path in paths:
+                    nan_cameras(path, steps.nan_cameras)
+        for correction in steps.correct:
+            with _timed(clocks["correct"]):
+                self._correct(out, target, correction, worker, workers, clocks["correct"])
+        if steps.check if steps.check is not None else real:
+            with _timed(clocks["check"]):
+                for path in paths:
+                    check_shard(self.dataset, root, path, steps.sync_windows)
+        if steps.frozen if steps.frozen is not None else real:
+            with _timed(clocks["frozen"]):
+                for path in paths:
+                    frozen_shard(self.dataset, root, path)
+        record = {
+            "dataset": name,
+            "worker": f"{worker}/{workers}",
+            "shards": mine,
+            "episodes": sum(len(_episodes_of(p)) for p in paths),
+            "threads": self.threads,
+            "steps": _steps_json(steps),
+            "seconds": {
+                s: {"wall": round(c.wall, 2), "cpu": round(c.cpu, 2)}
+                | {"gpu_wall": round(c.gpu_wall, 2)}
+                | c.extra
+                for s, c in clocks.items()
+            },
+            "host": os.uname().nodename,
+            "date": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        log = target / f"produce-{worker}-of-{workers}.json"
+        previous = json.loads(log.read_text()) if log.exists() else []
+        log.write_text(json.dumps([*previous, record], indent=1))
+        print(json.dumps(record["seconds"]))
+
+    def _correct(
+        self,
+        out: Path,
+        target: Path,
+        correction: Correction,
+        worker: int,
+        workers: int,
+        clock: _Clock,
+    ) -> None:
+        cached = target / f"parts-{correction.camera}.pt"
+        base = [
+            "correct", self.dataset, str(out), "--camera", correction.camera,
+            "--max-rotation", str(correction.max_rotation), "--device", self.device,
+        ]  # fmt: skip
+        with _locked(target / f".parts-{correction.camera}.lock"):
+            if not cached.exists() and correction.classifier:
+                shutil.copyfile(correction.classifier, cached)
+                print(f"classifier {correction.classifier} -> {cached}")
+            if not cached.exists():
+                train = [*base, "--train", str(correction.train), "--train-only"]
+                self._gpu(train, clock, onetime=True)
+        self._gpu([*base, "--shard", f"{worker}/{workers}"], clock)
+
+    def _gpu(self, args: list[str], clock: _Clock, onetime: bool = False) -> None:
+        """One `r4r` command that uses the GPU: through `--gpu-run`, else in this process. Its
+        wall time counts as GPU time (`onetime`: a classifier trained once); the per-episode
+        seconds it prints (`episode N: ... (X s)`) are summed apart, without model loading."""
+
+        began = time.perf_counter()
+        if self.gpu_run:
+            inner = shlex.join([sys.executable, "-c", "from r4r.cli import main; main()", *args])
+            exports = " ".join(
+                f"{k}={shlex.quote(v)}"
+                for k, v in os.environ.items()
+                if k in ("PYTHONPATH", "R4R_PRIORS", "OMP_NUM_THREADS", "HF_HOME", "TORCH_HOME")
+            )
+            line = f"cd {shlex.quote(str(Path.cwd()))} && env {exports} {inner}"
+            with subprocess.Popen(
+                [*shlex.split(self.gpu_run), line], stdout=subprocess.PIPE, text=True
+            ) as proc:
+                assert proc.stdout is not None
+                for text in proc.stdout:
+                    print(text, end="", flush=True)
+                    found = EPISODE_SECONDS.match(text.strip())
+                    if found:
+                        key = "episode_gpu_wall"
+                        clock.extra[key] = round(
+                            float(clock.extra.get(key, 0.0)) + float(found[1]), 3
+                        )
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, line)
+        else:
+            from r4r.cli import Command
+
+            tyro.cli(Command, args=args).run()
+        took = time.perf_counter() - began
+        if onetime:
+            clock.extra["onetime_gpu_wall"] = round(
+                float(clock.extra.get("onetime_gpu_wall", 0.0)) + took, 2
+            )
+        else:
+            clock.gpu_wall += took
+
+
+EPISODE_SECONDS = re.compile(r"^episode \d+: .*\((\d+(?:\.\d+)?) s\)$")
+
+
+def _target(out: Path, root: Path) -> Path:
+    return out / root.parent.parent.name / root.name
+
+
+def output_parts(root: Path, selection: list[int], out: Path) -> list[tuple[Path, list[int]]]:
+    """The output parts of a selection: one, unless priors groups bring their own robot
+    description (a dataset mixing robots: their columns differ, so they cannot share a shard).
+    Then each such group's episodes go to `out/group-<name>` (its own LeRobot twin after
+    `r4r merge`), the rest to `out`."""
+
+    from r4r.data.lerobot import _groups, _root
+
+    priors = _root(root).priors
+    own = {g for g, block in priors.groups.items() if "description" in block}
+    if not own:
+        return [(out, selection)]
+    episodes, names = _groups(root)
+    group = dict(zip(episodes.tolist(), names, strict=True))
+    parts: dict[str | None, list[int]] = {}
+    for e in selection:
+        g = group.get(e)
+        parts.setdefault(g if g in own else None, []).append(e)
+    return [
+        (out if g is None else out / f"group-{g}", eps)
+        for g, eps in sorted(parts.items(), key=lambda kv: (kv[0] is not None, kv[0] or ""))
+    ]
+
+
+def _steps_json(steps: Steps) -> dict[str, object]:
+    return {
+        "config": steps.key,
+        "correct": [c.camera for c in steps.correct],
+        "check": steps.check,
+        "sync_windows": steps.sync_windows,
+        "frozen": steps.frozen,
+        "nan_cameras": list(steps.nan_cameras),
+    }
+
+
+def _episodes_of(path: Path) -> list[dict[str, object]]:
+    from r4r.reconstruction import read_summary
+
+    return read_summary(path) if path.exists() else []
+
+
+def nan_cameras(path: Path, cameras: tuple[str, ...]) -> None:
+    """Rewrite a shard with `cameras` NaN in every frame (pose, intrinsics, distortion) and
+    marked `not calibrated` in each episode's record (`nan_cameras`); a shard whose records
+    are all marked is skipped."""
+
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from r4r.output import LAYOUT_KEY
+    from r4r.reconstruction import write_shard
+
+    records = _episodes_of(path)
+    if all(r.get("nan_cameras") == list(cameras) for r in records):
+        return
+    table = pq.read_table(path)
+    for camera in cameras:
+        for part in ("pose", "intrinsics", "distortion"):
+            column = f"observation.camera.{camera}.{part}"
+            if column not in table.column_names:
+                continue
+            kind = table.schema.field(column).type
+            size = kind.list_size
+            values = pa.array(np.full(table.num_rows * size, np.nan), kind.value_type)
+            nan = pa.FixedSizeListArray.from_arrays(values, size)
+            table = table.set_column(table.column_names.index(column), column, nan)
+    for r in records:
+        r["nan_cameras"] = list(cameras)
+        if "cameras" in r:
+            r["cameras"] = {
+                n: "not calibrated" if n in cameras else v for n, v in r["cameras"].items()
+            }
+            r["uncalibrated"] = sorted({*r.get("uncalibrated", []), *cameras} & set(r["cameras"]))
+    layout = (pq.read_schema(path).metadata or {}).get(LAYOUT_KEY)
+    write_shard(path, [table], records, None if layout is None else layout.decode())
+
+
+def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool) -> None:
+    """`r4r check` on one shard's episodes into `checks-<k>.parquet` beside it (skipped once
+    written)."""
+
+    from r4r.checks import windows
+    from r4r.checks.episode import CheckConfig, check_episode, episode_sync
+    from r4r.checks.eval import write_rows
+    from r4r.checks.scene import scenes_from_shard
+    from r4r.data.lerobot import frame_rate
+
+    out = path.with_name(path.name.replace("shard-", "checks-"))
+    if out.exists() or not path.exists():
+        return
+    config, fps, rows = CheckConfig(), frame_rate(root), []
+    for scene in scenes_from_shard(path, None, dataset):
+        try:
+            found = check_episode(scene, root, fps, config)
+            _, bad = episode_sync(found, config)
+            if bad and sync_windows:
+                found.append(windows.check(scene, root, fps))
+        except Exception as error:  # one bad episode must not stop the others
+            print(f"episode {scene.episode}: check failed: {type(error).__name__}: {error}")
+            continue
+        rows += found
+    write_rows(rows, out)
+
+
+def frozen_shard(dataset: str, root: Path, path: Path) -> None:
+    """The frozen-state check (`r4r.checks.frozen.check_row`, the row `r4r check` adds) of one
+    shard's reconstructed episodes into `frozen-<k>.parquet`, in the check table's columns
+    (skipped once written)."""
+
+    from r4r.checks.eval import write_rows
+    from r4r.checks.frozen import check_row
+
+    out = path.with_name(path.name.replace("shard-", "frozen-"))
+    if out.exists() or not path.exists():
+        return
+    rows = [
+        check_row(root, int(r["episode"]), dataset) for r in _episodes_of(path) if "error" not in r
+    ]
+    write_rows(rows, out)
+
+
+def finalize(root: Path, target: Path, selection: list[int], size: int, steps: Steps) -> None:
+    """Gather the shards' checks (`checks.parquet`, which `r4r merge` reads), frozen flags,
+    one flag row per episode (`flags.parquet`) and the measured cost (`production.json`). Says
+    which shards are missing instead when the run is not complete."""
+
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync
+    from r4r.data.lerobot import _root
+    from r4r.reconstruction import shard_path, shards
+
+    expected = [shard_path(target, k) for k in shards(selection, size)]
+    missing = [p.name for p in expected if not p.exists()]
+    if missing:
+        print(f"finalize: {len(missing)} of {len(expected)} shards missing ({missing[:5]} ...)")
+        return
+    # One check table, as `r4r check` writes it (sync, camera and frozen rows): `r4r merge`
+    # reads it into `meta/r4r.json` and marks sync-flagged and frozen episodes not valid
+    parts = sorted([*target.glob("checks-*.parquet"), *target.glob("frozen-*.parquet")])
+    tables = [t for t in (pq.read_table(p) for p in parts) if t.num_rows]
+    if tables:
+        pq.write_table(pa.concat_tables(tables), target / "checks.parquet")
+    checks: dict[int, list[dict]] = {}
+    if (target / "checks.parquet").exists():
+        for row in pq.read_table(target / "checks.parquet").to_pylist():
+            checks.setdefault(int(row["episode"]), []).append(row)
+    keying = _keying(root)
+    flags, seconds = [], []
+    for path in expected:
+        for r in _episodes_of(path):
+            number = int(r["episode"])
+            setup = keying(number)
+            found = checks.get(number) or []
+            sync = [c for c in found if c["method"] != "frozen"]
+            rho, flagged = episode_sync(sync, CheckConfig()) if sync else (float("nan"), None)
+            corrections = r.get("corrections") or {}
+            flags.append(
+                {
+                    "episode": number,
+                    "route": r.get("route", "failed"),
+                    "error": r.get("error"),
+                    "uncalibrated": ",".join(
+                        n for n, v in (r.get("cameras") or {}).items() if v == "not calibrated"
+                    ),
+                    "fit_flagged": bool(r.get("flagged")),
+                    "setup": setup[0],
+                    "fallback": setup[1],
+                    "sync_rho": None if not np.isfinite(rho) else round(float(rho), 3),
+                    "sync_flagged": flagged,
+                    "frozen": episode_frozen(found),
+                    "corrected": ",".join(
+                        c
+                        for c, v in corrections.items()
+                        if isinstance(v, dict) and v.get("applied")
+                    ),
+                }
+            )
+            seconds.append(float(r.get("seconds", 0.0)))
+    pq.write_table(pa.Table.from_pylist(flags), target / "flags.parquet")
+    logs = [
+        rec for p in sorted(target.glob("produce-*-of-*.json")) for rec in json.loads(p.read_text())
+    ]
+    done = sum(rec["episodes"] for rec in logs) or 1
+    cpu = sum(s["cpu"] for rec in logs for s in rec["seconds"].values())
+    wall = sum(s["wall"] for rec in logs for s in rec["seconds"].values())
+    threads = max((int(rec.get("threads", 1)) for rec in logs), default=1)
+    gpu = sum(s["gpu_wall"] for rec in logs for s in rec["seconds"].values())
+    gpu_episodes = sum(
+        float(s.get("episode_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
+    )
+    onetime = sum(
+        float(s.get("onetime_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
+    )
+    by_step = {s: round(sum(rec["seconds"][s]["cpu"] for rec in logs) / done, 3) for s in STEPS}
+    tables = _root(root).tables
+    total = tables.total_episodes
+    hours = tables.info.get("total_frames", 0) / tables.fps / 3600
+    report = {
+        "dataset": f"{root.parent.parent.name}/{root.name}",
+        "episodes": len(flags),
+        "of": total,
+        "hours": round(hours, 4),
+        "steps": _steps_json(steps),
+        "routes": _count(f["route"] for f in flags),
+        "failed": sum(f["error"] is not None for f in flags),
+        "with_nan_camera": sum(bool(f["uncalibrated"]) for f in flags),
+        "sync_flagged": sum(bool(f["sync_flagged"]) for f in flags),
+        "frozen": sum(bool(f["frozen"]) for f in flags),
+        "corrected": sum(bool(f["corrected"]) for f in flags),
+        "fallback": sum(bool(f["fallback"]) for f in flags),
+        "cpu_s_per_episode": round(cpu / done, 3),
+        "cpu_s_per_episode_by_step": by_step,
+        # GPU steps' wall per episode, model loading included (an upper bound at small samples)
+        "gpu_s_per_episode": round(gpu / done, 3),
+        # the per-episode seconds the GPU steps print (no model loading)
+        "gpu_s_per_episode_marginal": round(gpu_episodes / done, 3),
+        "onetime_gpu_s": round(onetime, 1),
+        "wall_s_per_episode_reconstruct": round(float(np.mean(seconds)) if seconds else 0.0, 3),
+        "projected_cpu_h": round(cpu / done * total / 3600, 2),
+        # wall of one process per episode (all steps, GPU waits included), at `threads` threads
+        "wall_s_per_episode": round(wall / done, 3),
+        "threads": threads,
+        "projected_process_h": round(wall / done * total / 3600, 2),
+        "projected_gpu_h": round(gpu / done * total / 3600, 3),
+        "projected_gpu_h_marginal": round(gpu_episodes / done * total / 3600, 3),
+    }
+    (target / "production.json").write_text(json.dumps(report, indent=1))
+    print(json.dumps(report))
+
+
+def _keying(root: Path) -> Callable[[int], tuple[str, str]]:
+    """Per episode: its setup keys (`station`, `station.<camera>` of the episodes table) and,
+    when one of them has no block in the priors' `stations` or the table keys episodes but not
+    this one, the fallback it took (dataset-level values: a new or unknown unit, an unassigned
+    episode)."""
+
+    import pyarrow.parquet as pq
+
+    from r4r.data.lerobot import _root
+    from r4r.data.priors import episode_table_path, load_episode_record
+
+    stations = _root(root).priors.stations
+    path = episode_table_path(root)
+    keyed = path.exists() and any(
+        c == "station" or c.startswith("station.") for c in pq.read_schema(path).names
+    )
+
+    def of(number: int) -> tuple[str, str]:
+        if not keyed:
+            return "", ""
+        record = load_episode_record(root, number)
+        keys = {} if record is None else dict(record.camera_stations)
+        if record is not None and record.station is not None:
+            keys["*"] = record.station
+        if not keys:
+            return "", "unkeyed: dataset-level values"
+        text = ",".join(f"{c}={k}" for c, k in sorted(keys.items()))
+        missing = sorted(f"{c}={k}" for c, k in keys.items() if k not in stations)
+        return text, "" if not missing else "no station block: " + ",".join(missing)
+
+    return of
+
+
+def _count(values: Iterator[str] | list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for v in values:
+        out[str(v)] = out.get(str(v), 0) + 1
+    return out

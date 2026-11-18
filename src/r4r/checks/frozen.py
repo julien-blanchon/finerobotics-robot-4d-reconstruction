@@ -18,9 +18,10 @@ calibrated hours, the episode is wrong. The check needs no reconstruction and no
 
 An episode is **frozen** when every arm's spread is under `arm_spread` while the video changes
 and nothing else recorded moves. An arm state that is exactly constant (spread 0, a stale record)
-needs only `stale_pairs` changing pairs: a short motion in a corner of the view changes few. One still arm of a bimanual robot is ordinary (one-arm tasks):
-it is listed (`still_arms`), not flagged. An episode whose arms and video are both still is
-idle. Without a detected end effector, every mapped joint counts as one arm (`state`).
+needs only `stale_pairs` changing pairs: a short motion in a corner of the view changes few.
+One still arm of a bimanual robot is ordinary (one-arm tasks): it is listed (`still_arms`), not
+flagged. An episode whose arms and video are both still is idle. Without a detected end
+effector, every mapped joint counts as one arm (`state`).
 """
 
 from __future__ import annotations

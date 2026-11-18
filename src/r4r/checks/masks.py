@@ -28,7 +28,7 @@ A cheap automatic stand-in for clicked fingertips, run on every episode (`r4r pr
    Rows in the table of `r4r.checks.eval` (`score` higher = worse, `estimate_px` where the
    method is a pixel estimate). `docs/verification.md` ('Per-episode QA from robot masks')
    calibrates them against checked clicks and fixes the flag (`QaConfig.flag_px` on the
-   `flag_method` of the episode's worst scene camera).
+   `flag_method` of the episode's worst scene camera: `mask_m2d` over 3 px).
 
     python -m r4r.checks.masks select SHARD OUT.json [--dataset NAME]
     python -m r4r.checks.masks segment DATASET SELECTION.json OUT.npz [--prompt "robot arm"]
@@ -72,8 +72,10 @@ class QaConfig:
     # click error, docs/verification.md; on: diagnostics)
     wrists: bool = False
     # The episode flag: its worst scene camera's `flag_method` above `flag_px`
-    flag_method: str = "mask_distal"
-    flag_px: float = 6.0
+    # (calibration 2026-11-18, docs/verification.md: mask → drawn distance; at 3 px it flags 88 %
+    # of the episodes whose clicks are > 100 px off, 70 % of those > 50 px, 57 % of > 30 px)
+    flag_method: str = "mask_m2d"
+    flag_px: float = 3.0
 
 
 def _effectors_in_view(scene: Scene, view: View, t: int, margin: float) -> np.ndarray:

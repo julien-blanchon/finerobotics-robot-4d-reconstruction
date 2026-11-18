@@ -83,6 +83,10 @@ class LightConfig:
     # The fit check flags an episode whose median epipolar distance exceeds this (pixels;
     # DROID's 320×180 exteriors: 4-19 px where the record fits, 36 px on episode 1000)
     flag: float = 25.0
+    # The fit check's statistic: this quantile of the distances (0.5: the median). A lower one
+    # with a higher `flag` keeps the verdict when about half the matches are wrong (DROID,
+    # `check`)
+    check_quantile: float = 0.5
     bundle: BundleConfig = field(
         default_factory=lambda: BundleConfig(cauchy=0.01, lm=LMConfig(rounds=2, iterations=15))
     )
@@ -281,6 +285,7 @@ def check(
     intrinsics: Tensor[[int, *Mat3x3]],
     lens: Lens[int] | None,
     static: Tensor[[int]],
+    quantile: float = 0.5,
 ) -> FitCheck:
     """The fit check (module doc): the epipolar distance of each verified match under the held
     poses `world_from_view` (per view), in the image where it is smaller,
@@ -288,7 +293,12 @@ def check(
     of the relative pose `b_from_a`, `x` normalised coordinates (a near camera magnifies the
     far one's pixel noise: the smaller side measures the geometry); its median over the
     matches between two `static` cameras when there are some (verified over all moments at
-    once), else over all."""
+    once), else over all; `quantile` instead of the median when given.
+
+    The median is not robust on DROID's exteriors: their pair has 13-60 matches, often half of
+    them wrong (30-130 px off the record and as far off the light-solved poses), so the median
+    sits between the two modes and a decode difference of 1-2 grey levels moves it from 8 to
+    87 px (episode 63691). Its 25 % quantile stays at the right matches."""
 
     camera_a, camera_b = view_camera[links.view_a], view_camera[links.view_b]
     both = static[camera_a] & static[camera_b]
@@ -313,7 +323,8 @@ def check(
     pixels = pixels[torch.isfinite(pixels)]
     if not len(pixels):
         return FitCheck(math.nan, 0)
-    return FitCheck(float(pixels.median()), len(pixels))
+    value = pixels.median() if quantile == 0.5 else pixels.quantile(quantile)
+    return FitCheck(float(value), len(pixels))
 
 
 def _normalised[K: IntVar](

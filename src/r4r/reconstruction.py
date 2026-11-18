@@ -179,7 +179,9 @@ def keyframe_episode[C: IntVar, T: IntVar](
 
     def checked_at(poses: Tensor[[C, T, *Mat4x4]]) -> light.FitCheck:
         at_views = rearrange(poses[:, steps], "c k i j -> (c k) i j")
-        return light.check(links, at_views, view_camera, intrinsics, lens, static)
+        return light.check(
+            links, at_views, view_camera, intrinsics, lens, static, config.check_quantile
+        )
 
     if checked:
         fit = checked_at(held)

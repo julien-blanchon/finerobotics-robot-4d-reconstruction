@@ -11,8 +11,8 @@ camera in `stations`, or a block without a pose and without a `fitted` record):
 3. `r4r silhouette` fits the camera on `samples` episodes and scores it on `held` others;
 4. the gate (`Gate`): held-out IoU and precision, optionally two arms seen (or one spread over
    the image), the per-episode scatter (pixels when `pass_scatter_px`, else cm), and with
-   `agree_px` a second fit on disjoint episodes that passes too and draws the workspace within
-   `agree_px` of the first;
+   `agree_px` a second fit on disjoint episodes that passes too and draws the dataset's
+   `workspace` box (where its grippers work, in the base frame) within `agree_px` of the first;
 5. a passing setup is written held (`stations.<setup>.cameras.<camera>`: ranges 2 cm / 2°,
    `scope: dataset`, the fitted bodies); a failing one is written as tried only (a `fitted`
    record with the reason and the rejected pose, no pose of its own), so its camera stays as
@@ -47,8 +47,7 @@ if TYPE_CHECKING:
 
     from r4r.produce import SetupContext
 
-# The workspace both arms reach, in the base frame (m): where `agree_px` compares the two fits
-WORKSPACE = ((0.1, 0.5), (-0.6, 0.0), (0.0, 0.35))
+type Box = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,8 +62,15 @@ class Gate:
     # Per-episode scatter: pixels when > 0, else cm
     pass_scatter_px: float = 0.0
     pass_scatter_cm: float = 3.0
-    # A second fit on disjoint episodes must pass and draw the workspace within this (0: none)
+    # A second fit on disjoint episodes must pass and draw `workspace` within this (0: none)
     agree_px: float = 0.0
+    # Where the grippers work, per dataset: (x, y, z) ranges in the base frame (m), the points
+    # `agree_px` compares (`workspace_gap`); required with `agree_px`
+    workspace: Box | None = None
+
+    def __post_init__(self) -> None:
+        if self.agree_px > 0 and self.workspace is None:
+            raise ValueError("gate: agree_px needs the dataset's workspace box")
 
     def reasons(self, fitted: dict[str, object]) -> list[str]:
         """Why a fit fails the gate (empty: it passes)."""
@@ -109,7 +115,10 @@ class Options:
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
         raw = dict(raw)
-        gate = Gate(**raw.pop("gate", {}))  # type: ignore[arg-type]
+        gate = dict(raw.pop("gate", {}))  # type: ignore[call-overload]
+        if gate.get("workspace") is not None:
+            gate["workspace"] = tuple(tuple(map(float, r)) for r in gate["workspace"])
+        gate = Gate(**gate)  # type: ignore[arg-type]
         return cls(gate=gate, **raw)  # type: ignore[arg-type]
 
 
@@ -269,10 +278,13 @@ def _decide(
             reasons.append("second sample: no fit")
         else:
             other = second["cameras"][camera]  # type: ignore[index]
-            gap = workspace_gap(values, other)
-            fitted["second_gap_px"] = round(gap, 2)
+            gap = workspace_gap(values, other, o.gate.workspace)  # type: ignore[arg-type]
+            fitted["second_gap_px"] = None if gap != gap else round(gap, 2)
+            fitted["second"] = {
+                k: other[k] for k in ("position", "orientation", "focal") if k in other
+            }
             reasons += [f"second sample: {r}" for r in o.gate.reasons(other["fitted"])]
-            if gap > o.gate.agree_px:
+            if not gap <= o.gate.agree_px:  # NaN: no workspace point in front of both
                 reasons.append(f"second sample {gap:.1f} px apart > {o.gate.agree_px}")
     fitted |= {"from": "r4r produce silhouette", "cli_flagged": fitted.get("flagged"),
                "flagged": bool(reasons), "gate": gate_text}  # fmt: skip
@@ -297,17 +309,24 @@ def _write(root: Path, name: str, camera: str, record: dict[str, object]) -> Non
     print(f"{name}: {camera} {verdict}")
 
 
-def workspace_gap(a: dict[str, object], b: dict[str, object]) -> float:
-    """Median pixel distance between two cameras' images of a grid over the workspace."""
+def workspace_gap(a: dict[str, object], b: dict[str, object], box: Box) -> float:
+    """Median pixel distance between two cameras' images of a grid over the `box` (5 × 7 × 4
+    points), over the points at least 5 cm in front of both (NaN when none is)."""
 
     import numpy as np
 
-    axes = [np.linspace(lo, hi, n) for (lo, hi), n in zip(WORKSPACE, (5, 7, 4), strict=True)]
+    axes = [np.linspace(lo, hi, n) for (lo, hi), n in zip(box, (5, 7, 4), strict=True)]
     grid = np.stack(np.meshgrid(*axes), -1).reshape(-1, 3)
-    return float(np.median(np.linalg.norm(_pixels(a, grid) - _pixels(b, grid), axis=1)))
+    (ua, za), (ub, zb) = _pixels(a, grid), _pixels(b, grid)
+    seen = (za > 0.05) & (zb > 0.05)
+    if not seen.any():
+        return float("nan")
+    return float(np.median(np.linalg.norm(ua[seen] - ub[seen], axis=1)))
 
 
-def _pixels(camera: dict[str, object], points: np.ndarray) -> np.ndarray:
+def _pixels(camera: dict[str, object], points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Centred pixels of `points` and their depths."""
+
     import numpy as np
 
     w, x, y, z = np.asarray(camera["orientation"], float) / np.linalg.norm(camera["orientation"])  # type: ignore[arg-type]
@@ -317,7 +336,8 @@ def _pixels(camera: dict[str, object], points: np.ndarray) -> np.ndarray:
         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
     ])  # fmt: skip
     local = (points - np.asarray(camera["position"], float)) @ rotation
-    return float(camera["focal"]) * local[:, :2] / local[:, 2:3]  # type: ignore[arg-type]
+    depth = local[:, 2]
+    return float(camera["focal"]) * local[:, :2] / depth[:, None], depth  # type: ignore[arg-type]
 
 
 def _gate_text(o: Options) -> str:
@@ -331,7 +351,7 @@ def _gate_text(o: Options) -> str:
         else f"scatter <= {g.pass_scatter_cm} cm"
     )
     if g.agree_px > 0:
-        parts.append(f"second sample passing and within {g.agree_px} px")
+        parts.append(f"second sample passing and within {g.agree_px} px over {g.workspace}")
     return ", ".join(parts) + (f" ({o.note})" if o.note else "")
 
 

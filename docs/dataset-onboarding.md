@@ -491,6 +491,15 @@ independently of the solve (CPU, ~0.2–2 s per episode; `src/r4r/checks/`). It 
   not drive its video. This happens with a state from another episode, streams out of step, or
   a wrong lag. Static cameras on fixed arms separate cleanly; head cameras on humanoids and
   mobile bases less so.
+- **Frozen arm state** (flag, `r4r.checks.frozen`). Every arm's recorded joints spread less than
+  0.005 rad or m over the episode while one camera's video changes and nothing else recorded
+  moves (head, torso, base). Such an episode draws a still arm. RoboMIND ur5e-real has 89 % of
+  its episodes like this. `r4r check --frozen` runs this check alone on a random sample, with no
+  shards needed.
+- **Verdict.** `r4r merge` writes `valid: false` for an episode that is sync-flagged or frozen,
+  and `valid: null` when `r4r check` did not run. Calibration covers setups, not episodes: a
+  calibrated setup can still hold invalid episodes. Run `r4r check` before any whole-dataset
+  merge, and before drawing "unseen" episodes for a report.
 - **Camera error estimate** (reported, not a flag). It is the 2D shift that best puts the drawn
   robot's outline on the image's edges, or its moving silhouette on the image change. It finds
   a camera 30+ px off with AUC ~0.85 against clicked fingertips. It misses errors that sit only
@@ -498,6 +507,12 @@ independently of the solve (CPU, ~0.2–2 s per episode; `src/r4r/checks/`). It 
   a verdict, and never as a correction: the shift does not reduce held-out click error.
 
 Numbers and what failed: [verification](verification.md#automatic-per-episode-checks-2026-11-16).
+
+**First and last frames.** r4r never fits, chooses or scores an episode's first or last frame,
+because some deliveries record them wrong. This covers calibration, frame choices, click targets
+and checks. Every command takes its frames from `r4r.data.episode.usable_steps` /
+`spread_steps`; new code that picks frames must use them too. The reconstruction still writes
+both frames.
 
 ### Per-episode camera rotation: `r4r correct`
 

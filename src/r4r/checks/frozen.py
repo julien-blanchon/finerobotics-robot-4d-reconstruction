@@ -17,7 +17,8 @@ calibrated hours, the episode is wrong. The check needs no reconstruction and no
   (a robot driving with its arms parked).
 
 An episode is **frozen** when every arm's spread is under `arm_spread` while the video changes
-and nothing else recorded moves. One still arm of a bimanual robot is ordinary (one-arm tasks):
+and nothing else recorded moves. An arm state that is exactly constant (spread 0, a stale record)
+needs only `stale_pairs` changing pairs: a short motion in a corner of the view changes few. One still arm of a bimanual robot is ordinary (one-arm tasks):
 it is listed (`still_arms`), not flagged. An episode whose arms and video are both still is
 idle. Without a detected end effector, every mapped joint counts as one arm (`state`).
 """
@@ -48,6 +49,10 @@ class FrozenConfig:
     # change, and the share of pairs that must change
     video_change: float = 2.0
     changing_share: float = 0.5
+    # Arms whose state is exactly constant (spread 0: a stale record; a real arm at rest still
+    # reads encoder noise) need only this many changing pairs: a short reach in a corner of the
+    # view changes few of them (RoboMIND ur5e-real 4947, 11301, 19604: 3-4 of 11)
+    stale_pairs: int = 2
     # Timesteps sampled for the video
     frames: int = 12
     # Recorded base travel (metres, any axis) that counts as the base moving
@@ -111,10 +116,11 @@ def verdict(
     """The episode's flags from its arms' spreads, its video changes and whether anything else
     recorded (other joints, the base) moves."""
 
-    moving_video = bool(
-        len(changes) > 0 and np.mean(changes > config.video_change) >= config.changing_share
-    )
+    changing = changes > config.video_change
+    moving_video = bool(len(changes) > 0 and np.mean(changing) >= config.changing_share)
     still = sorted(a for a, s in spreads.items() if np.isfinite(s) and s < config.arm_spread)
+    stale = bool(spreads) and all(s == 0.0 for s in spreads.values())
+    moving_video |= stale and int(np.count_nonzero(changing)) >= config.stale_pairs
     return {
         "video_change": float(np.median(changes)) if len(changes) else float("nan"),
         "video_moves": moving_video,

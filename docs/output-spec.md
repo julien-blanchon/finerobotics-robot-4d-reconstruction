@@ -208,7 +208,8 @@ Quality and provenance, not features. The file can be dropped later.
 - **Per episode, `valid`**: `false` when `checks.sync_flagged` or `checks.frozen` is true. The
   episode's columns are still written, but its drawn robot does not follow its video: a state
   out of step with the video, or a still arm. `true` when both checks ran and passed. `null`
-  when `r4r check` did not run, which means unchecked, not valid.
+  when `r4r check` did not run, or found no calibrated camera to measure sync on: unchecked, not
+  valid.
 
 - **Per episode, `corrections`** (`null` unless `r4r correct` ran before the merge): per
   corrected camera, `degrees` (the rotation found from the robot parts in its images), `parts`

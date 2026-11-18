@@ -437,14 +437,15 @@ def _write_side_file(
 
 def valid(checks: JsonObject | None) -> bool | None:
     """An episode's verdict from its `r4r check` results: False when its state does not drive
-    its video (`sync_flagged`) or its arm state is frozen, True when neither, None when the
-    checks did not run (or the frozen check could not)."""
+    its video (`sync_flagged`) or its arm state is frozen, True when both checks ran and
+    passed, None otherwise (not checked; no calibrated camera to measure sync on)."""
 
     if checks is None:
         return None
     if checks.get("sync_flagged") or checks.get("frozen"):
         return False
-    return None if checks.get("frozen") is None else True
+    ran = checks.get("frozen") is not None and checks.get("sync_rho") is not None
+    return True if ran else None
 
 
 def _commit() -> str | None:

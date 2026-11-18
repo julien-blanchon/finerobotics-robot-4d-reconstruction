@@ -91,7 +91,9 @@ def surfaces(model: mujoco.MjModel, limit: int | None = MAX_FACES) -> list[Surfa
 
 
 def _mesh(model: mujoco.MjModel, geom: int) -> tuple[np.ndarray, np.ndarray] | None:
-    kind = model.geom_type[geom]
+    # A plain int: `np.int32 in (mjtGeom.X, ...)` is False (the enum's `==` with a numpy
+    # scalar on the right), which silently dropped every sphere, capsule and cylinder
+    kind = int(model.geom_type[geom])
     if kind == mujoco.mjtGeom.mjGEOM_MESH:
         mesh = int(model.geom_dataid[geom])
         va, vn = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
@@ -207,8 +209,12 @@ def draw(
         ok = visible(local)[faces].all(1)
         polygons = np.round(pixel[faces[ok]] * 4).astype(np.int32)  # 2 bits of sub-pixel
         near = (np.abs(polygons[..., 0]) < 16 * width).all(1)
-        if near.any():
-            cv2.fillPoly(layer, list(polygons[near]), _colour(body), cv2.LINE_AA, shift=2)
+        # One triangle per call: `fillPoly` given them all fills by parity, so the front and
+        # back faces of a closed mesh cancel and convex colliders came out hollow or as a
+        # lattice (PrimeBot's grippers looked missing)
+        colour = _colour(body)
+        for triangle in polygons[near]:
+            cv2.fillConvexPoly(layer, triangle, colour, cv2.LINE_AA, shift=2)
     out = cv2.addWeighted(layer, ALPHA, image, 1 - ALPHA, 0)
     for body in frames:
         pose = camera_from_world @ world_from_body[body]

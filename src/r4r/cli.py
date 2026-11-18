@@ -2636,6 +2636,8 @@ class Correct:
     device: str = "cuda"
     # Largest rotation applied (degrees)
     max_rotation: float = 6.0
+    # Smallest rotation applied (degrees): smaller corrections are left out (0: none)
+    min_rotation: float = 0.0
     # Compute and report, without rewriting the shards
     dry_run: bool = False
     # This worker's part, `i/n`: it corrects the shards k (`shard-k.parquet`) with k mod n = i.
@@ -2677,7 +2679,7 @@ class Correct:
         shards = sorted(target.glob("shard-*.parquet"))
         if not shards:
             raise SystemExit(f"no shards in {target}: run r4r reconstruct first")
-        config = parts.PartsConfig(max_rotation=self.max_rotation)
+        config = parts.PartsConfig(max_rotation=self.max_rotation, min_rotation=self.min_rotation)
         held = {s: pq.read_schema(s).metadata or {} for s in shards}
         records = {s: json.loads(m.get(EPISODES_KEY, b"[]")) for s, m in held.items()}
         done = {s: [int(r["episode"]) for r in rs if "error" not in r] for s, rs in records.items()}

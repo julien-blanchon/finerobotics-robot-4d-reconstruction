@@ -16,7 +16,8 @@ image itself says where the robot's parts are:
    each body's drawn centroid onto its shifted pixel, Gauss-Newton with a Huber loss (one cell)
    and priors of `rotation_prior` (degrees) and `translation_prior` (metres, i.e. rotation only).
 4. *Gate*: applied only with at least `min_parts` part offsets over `min_frames` frames and a
-   rotation of at most `max_rotation` degrees; otherwise the camera stays as reconstructed.
+   rotation of at most `max_rotation` (and at least `min_rotation`) degrees; otherwise the camera
+   stays as reconstructed.
 
 Measured on G1 top_head (docs/verification.md, "Per-episode top_head correction"); on simulated
 data the same part offsets reach 2-5 px. Ref: Oquab et al., DINOv2, arXiv:2304.07193.
@@ -56,6 +57,9 @@ class PartsConfig:
     rotation_prior: float = 8.0  # degrees
     translation_prior: float = 0.002  # metres
     max_rotation: float = 6.0  # degrees: larger corrections are not applied
+    # degrees: smaller corrections are not applied (ActionNet T1: the part offsets' noise is
+    # ~3 deg, so small corrections add error; 0 applies every correction)
+    min_rotation: float = 0.0
     min_parts: int = 12
     min_frames: int = 4
 
@@ -341,6 +345,8 @@ def gate(
         return degrees, False, f"too few parts ({parts} on {frames} frames)"
     if degrees > config.max_rotation:
         return degrees, False, f"rotation {degrees:.1f} deg > {config.max_rotation}"
+    if degrees < config.min_rotation:
+        return degrees, False, f"rotation {degrees:.1f} deg < {config.min_rotation}"
     return degrees, True, ""
 
 

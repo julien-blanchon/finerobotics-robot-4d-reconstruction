@@ -138,6 +138,9 @@ class SilhouetteConfig:
     free_body: str = ""
     prior_body_position: float = 0.15
     prior_body_deg: float = 15.0
+    # Weight of the body and tool priors (kept when the camera's departure prior is off, as for
+    # seedless `grid` starts)
+    prior_body_weight: float = 0.05
     lr_body: float = 0.002
     # A body (name) whose subtree slides along the body's own z by a fitted offset per setup
     # (a gripper's distance from the flange), the offset's bound and prior (m), learning rate
@@ -825,7 +828,7 @@ def _descend(
             spread = spread + (body[0].norm(dim=-1) / math.radians(config.prior_body_deg)) ** 2
         if slide is not None and fit_tool:
             spread = spread + (tool() / config.prior_tool) ** 2  # type: ignore[operator]
-        return config.prior_weight * spread
+        return config.prior_body_weight * spread
 
     def camera() -> tuple[Tensor, Tensor, Tensor]:
         rotation = rotation0 @ se3.so3_exp(turn).mT
@@ -922,8 +925,10 @@ def render(
         pixel = (local @ intrinsics.T)[:, :2] / np.maximum(local[:, 2:3], 1e-6)
         polygons = np.round(pixel[faces[ok]] * 4).astype(np.int64)
         near = (np.abs(polygons) < 8 * max(width, height) * 4).all((1, 2))
-        if near.any():
-            cv2.fillPoly(out, list(polygons[near].astype(np.int32)), 255, shift=2)
+        # One triangle per call: `fillPoly` given them all fills by parity, so a closed
+        # mesh's front and back faces cancel and the silhouette came out hollow (a lattice)
+        for triangle in polygons[near].astype(np.int32):
+            cv2.fillConvexPoly(out, triangle, 255, shift=2)
     return out
 
 

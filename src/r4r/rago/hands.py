@@ -1,7 +1,8 @@
 """Batched SAM 3 instance centroids for the setup stage `hand_rotation` (`r4r.setup_hands`).
 
-Runs in the SAM 3 environment (`$R4R_SAM3_PYTHON`; `transformers` is not an r4r dependency), on
-a GPU (bf16 where the GPU has it, else fp32), else on the CPU (fp32). One process loads the model once and works through a whole selection:
+Runs in the SAM 3 environment (`$R4R_SAM3_PYTHON`; `transformers` is not an r4r dependency), on a
+GPU (bf16 where the GPU has it, else fp32), else on the CPU (fp32). One process loads the model
+once and works through a whole selection:
 
 - frames are decoded by `workers` DataLoader processes (each seeks to the frames it needs,
   `r4r.data.lerobot.keyframes`), prefetched and pinned, so decoding overlaps the GPU;

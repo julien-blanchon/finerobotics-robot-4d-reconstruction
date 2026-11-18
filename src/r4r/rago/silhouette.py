@@ -922,8 +922,10 @@ def render(
         pixel = (local @ intrinsics.T)[:, :2] / np.maximum(local[:, 2:3], 1e-6)
         polygons = np.round(pixel[faces[ok]] * 4).astype(np.int64)
         near = (np.abs(polygons) < 8 * max(width, height) * 4).all((1, 2))
-        if near.any():
-            cv2.fillPoly(out, list(polygons[near].astype(np.int32)), 255, shift=2)
+        # One triangle per call: `fillPoly` given them all fills by parity, so a closed
+        # mesh's front and back faces cancel and the silhouette came out hollow (a lattice)
+        for triangle in polygons[near].astype(np.int32):
+            cv2.fillConvexPoly(out, triangle, 255, shift=2)
     return out
 
 

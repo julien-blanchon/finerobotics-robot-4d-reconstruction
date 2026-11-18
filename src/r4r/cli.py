@@ -1458,11 +1458,7 @@ class Reconstruct:
                 checked,
                 LightConfig(
                     **({} if priors.light_bursts is None else {"bursts": priors.light_bursts}),
-                    **(
-                        {}
-                        if priors.fit_check is None
-                        else dict(zip(("check_quantile", "flag"), priors.fit_check, strict=True))
-                    ),
+                    **({} if priors.fit_check is None else {"confirm": priors.fit_check}),
                 ),
                 {n: b.agreement for n, b in priors.bodies.items() if b.agreement},
             )

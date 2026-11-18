@@ -114,8 +114,9 @@ Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
-`fit_check: {"quantile": 0.25, "flag_px": 55, "notes": ...}` sets the fit check's statistic
-and threshold (default the median and `LightConfig.flag`).
+`fit_check: {"confirm_px": 15, "notes": ...}`: an episode the fit check flags keeps its records
+unless the light solve brings the check's matches closer by more than `confirm_px`
+(`LightConfig.confirm`, `rago.light.gain`; default: the flag alone frees them).
 
 `ee` defines each arm's end effector (`r4r.effectors`, docs/output-spec.md): `{"right":
 {"preset": "franka_hand", "body": "panda_hand", "position": [0, 0, 0.1034], "orientation": [1,
@@ -495,9 +496,8 @@ class DatasetPriors:
     # Bursts of frames per episode in the light route (`rago.light.LightConfig.bursts`; None: its
     # default)
     light_bursts: int | None = None
-    # The fit check's quantile and flag (pixels) (`LightConfig.check_quantile`, `flag`; None:
-    # its defaults)
-    fit_check: tuple[float, float] | None = None
+    # The fit check's confirmation (pixels; `LightConfig.confirm`; None: off)
+    fit_check: float | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -884,11 +884,12 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
     )
 
 
-def _fit_check(raw: JsonObject | None, where: str) -> tuple[float, float] | None:
+def _fit_check(raw: JsonObject | None, where: str) -> float | None:
     if raw is None:
         return None
-    raw = _checked(raw, frozenset({"quantile", "flag_px", "notes"}), f"{where}: fit_check")
-    return float(raw["quantile"]), float(raw["flag_px"])
+    return float(
+        _checked(raw, frozenset({"confirm_px", "notes"}), f"{where}: fit_check")["confirm_px"]
+    )
 
 
 def _point(raw: JsonObject, where: str) -> RobotPoint:

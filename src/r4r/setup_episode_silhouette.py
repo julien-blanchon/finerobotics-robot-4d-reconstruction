@@ -308,12 +308,16 @@ class Fitter:
         frames, h, w = distance.shape
         b = uv.shape[0]
         grid = torch.stack([uv[..., 0] / (w - 1) * 2 - 1, uv[..., 1] / (h - 1) * 2 - 1], -1)
-        d = torch.nn.functional.grid_sample(
-            distance[None].expand(b, -1, -1, -1).reshape(b * frames, 1, h, w).float(),
-            grid.reshape(b * frames, 1, -1, 2).float(),
-            align_corners=True,
-            padding_mode="border",
-        ).reshape(b, frames, -1).to(uv.dtype)
+        d = (
+            torch.nn.functional.grid_sample(
+                distance[None].expand(b, -1, -1, -1).reshape(b * frames, 1, h, w).float(),
+                grid.reshape(b * frames, 1, -1, 2).float(),
+                align_corners=True,
+                padding_mode="border",
+            )
+            .reshape(b, frames, -1)
+            .to(uv.dtype)
+        )
         inside = (uv[..., 0] >= 0) & (uv[..., 0] <= w - 1) & (uv[..., 1] >= 0)
         visible = front & inside & (uv[..., 1] <= h - 1)
         precision = (d.clamp(max=cap) * visible).sum((1, 2)) / visible.sum((1, 2)).clamp(min=1)

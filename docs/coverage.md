@@ -30,14 +30,14 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 ## Hours by kind and status
 
 <!-- coverage:begin -->
-| kind | passing | close | failing | unvalidated | blocked | not attempted | skipped (egocentric) | skipped (no robot or device) | total |
-|---|---|---|---|---|---|---|---|---|---|
-| robot real | 18,195 | 2,681 | 1,187 | 2,676 | 1,023 | 335 | 0 | 0 | 26,096 |
-| robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 33,354 |
-| UMI / handheld gripper | 2,137 | 0 | 0 | 11,362 | 0 | 5,803 | 0 | 0 | 19,302 |
-| egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
-| other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 53,245 | 2,681 | 1,187 | 14,176 | 1,321 | 6,142 | 137,625 | 8,437 | 224,815 |
+| kind | passing | close | failing | unvalidated | blocked | not attempted | skipped (user decision) | skipped (egocentric) | skipped (no robot or device) | total |
+|---|---|---|---|---|---|---|---|---|---|---|
+| robot real | 18,195 | 2,681 | 1,187 | 2,676 | 1,023 | 335 | 0 | 0 | 0 | 26,096 |
+| robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
+| UMI / handheld gripper | 2,137 | 9,011 | 0 | 2,351 | 0 | 5,798 | 4.8 | 0 | 0 | 19,302 |
+| egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
+| other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
+| **all** | 53,245 | 11,692 | 1,187 | 5,165 | 1,321 | 6,138 | 4.8 | 137,625 | 8,437 | 224,815 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -47,7 +47,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | syngrasp-1b | syngrasp-1b | robot sim | 11,292 | franka__panda | passing 11,292 |
 | hubego-100k | hubego-100k | egocentric human | 10,122 | — | skipped (egocentric) 10,122 |
 | egosuite | egosuite | egocentric human | 9,602 | — | skipped (egocentric) 9,602 |
-| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | unvalidated 9,011 |
+| realomni-10kh | realomni-10kh | UMI / handheld gripper | 9,011 | human_dual_hand_umi | close 9,011 |
 | rekadaily-10k | rekadaily-10k | egocentric human | 7,830 | — | skipped (egocentric) 7,830 |
 | rovid-x | rovid-x | other | 5,947 | — | skipped (no robot or device) 5,947 |
 | molmobot | molmobot | robot sim | 5,228 | franka__panda, rainbow__rby1 | passing 5,228 |
@@ -132,7 +132,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | petaldex | petaldex | robot real | 11 | tianji__marvin-wuji-hand | close 11 |
 | interndata-a1-real | interndata-a1 | robot real | 8.5 | agibot__g1 | unvalidated 8.5 |
 | vitra-teledata | vitra-teledata | robot real | 5.7 | realman__rm75-xhand | blocked 5.7 |
-| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_gripper | not attempted 4.8; skipped (no robot or device) 0.3 |
+| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_gripper | skipped (user decision) 4.8; skipped (no robot or device) 0.3 |
 | human-1m-100k | human-1m-100k, human-1m-100k-part2, human-1m-100k-part3, human-1m-100k-part4 | egocentric human | unknown (no meta) | — | skipped (egocentric) 0 |
 <!-- coverage:end -->
 
@@ -243,7 +243,7 @@ deform360's gripper roots (motion capture in a camera dome). Not UMI: wiyh and d
 |---|---|---|---|---|---|
 | fastumi single arm (186 h) | `rpy` (Rz Ry Rx); the intrinsic reading puts the camera 30 cm off the device with a 220 px focal | video 2 frames (100 ms) behind the record | one fisheye, 124.7 px; orientation within 9° over 4 episodes, translation ±8 cm | fast route, 12 episodes in 1.1 s | fresh own-finger clicks **4.4 px** (n 24, p90 8.8, all 24 checked ok) on 12 never-used episodes: mount orientation, lens, fingers and gripper mapping right; the trajectory is checked only by the fit's track residual (1.9 px), no second view |
 | hifi-umi-2k (2,137 h) | `rot6d_rows` (UMI's convention); columns put the camera 57 cm off with 220 px | none | four hand fisheyes, 113-120 px; orientation within 2-4°, translation 2-13 cm; rig 1.43 px on 3 episodes | fast route, 16 episodes in 2.8 s | jaws modelled (opening from `gripper_angle_rad`), camera translations fitted on 40 checked jaw-tip clicks; fresh checked cross-hand jaw-tip clicks **7.1 px** (n 15, 13 never-used episodes; before 21.3 px): **passing**; left gripper alone 7.5 px (n 56, 49 fresh episodes) |
-| realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | overlays on 6 never-used episodes: own fingertips on the real pads in 11 of 12 views; other hand within ~40 px; not validated (per-build lens first) |
+| realomni-10kh (9,011 h) | `quat_xyzw`; the fit puts the camera at the record's origin, on the URDF's `link_ca2`: the record is the gripper's base_link | video 1 frame behind | two wrist fisheyes; orientation within 1-3°, translation 0.2-1.7 cm; **focal bimodal** (~183 vs ~222 px, two gripper builds) | fast route with the delivered URDF (four-bar fingers from `gripper_m`) | lens build per episode and hand from the upstream camera_info (fx 198 / 240 px at 512) by the `lens_group` setup stage; lost poses NaN; fresh checked clicks: own fingertips 11.8 px (n 28), cross-hand **22.3 px** (n 11): **close** |
 
 <img src="assets/stills/umi-fastumi-show.jpg" alt="FastUMI never-used episode 18148: the box fingers drawn over the real fingers, open and closed" width="100%">
 
@@ -276,8 +276,8 @@ moved 7-12 cm, and the cross-hand jaw tips went from 21 to 7 px.
 1. HiFi: done (jaws, translations from checked jaw-tip clicks, 7.1 px fresh; `priors/onboarding/umi.md`).
 2. Static second view: hy-embodied tried (2026-11-18): one `cam_high` pose for the whole dataset
    fails on fresh clicks (27.2 px, n 22; setups differ): per-setup top camera next. Remaining:
-   soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), deform360 (dome), hy-embodied
-   (`cam_high`, if static). Then the shared-frame bimanual ones by cross-hand clicks:
+   soft-yubi-100h (`top`), diverseumi-sample100 (`exo`), hy-embodied (`cam_high`, if
+   static). deform360 (dome): skipped, user decision (2026-11-18). Then the shared-frame bimanual ones by cross-hand clicks:
    realomni-10kh (9,011 h), openneodata umi-dual (1,909 h), iumi (1,169 h).
 3. Hands recorded relative to their own start (FastUMI dual, vista-umi): the second hand's
    root as an episode-scope free body, solved per episode on the light route.

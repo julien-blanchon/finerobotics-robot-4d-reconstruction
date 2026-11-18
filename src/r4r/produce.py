@@ -11,7 +11,8 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
    directory; what fails its gate is recorded as tried and stays NaN or unapplied, so a later
    run does not try it again. A stage whose unit spans shards (a setup) runs once, under the
    lock, for the whole selection. `legged_odometry` only records each walking episode's
-   odometry outcome (the reconstruction computes the same odometry itself).
+   odometry outcome (the reconstruction computes the same odometry itself). `lens_group`
+   classifies each camera's lens build from a few frames (`r4r.setup_lens`).
 1. **reconstruct** (`r4r reconstruct --uncalibrated nan`): every episode by its route (fast,
    light); a camera its setup leaves uncalibrated is written NaN, an episode whose robot is not
    calibrated is recorded as failed with the reason.
@@ -85,6 +86,7 @@ SETUP_STAGES = {
     "silhouette": "r4r.setup_silhouette:produce_stage",
     "lag": "r4r.setup_lag:produce_stage",
     "legged_odometry": "r4r.odometry.setup:produce_stage",
+    "lens_group": "r4r.setup_lens:produce_stage",
 }
 
 

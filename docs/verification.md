@@ -1886,6 +1886,109 @@ a record only. Re-scored with blind-checked clicks in "Click audit" above: in sy
   (~0.5 at 10 episodes per pass), ~115 CPU-h, ~40 h wall per node at 6 workers (the GPU slot is
   idle > 95 % of that time).
 
+## Bad unseen episodes: what catches them, and how many are left (2026-11-18)
+
+The 2026-11-18 unseen-episode report drew eight episodes whose overlay is badly wrong. Archive
+with frames, sample results and scripts:
+`/e/project1/reformo/blanchon1/archives/unseen-bad-episodes-2026-11-18.tar` (`durable/`).
+
+**Diagnosis.**
+
+| episode | what is wrong | caught by | frame |
+|---|---|---|---|
+| AgiBot g1-cohort-04 49331 | The state does not drive the video. The drawn arms move, but elsewhere than the real ones, in every camera, wrists included. | `r4r check`: sync ρ +0.01, flagged; `--sync-windows`: no fit over 48 windows. The fit check also flagged it. | `frames/agibot-world__g1-cohort-04__ep49331_tophead_tile.jpg` |
+| AgiBot g2-cohort-02 11311 | Same: the drawn arms never sit on the real ones (supermarket, mobile). | `r4r check`: ρ +0.13, flagged; windows: no fit over 31 | `frames/agibot-world__g2-cohort-02__ep11311_tophead_tile.jpg` |
+| RoboMIND ur5e-real 9622, 10676, 21620 | Frozen arm state: spread exactly 0 while the arm moves in the video. | `r4r check --frozen` | `frames/robomind__ur5e-real__ep9622_tile.jpg` |
+| RoboMIND ur5e-real 4947, 11301, 19604 | The same stale record (spread 0.0), but a short reach in a corner of the view changes only 3-4 of 11 sampled frame pairs. | Missed: `--frozen` called them idle (video change 1.3-1.8, under 2). Caught after the fix below. | `frames/robomind__ur5e-real__ep4947_tile.jpg` |
+
+- *Ruled out for the AgiBot pair:*
+  - not a frozen state: the arms spread 1.6-1.8 rad;
+  - not a station or unit mix-up: single-setup datasets, held calibration;
+  - not `r4r correct`: G2 had none, and on G1 its 4.7° turns only top_head, while the wrist views
+    are just as wrong;
+  - not a broken index: the `meta/episodes` video spans equal the state length (91.6 s and
+    51.3 s).
+  The earlier lag, time-scale and neighbour-state scans rescued none of these episodes (see
+  "Per-episode top_head correction and state/video mismatch" above). These are the known AgiBot
+  state/video mismatches.
+- *ur5e-real 4947, 11301 and 19604* are not moving-state episodes. None of them is in
+  `priors/robomind/ur5e-real.moving-episodes.txt`. Their sessions are calibrated, so the camera
+  is right and the arm state is wrong. They need a flag, not per-setup cameras.
+- *Why the report drew them.* The draw checked only that the priors calibrate the episode's
+  setup, and routed it as production does (`r4r show`, the fast route). Calibration covers
+  setups, not episodes, and nothing before the draw runs `r4r check`. 49331's own fit-check
+  flag was recorded but not used. The moving-episodes list is a text file that no code reads.
+
+**Changes (branch `unseen-bad-episodes`).**
+- `r4r check` now runs the frozen check on every checked episode (`frozen` row). `r4r merge`
+  writes `checks.frozen` and a per-episode `valid`:
+  - `false` when the episode is sync-flagged or frozen;
+  - `true` when both checks ran and passed;
+  - `null` when the episode is unchecked, or no calibrated camera was available to measure
+    sync on.
+  End to end on ur5e-real 4947, 9622 and 1258 (reconstruct, check, merge): `valid` false, false
+  and true.
+- Frozen check: an arm state that is exactly constant (spread 0) needs only `stale_pairs` = 2
+  changing frame pairs, not half of them. A real arm at rest reads encoder noise; a stale record
+  reads exactly 0.
+- No frame 0 and no final frame in any fit, frame choice, click target or check
+  (`r4r.data.episode.usable_steps` / `spread_steps`). The commands affected:
+  - `r4r fit` and `r4r rig` (KLT observations, RoMa link instants);
+  - the light bursts: the fit check, the light route and `r4r station`;
+  - `r4r silhouette` (candidates, mask frames, corrupt-state test);
+  - `r4r picks`, `r4r correct` and `r4r mount` (frame choice);
+  - the recorded-pose hand-eye and `r4r focal`;
+  - `r4r check` moments, `--sync-windows` and `--frozen`;
+  - `clicks make` (with or without a state).
+  The reconstruction still writes both frames. Overlays and previews still draw them.
+
+**Measured flag rates** (random episodes with local videos, seed 20261119; production route;
+`r4r check --sync-windows`; 95 % Wilson intervals).
+
+| dataset | episodes (h) | sync first stage | flagged after windows | share of frames | fit check | frozen |
+|---|---|---|---|---|---|---|
+| g1-cohort-04 | 100 (1.45) | 16 % | **11 %** [6, 19] | 15 % | 4 % (3 of them sync-flagged) | 0 |
+| g2-cohort-02 | 100 (1.53) | 24 % | **23 %** [16, 32] | 24 % | 0 | 0 |
+| ur5e-real, frozen check only | 300 | — | — | — | — | **264 (88 %; 90 % of frames)** |
+| ur5e-real moving list (control) | 30 | — | — | — | — | 0 |
+
+- ur5e-real: the new frozen flag matches the delivery's moving list exactly on all 330 episodes.
+  The 264 frozen episodes are all off the list, and the 36 not frozen are all on it. About 9 of
+  the 300 (3 %) have a median video change ≤ 2: the old rule called episodes like these idle,
+  the same miss as 4947, 11301 and 19604.
+- G1 49331 happened to be in the random sample and is flagged there too.
+- Cost (4 threads):
+  - reconstruct: G1 ~8.5 s per episode with the fit check, G2 0.15 s;
+  - `r4r check --sync-windows`: G1 ~41 s per episode (8 cameras), G2 ~18 s;
+  - frozen check: ~1-3 s.
+
+**What is left uncaught** (overlay stills, top_head, 4 moments each; `spot/`).
+- *Episodes cleared by `--sync-windows`* (first stage ρ < 0.35, then in sync over ≥ 10 windows):
+  - G1: 4 of 5 draw the arms on the real ones. 100500 (cleared over 17 windows) draws both
+    grippers 60-90 px above-left of the real ones at its last two moments
+    (`frames/g1_100500_top_m3m4.jpg`).
+  - G2: 5553 (59 windows) draws them right.
+  - With the earlier spot check (1 of 12 cleared wrongly), 2 of 18 cleared episodes are wrong
+    clears. The windows themselves do not separate them (17 windows here; 22-59 on good ones).
+- *Never flagged:* 8 random episodes per cohort, 0 of 16 gross misses. That alone bounds the
+  miss rate under 17 % (95 %). The click sets give a sharper figure: among in-sync clicked
+  episodes the known gross misses are G2 1696 (cart, 60 px at ρ 0.43) and G1 95669/141389
+  (head rotations past the `r4r correct` gate). That is about 1 in 20 clicked in-sync episodes.
+- *Estimate:*
+  - wrong clears: 5 % (G1) or 1 % (G2) cleared × ~11 % wrong ≈ 0.1-0.6 % of episodes;
+  - gross misses among unflagged: ~2-5 % of episodes, bounded above by 17 %;
+  - so of what ships with `valid: true`, about 3 % (1-6 %) of AgiBot G1/G2 episodes are still
+    drawn grossly wrong, against 11 % / 23 % caught;
+  - on ur5e-real the frozen check matches the moving list, and nothing in that sample is
+    uncaught.
+- *Not covered:*
+  - a mismatch the sync check reads as in sync (a state lagging by < 1 s; 62 % caught at a 1 s
+    lag);
+  - camera errors (the error estimate is reported, not a flag);
+  - episodes whose cameras are all NaN (`valid` null).
+  The frozen check's new rule has not been re-run over the 538-row status sample: rows other
+  than ur5e-real could gain flags where an exactly constant state meets a moving scene.
+
 ## Automatic per-episode checks (2026-11-16)
 
 The question was whether some cheap CPU check, independent of the solve, can replace clicking

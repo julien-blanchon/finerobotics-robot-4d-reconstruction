@@ -112,9 +112,9 @@ record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orie
 the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
 Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
 A pose recorded per tracking chunk, each chunk in its own world frame, adds `"chunks":
-["<own chunk-id feature>", "<other hands' ...>"]` and `"step": {"feature": "action", "columns":
+["<own chunk-id feature>"]` and `"step": {"feature": "action", "columns":
 [0, 1, 2, 3, 4, 5]}` (the local step from frame k to k+1, translation then rotation vector in the
-device's frame at k): every chunk is moved into the episode's reference chunk (the most common
+device's frame at k): every chunk is moved into the pose's reference chunk (the most common
 over the `chunks` features) by chaining the steps across each chunk change
 (`r4r.data.lerobot._bridged`); a chunk no step reaches is NaN.
 
@@ -412,10 +412,10 @@ class FloatingPose:
     rotation: str
     scale: float = 1.0
     # Poses recorded per tracking chunk, each chunk in its own world frame (DiverseUMI's SLAM
-    # chunks): `chunks` names the chunk-id features, this pose's own first (the others only vote
-    # for the episode's reference chunk, so every hand of an episode shares it); `step` (feature,
-    # six column indices) is the recorded local step from frame k to k+1, translation
-    # `R_k^T (p_{k+1} - p_k)` then rotation vector of `R_k^T R_{k+1}`, valid across a chunk change
+    # chunks): `chunks` names the chunk-id features, this pose's own first (any others only vote
+    # for the reference chunk); `step` (feature, six column indices) is the recorded local step
+    # from frame k to k+1, translation `R_k^T (p_{k+1} - p_k)` then rotation vector of
+    # `R_k^T R_{k+1}`, valid across a chunk change
     chunks: tuple[str, ...] = ()
     step: tuple[str, tuple[int, ...]] | None = None
 

@@ -3097,3 +3097,32 @@ task_b 25.9 → 24.7 px (left 28.9 → 30.0), task_c 21.7 → 37.3 (left 66.9 �
 together does no better on the second fresh draw (task_b 14.9 → 19.1, task_c 10.4 → 31.0). The
 error moves with the file and the moment, not with the arm. Details in `priors/onboarding/kai0.md`
 (round 8); archive `/e/project1/reformo/blanchon1/archives/kai0-r8-2026-11-18.tar.gz`.
+
+## Galbot G1 (robocoin lane102, 105, 22, 04, 108, 24): onboarding from checked clicks (2026-11-18)
+
+Six RoboCOIN roots of one robot in two variants (196 h). Details, fits and tips: `priors/onboarding/galbot__g1.md`,
+"2026-11-18 refit and validation". Records: `/e/project1/reformo/blanchon1/archives/galbot-g1-2026-11-18.tar`.
+
+- **What changed:** an `ee` block for the Galbot linkage gripper (no preset matched, so no end effector was written
+  before); one mount correction per camera group fitted on checked calibration clicks (head pair on lane102 with
+  ARROW's focal 237.9 px; wrists from own-finger pad clicks, both pads, both sides pooled); base pose written NaN
+  (`base_pose: false`) because the recorded odometry is not validated and every camera rides on the robot.
+- **Fresh checked clicks** (never-used episodes from `clicks sample`, `r4r.viz.reader` pass1/pass2, check pass, arm
+  identity on scene clicks: 11 of 11 on the target's arm):
+
+  | variant | set | n | median | p90 | > 30 px | verdict |
+  |---|---|---|---|---|---|---|
+  | A (lane102/105/22, 129 h) | pooled | 30 | **15.2** | 35.6 | 13 % | **passing** |
+  | A | head stereo | 10 | 18.3 | 36.1 | 20 % | passing, tail |
+  | A | own-finger wrists | 19 | 11.4 | 27.0 | 5 % | passing |
+  | B (lane04/108/24, 66 h) | own-finger wrists | 30 | **5.0** | 9.7 | 0 % | **passing** |
+  | B | head (cam_high_rgb, cam_front_head_rgb) | 7 | 22.9 | 39.2 | 29 % | **fails**: written NaN |
+
+  Before the refit (by-eye mounts), the calibration clicks stood at 56 px (variant A head), 21.6 px (A wrists) and
+  70.5 px (B wrists). Leave-one-episode-out on the calibration clicks: A head 11.7, A wrists 7.8, B wrists 5.1 px.
+- **Limits:** own-finger clicks validate the wrist mount against its own gripper; the one cross-arm wrist click
+  (lane102 left wrist seeing the right arm) is 199.5 px off. The variant B head errors change sign between episodes
+  (no dataset-level mount lowers them; the drawn jaws are open where the real ones look closed).
+- **Production sample** (`r4r produce`, 41 never-used episodes, the configured route): every episode fast, none
+  failed; 7.7-8.3 CPU-s and 4.5-5.6 GPU-s per episode on A, 4.1-5.1 CPU-s and 7-12 GPU-s on B (GPU is the mask QA
+  with SAM 3 loaded per small shard).

@@ -31,9 +31,12 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
 6. **qa** (real datasets, unless the config says otherwise; GPU): per shard, the robot drawn
    from the reconstruction against SAM 3 robot masks of a few frames per camera
    (`r4r.checks.masks`): `qa-<k>.parquet` rows, and per episode `qa_px` (its worst scene
-   camera's drawn-gripper distance to the masks, px at 512) and `qa_flagged` in `flags.parquet`
-   (`docs/verification.md`, 'Per-episode QA from robot masks'). The masks run in the SAM 3
-   environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` or on `--device`.
+   camera's mask → drawn distance, px at 512) and `qa_flagged` in `flags.parquet`
+   (`docs/verification.md`, 'Automatic per-episode error detector'). The masks run in the SAM 3
+   environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` or on `--device`. At finalize, every
+   camera of every episode gets a verdict, `ok` / `flagged` (with its reasons) / `nan`
+   (`r4r.checks.masks.camera_verdicts`): `verdicts.parquet` and `flags.parquet` `qa_cameras`,
+   which `r4r merge` copies into `meta/r4r.json` (`qa`).
 
 Every fit, gate and check leaves out the episode's first and last frame (light bursts,
 silhouette frames, frozen moments, sync windows, check moments, part frames).

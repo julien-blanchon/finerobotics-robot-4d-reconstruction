@@ -145,10 +145,20 @@ def select(shard: Path, dataset: str | None = None, config: QaConfig | None = No
 
 
 def segment(
-    dataset: str, selection: dict, out: Path, prompt: str = "robot arm", device: str = "cuda"
+    dataset: str,
+    selection: dict,
+    out: Path,
+    prompt: str = "robot arm",
+    device: str = "cuda",
+    batch: int = 32,
 ) -> dict[str, float]:
     """Masks of every selected frame into one `.npz` (keys `e<episode>_<camera>` bit-packed
-    [F, H, ⌈W/8⌉], `..._frames`, `..._width`); returns seconds (load, masks) and frames."""
+    [F, H, ⌈W/8⌉], `..._frames`, `..._width`); returns seconds (load, decode wait, masks) and
+    frames. Frames are batched across episodes and cameras (`batch` frames of one size per
+    call; the model's own forward batch is `R4R_SAM3_BATCH`), and decoded by two threads
+    ahead of the GPU."""
+
+    from concurrent.futures import ThreadPoolExecutor
 
     from r4r.cli import dataset_root
     from r4r.data.lerobot import keyframes
@@ -158,21 +168,50 @@ def segment(
     root = dataset_root(dataset)
     masks_of = segmenter(prompt, device=device)
     loaded = time.perf_counter()
-    arrays, frames, gpu = {}, 0, 0.0
-    for episode, cams in selection.items():
-        for camera, wanted in cams.items():
-            decoded = keyframes(root, int(episode), wanted, [camera])[camera]
-            start = time.perf_counter()
-            found = masks_of(decoded.permute(0, 2, 3, 1).numpy())
-            gpu += time.perf_counter() - start
-            key = f"e{episode}_{camera}"
-            arrays[key] = np.packbits(found, axis=-1)
+    arrays: dict[str, np.ndarray] = {}
+    stats = {"frames": 0, "mask_s": 0.0, "decode_wait_s": 0.0, "calls": 0}
+    jobs = [(int(e), c, list(w)) for e, cams in selection.items() for c, w in cams.items()]
+    pending: dict[tuple[int, ...], list[tuple[str, list[int], np.ndarray]]] = {}
+
+    def decode(job: tuple[int, str, list[int]]) -> tuple[str, list[int], np.ndarray]:
+        episode, camera, wanted = job
+        frames = keyframes(root, episode, wanted, [camera])[camera]
+        return f"e{episode}_{camera}", wanted, frames.permute(0, 2, 3, 1).numpy()
+
+    def flush(shape: tuple[int, ...]) -> None:
+        group = pending.pop(shape, [])
+        if not group:
+            return
+        start = time.perf_counter()
+        found = masks_of(np.concatenate([g[2] for g in group]))
+        stats["mask_s"] += time.perf_counter() - start
+        stats["calls"] += 1
+        at = 0
+        for key, wanted, images in group:
+            part = found[at : at + len(images)]
+            at += len(images)
+            arrays[key] = np.packbits(part, axis=-1)
             arrays[f"{key}_frames"] = np.array(wanted)
-            arrays[f"{key}_width"] = np.array(found.shape[-1])
-            frames += len(wanted)
+            arrays[f"{key}_width"] = np.array(part.shape[-1])
+            stats["frames"] += len(images)
+
+    with ThreadPoolExecutor(2) as pool:
+        decoded = pool.map(decode, jobs)
+        while True:
+            wait = time.perf_counter()
+            item = next(decoded, None)
+            stats["decode_wait_s"] += time.perf_counter() - wait
+            if item is None:
+                break
+            shape = item[2].shape[1:]
+            pending.setdefault(shape, []).append(item)
+            if sum(len(g[2]) for g in pending[shape]) >= batch:
+                flush(shape)
+    for shape in list(pending):
+        flush(shape)
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out, **arrays)
-    return {"load_s": loaded - began, "mask_s": gpu, "frames": frames}
+    return {"load_s": loaded - began} | stats
 
 
 def read_masks(path: Path) -> dict[tuple[int, str], dict[int, np.ndarray]]:

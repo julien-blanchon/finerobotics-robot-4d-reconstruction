@@ -528,7 +528,8 @@ per forward, one model load per 500 episodes. Now (`r4r hands`, `src/r4r/rago/ha
   `rows.parquet` per job, merged by `collect --into`.
 
 Rejected: 4-6 frames (fresh pass rate 22-23 of 24 against 24, pilot 35-38 of 41), 504 px (no
-saving), `torch.compile` (fails on the cluster's aarch64 Triton; left to the shared SAM 3 engine).
+saving), `torch.compile` (fails on the cluster's aarch64 Triton; left to the shared SAM 3 engine,
+which compiles: see 'SAM 3 engine' below).
 
 **Accuracy** (checked jaw-tip clicks, `priors/onboarding/umi.md`): unchanged. 1,008 px: 9.8 px
 (n 121), pilot 39 / 41, fresh 24 / 24. 336 px, cluster: 10.0 px, 38 / 41, 24 / 24. 336 px on HF
@@ -558,6 +559,103 @@ saving), `torch.compile` (fails on the cluster's aarch64 Triton; left to the sha
 - Pilot spend $0.89 (7 jobs). HF jobs default to 16 decode processes (`job.py`). Records (each
   job's `result.json`, `util.jsonl`, `rows.parquet`; the local benchmarks):
   `archives/hands-cost-2026-11-18.tar`.
+
+### SAM 3 engine: frames per dollar (`r4r.sam3_engine`, 2026-11-18)
+
+One SAM 3 batch engine for every stage that segments frames by a text prompt:
+`src/r4r/sam3_engine.py`. `r4r hands` (`hand_rotation`), `r4r segment` (the `silhouette`
+stage) and the mask QA (`r4r.rago.segment.segmenter`) run on it.
+
+```python
+from r4r.sam3_engine import Sam3Engine, defaults, stream
+engine = Sam3Engine(["hand"], size=336, want="instances", batch=128, **defaults())
+found = engine(frames)["hand"]          # frames: uint8 [N, H, W, 3] (list, array or tensor)
+found.instances[i]                      # [{c: [u, v], area, score, bbox}, ...] frame px
+Sam3Engine(["robot arm"], want="masks")(frames)["robot arm"].masks   # per frame bool [H, W]
+for key, found in stream(engine, keys, decode):   # decode(key) -> frames; keys in order
+    ...
+```
+
+- **What it changes against the processor pipeline:** the text is embedded once per prompt and
+  passed to the forward as an input, so one compiled graph serves every prompt; the backbone
+  runs once for all prompts; resize (the processor's uint8 antialiased bilinear) and normalise on
+  the GPU; a fixed batch (the last one padded) so `torch.compile` sees one shape; the backbone's
+  q/k/v in one linear, its rotary tables computed once, SDPA called directly; `want="boxes"`
+  skips the mask decoder; instances and masks reduced on the GPU (centroid, area and mask box of
+  each kept instance, or the union bit-packed), thresholded as `post_process_instance_segmentation`
+  does; optional fp8 linear layers in the backbone (`fp8=True`, Ada/Hopper/Blackwell).
+- **`torch.compile`** works on the cluster (GH200) and on HF: two patches in the engine (the
+  decoder's box sine encoding floor-divides a bf16 `arange`, for which Triton has no `isinf`;
+  its relative-position grid is an `arange` of tensor sizes, a graph break) and a C compiler in
+  the HF image (`jupiter/hf/entry.sh` installs gcc on GPU jobs with SAM 3). Compiling costs
+  60-120 s once per process. `max-autotune` (CUDA graphs, autotuned GEMMs) adds 5 % on L4 for
+  280 s of compile: not the default.
+- **Decoding:** `stream` decodes with threads (seek-decoding is waiting on reads; PyAV releases
+  the GIL), 4 consecutive keys per task, and a thread keeps its last 8 video files open
+  (`r4r.data.lerobot.keep_open`): episodes stored in one file share its open and index parse
+  (hy-embodied on GPFS: 17.9 -> 6.8 ms per frame, identical frames). HF cpu-upgrade (8 vCPU)
+  decodes hy-embodied's picks at 274 frames/s with 32 threads, 86 with 16 processes.
+- **Settings** (environment, read by `defaults()` and passed to HF jobs by `r4r_hf.py`):
+  `R4R_SAM3_COMPILE` (default on when a GPU and a C compiler are there), `R4R_SAM3_FP8` (default
+  off), `R4R_SAM3_BATCH` (`r4r segment`: 32), `R4R_SAM3_SIZE` (`r4r segment`: 1008),
+  `R4R_SAM3_WORKERS` (decode threads, 32). `r4r hands`: `--size 336 --batch 128 --workers 32`.
+
+**Quality** (fixture: 4 sets × 96 frames, never the first or last frame of an episode:
+hy-embodied cam_high "hand" and "tool" (its hand-held UMI grippers: SAM 3 scores "gripper" near 0
+on them and on OpenNeo's UMI wrist views), molmoact2 YAM top and OpenNeo ARX5 third_view "robot
+arm"; `experiments/sam3_engine/`). Against the current pipeline (processor, 1008 px, bf16, batch 8)
+on GH200: union-mask IoU, per reference instance the distance to the nearest centroid (median /
+p90 px), and the downstream `hand_rotation` solve of the 12 hands episodes (camera rotation
+difference to the reference solve, gate verdicts):
+
+| level | hands IoU | YAM IoU | ARX5 IoU | tool IoU | hand centroid px (median / p90) | arm centroid px (median / p90) | `hand_rotation`: verdicts, rotation |
+|---|---|---|---|---|---|---|---|
+| the pipeline run again | 0.9998 | 0.9996 | 0.9996 | 0.986 | 0.00 / 0.02 | 0.01 / 0.06 | 12 / 12, 0.001° |
+| engine 1008, bf16 (eager or compiled) | 0.995 | 0.983-0.994 | 0.990 | 0.971 | 0.04 / 0.15 | 0.1 / 0.6 | 12 / 12, 0.02° (max 0.35°) |
+| engine 1008, fp8 | 0.992 | 0.968 | 0.973 | 0.936 | 0.05 / 0.18 | 0.13-0.26 / 0.9-1.3 | 12 / 12, 0.01° |
+| engine 672 | 0.923 | 0.849 | 0.836 | 0.753 | 0.41 / 1.2 | 0.9-2.0 / 18-63 | 12 / 12, 0.13° (max 0.57°) |
+| engine 336, bf16 | 0.815 | 0.744 | 0.702 | 0.599 | 1.15 / 3.4 | 3.7-4.4 / 54-133 | 12 / 12, 0.28° (max 1.8°) = 1.1 px |
+| engine 336, fp8 | 0.815 | 0.744 | 0.693 | 0.590 | 1.16 / 3.2 | 3.8-4.2 / 54-127 | 12 / 12, 0.31° (max 1.6°) = 1.2 px |
+
+- The engine at 1008 is the pipeline within its noise (IoU ≥ 0.97, centroids ≤ 0.2 px; the
+  remaining difference is the GPU resize and batch composition: instances near the 0.4 score
+  flip). fp8 at 336 against bf16 at 336: hands IoU 0.975, centroids 0.14 px.
+- **Robot-arm masks need 1008** (silhouette, QA): at 336 a quarter of the IoU goes, and the p90
+  centroid moves 50-130 px (instances merge or split). **Hand centroids keep at 336**: 1.1 px
+  median, the solve moves 1 px, the same gate verdicts (as `r4r hands` found on clicks: 10.0 px
+  against 9.8). T4 runs fp16 (no bf16): same agreement as bf16 elsewhere (hands IoU 0.816 at 336
+  against its own 1008 baseline).
+
+**Throughput per HF flavour** (prices from `hf jobs hardware`, 2026-11-18; frames/s of the GPU
+part on fixture frames in a loop, model loaded and compiled; `$ / 1M` = price / frames/s;
+end-to-end = `stream` on 600 contiguous hy-embodied episodes × 8 frames read from the mounted
+repo, decode threads, the hands at 336):
+
+| flavour ($/h) | pipeline 1008 (batch 8) | engine 1008 compiled | engine 1008 fp8 | engine 336 compiled | engine 336 fp8 | end-to-end hands 336 |
+|---|---|---|---|---|---|---|
+| t4-small (0.40) | 2.2 f/s, $51 | 2.8, $40 (fp16) | — | 22.6, $4.93 (eager; compile no gain) | — | 27.6 f/s, **$4.03** |
+| l4x1 (0.80) | 3.7, $61 | 5.5, $40 | 4.2, $52 | 39.4, $5.64 (max-autotune 41.2, $5.39) | 29.3, $7.58 | 41.9 (16 processes, earlier run) |
+| a10g-small (1.00) | 5.1, $55 | 8.6, $32 | — | 59.8, $4.65 | — | 72.6 f/s, **$3.83** |
+| a100-large (2.50) | 13.2, $53 | 27.9, $25 | — | 195.6, $3.55 | — | 73 (12 processes, decode-bound) |
+| h200 (5.00) | 19.8, $70 | 67.0, $21 | 68.6, $20 | 474.7, $2.93 | 495.2, $2.80 | crashed (segfault, 64 threads; not rerun) |
+| rtx-pro-6000 (2.75) | 4.5\*, $172 | 41.8, $18 | 53.7, **$14** | 284.5, $2.68 | 374.0, **$2.04** | 358.5 f/s (steady 472), **$2.13** |
+
+\* the pipeline column times 96 frames including the first batches (RTX: mostly warm-up); the
+H200's 33 frames/s measured elsewhere was a longer run of the same pipeline.
+
+- GPU time at 336 (GH200 profile, compiled): GEMMs ~55 %, attention (cuDNN flash) ~18 %, fused
+  element-wise 23 % (GELU 10 %). fp8 helps where GEMMs are fast in fp8 and the rest is not the limit (RTX PRO 6000 +31 %,
+  H200 +4 %); on L4 it is slower (the per-row activation quantisation costs more than it saves).
+- **Recommended:** hands-type work (centroids, 336 px): **rtx-pro-6000, `R4R_SAM3_FP8=1`,
+  batch 128, 32-96 decode threads: $2.1 per 1M frames end-to-end** (a10g-small $3.8, t4-small
+  $4.0 if the RTX is not available). Masks of robot arms (1008 px): rtx-pro-6000 bf16 ($18 per
+  1M; fp8 $14 at IoU 0.97 against the pipeline) or h200 ($21).
+- **What it means:** hy-embodied `hand_rotation` (250,533 episodes × 8 frames = 2.0 M frames):
+  ~1.6 RTX-hours, **~$4.3** for SAM 3 (before: ~$13 on a10g-small with `r4r hands`' first
+  batched version, ~$122 with the first version), plus installs and the CPU solve. Mask QA on
+  the ~43 k frames without a CPU estimate (1008 px): ~$0.8 on rtx-pro-6000 (was ~$2 on H200).
+- Pilot spend: $3.25 (19 jobs, all stopped). Records: `archives/sam3-engine-2026-11-18.tar`
+  (fixture, every level's outputs and timings, HF logs).
 
 ### Cost of every dataset on HF Jobs
 

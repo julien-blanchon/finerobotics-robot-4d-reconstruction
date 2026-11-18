@@ -2026,6 +2026,9 @@ class Silhouette:
     seeds: int = 3
     # Fit the focal too (default: only when the priors give none)
     free_focal: bool = False
+    # The focal (px) held for the fit when the priors give none (a dataset whose uncalibrated
+    # setups must stay NaN: a dataset-level focal with no pose would solve them per episode)
+    focal: float = 0.0
     # Bodies (regex on names, e.g. 'gripper') that only explain mask pixels: an uncertain
     # gripper whose real shape differs from the drawn one
     exclude: str = ""
@@ -2141,6 +2144,8 @@ class Silhouette:
                 print(f"{name}: no usable episode, skipped")
                 continue
             pose, focal, focal_range = fitting[0].prior
+            if focal is None and self.focal > 0:
+                focal, focal_range = self.focal, 0.0
             if focal is None:
                 raise SystemExit(
                     f"{self.camera}: no focal in the priors (give one, then --free-focal)"
@@ -2241,6 +2246,33 @@ class Silhouette:
             if not flagged:
                 done.append(name)
                 priors.stations.setdefault(name, {}).setdefault("cameras", {})[self.camera] = values
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    """Robot masks for `r4r silhouette --masks` (`r4r.rago.segment`, SAM 3 on a GPU), run in
+    the SAM 3 environment (`--python`, default `$R4R_SAM3_PYTHON`): its `transformers` is not
+    an r4r dependency. `selection` is what `r4r silhouette --select` writes."""
+
+    dataset: tyro.conf.Positional[str]
+    camera: tyro.conf.Positional[str]
+    selection: tyro.conf.Positional[Path]
+    out: tyro.conf.Positional[Path]
+    python: str = ""
+    prompt: str = "robot arm"
+
+    def run(self) -> None:
+        import os
+        import subprocess
+
+        python = self.python or os.environ.get("R4R_SAM3_PYTHON", "")
+        if not python:
+            raise SystemExit("segment: give --python or set R4R_SAM3_PYTHON (the SAM 3 env)")
+        src = str(Path(__file__).resolve().parents[1])
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
+        args = [python, "-m", "r4r.rago.segment", str(dataset_root(self.dataset)), self.camera]
+        args += [str(self.selection), str(self.out), "--prompt", self.prompt]
+        subprocess.run(args, env=env, check=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3266,6 +3298,7 @@ type Command = (
     | Annotated[Stations, tyro.conf.subcommand("stations")]
     | Annotated[Station, tyro.conf.subcommand("station")]
     | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
+    | Annotated[Segment, tyro.conf.subcommand("segment")]
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]

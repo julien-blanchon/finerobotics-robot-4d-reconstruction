@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -73,7 +74,7 @@ def runs(segments: Sequence[Segment]) -> list[list[Segment]]:
     """Runs of consecutive episode indices, in file order."""
 
     out = [[segments[0]]]
-    for a, b in zip(segments, segments[1:], strict=False):
+    for a, b in pairwise(segments):
         if b.episode == a.episode + 1:
             out[-1].append(b)
         else:
@@ -103,9 +104,7 @@ def recover(
     start = (tuple(0 for _ in found), -1)
     best: dict[tuple[tuple[int, ...], int], tuple[float, list[Segment]]] = {start: (0.0, [])}
     for total in range(len(segments)):
-        for (placed, _), (cost, order) in [
-            (k, v) for k, v in best.items() if sum(k[0]) == total
-        ]:
+        for (placed, _), (cost, order) in [(k, v) for k, v in best.items() if sum(k[0]) == total]:
             for run, count in enumerate(placed):
                 if count == sizes[run]:
                     continue
@@ -136,7 +135,10 @@ def video_files(root: Path, key: str) -> dict[tuple[int, int], list[Segment]]:
     files: dict[tuple[int, int], list[Segment]] = defaultdict(list)
     names = [
         "episode_index",
-        *(f"videos/{key}/{c}" for c in ("chunk_index", "file_index", "from_timestamp", "to_timestamp")),
+        *(
+            f"videos/{key}/{c}"
+            for c in ("chunk_index", "file_index", "from_timestamp", "to_timestamp")
+        ),
     ]
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
         table = pq.read_table(path, columns=names).to_pydict()
@@ -242,8 +244,10 @@ class VideoOrder:
         orders = dataset_orders(root, feature, keys)
         moved = moved_table(orders)
         reasons = Counter(o.reason.split(":")[0] for o in orders)
-        episodes = len({e for e in moved["episode_index"].to_pylist()})
-        print(f"{self.dataset}: {len(orders)} video files {dict(reasons)}; {episodes} episodes moved")
+        episodes = len(set(moved["episode_index"].to_pylist()))
+        print(
+            f"{self.dataset}: {len(orders)} video files {dict(reasons)}; {episodes} episodes moved"
+        )
         for o in orders:
             if o.reason.startswith("unresolved"):
                 print(f"  {o.key} {o.file}: {o.reason}")

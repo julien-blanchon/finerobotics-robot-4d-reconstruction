@@ -2515,7 +2515,7 @@ leave-one-episode-out (LOEO), fresh checked facing set never fitted (`genfit.py`
 |---|---|---|---|---|---|
 | dreamdojo whole-body (ego) | 30 (23 episodes) | both bases | 26 | 15.9 → 14.7 | not written (7 % gain) |
 | robocoin lane103 (cam_head) | 14 (10 right) | right base | 18 | 34.1 → 26.3 | not written (23 % gain, far above the bar) |
-| robomind2 agilex-5b28 Piper (camera_front) | 25 (25 episodes) | camera (LOEO tie with camera + bases, the simpler kept) | 38 | 60.3 → 12.5 (end to end) | **written** (79 % gain; p90 83 px), 2026-11-18 |
+| robomind2 agilex-5b28 Piper (camera_front) | 25 (25 episodes) | camera (LOEO tie with camera + bases, the simpler kept) | 38 | 60.3 → 12.5 (end to end) | **written** (79 % gain); close, not passing: p90 83 px, 37 % > 30 px, second draw 17.9 px |
 
 - dreamdojo is at about 15.9 px on checked own-arm clicks.
 - lane103 needs a larger calibration set: camera + bases reaches 16.0 on the fresh set, but LOEO on

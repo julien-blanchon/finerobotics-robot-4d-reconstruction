@@ -2244,6 +2244,33 @@ class Silhouette:
 
 
 @dataclass(frozen=True, slots=True)
+class Segment:
+    """Robot masks for `r4r silhouette --masks` (`r4r.rago.segment`, SAM 3 on a GPU), run in
+    the SAM 3 environment (`--python`, default `$R4R_SAM3_PYTHON`): its `transformers` is not
+    an r4r dependency. `selection` is what `r4r silhouette --select` writes."""
+
+    dataset: tyro.conf.Positional[str]
+    camera: tyro.conf.Positional[str]
+    selection: tyro.conf.Positional[Path]
+    out: tyro.conf.Positional[Path]
+    python: str = ""
+    prompt: str = "robot arm"
+
+    def run(self) -> None:
+        import os
+        import subprocess
+
+        python = self.python or os.environ.get("R4R_SAM3_PYTHON", "")
+        if not python:
+            raise SystemExit("segment: give --python or set R4R_SAM3_PYTHON (the SAM 3 env)")
+        src = str(Path(__file__).resolve().parents[1])
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
+        args = [python, "-m", "r4r.rago.segment", str(dataset_root(self.dataset)), self.camera]
+        args += [str(self.selection), str(self.out), "--prompt", self.prompt]
+        subprocess.run(args, env=env, check=True)
+
+
+@dataclass(frozen=True, slots=True)
 class Mount:
     """One camera mount per setup from the robot's own parts in the image
     (`r4r.rago.parts`: DINOv2 part offsets pooled over each setup's episodes). Use it for a
@@ -3266,6 +3293,7 @@ type Command = (
     | Annotated[Stations, tyro.conf.subcommand("stations")]
     | Annotated[Station, tyro.conf.subcommand("station")]
     | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
+    | Annotated[Segment, tyro.conf.subcommand("segment")]
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]

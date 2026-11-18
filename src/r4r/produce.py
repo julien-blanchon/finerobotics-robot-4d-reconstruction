@@ -75,6 +75,7 @@ STEPS = ("setup", "reconstruct", "nan_cameras", "correct", "check", "frozen")
 # `function(context, options)` (`SetupContext`), imported only when a dataset uses it
 SETUP_STAGES = {
     "arm_offsets": "r4r.arm_offsets:produce_stage",
+    "silhouette": "r4r.setup_silhouette:produce_stage",
 }
 
 

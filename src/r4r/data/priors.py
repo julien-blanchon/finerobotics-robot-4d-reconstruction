@@ -99,7 +99,10 @@ kinematics in `r4r rig` (prior stds; absent: held): `{"joint_offset_deg": 1.0,
 slides (only `joints`, if given) and a
 video/joint time offset on top of `state_shift`; `offsets` (joint name → rad or m) and
 `time_offset` (frames) are the values `r4r rig --write` fitted, applied to the joint positions of
-every command (`r4r.rago.kinematics.corrected_qpos`).
+every command (`r4r.rago.kinematics.corrected_qpos`). `joint_time_offsets` (`{"^[lr]_(thumb|index)
+.*": -6.8}`: regular expression over joint names → frames) adds a measured lag to a group of
+joints only, on top of `time_offset` and an episode's own (e.g. hand joints whose state is the
+command, ahead of the real fingers).
 
 `light_bursts` sets how many bursts of frames the light route of `r4r reconstruct` decodes per
 episode (default `LightConfig.bursts`): more for a camera solved per episode from few tracks.
@@ -377,6 +380,10 @@ class KinematicsPrior:
     # offsets (rad for hinges, m for slides) and the time offset (frames at the dataset's rate)
     offsets: dict[str, float] = field(default_factory=dict)
     time_offset: float = 0.0
+    # Per joint group (a regular expression matched in full against joint names) frames added to
+    # `time_offset` for those joints only: a group recorded on its own clock, e.g. hand joints
+    # whose state is the command, ahead of the real fingers in the video
+    joint_time_offsets: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -824,6 +831,7 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
         float(raw.get("time_offset_frames", 0.0)),
         {str(k): float(v) for k, v in raw.get("offsets", {}).items()},
         float(raw.get("time_offset", 0.0)),
+        {str(k): float(v) for k, v in raw.get("joint_time_offsets", {}).items()},
     )
 
 

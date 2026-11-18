@@ -330,6 +330,12 @@ def dataset_layout(
         lag={
             "state_shift": float(priors.state_shift),
             "time_offset": 0.0 if fitted is None else fitted.time_offset,
+            # Frames added to `time_offset` for a group of joints (regular expression → frames)
+            **(
+                {}
+                if fitted is None or not fitted.joint_time_offsets
+                else {"joint_time_offsets": dict(fitted.joint_time_offsets)}
+            ),
         },
     )
 

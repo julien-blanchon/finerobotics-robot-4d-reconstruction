@@ -104,7 +104,8 @@ def _root(root: Path) -> _Root:
     priors = load_priors(root)
     if not (root / "meta" / "robot.json").exists() and not priors.description:
         raise ValueError(f"{root}: no meta/robot.json, so the priors must give a description")
-    return _Root(LeRobotTables(root, side=priors.side_directory), robot, priors)
+    tables = LeRobotTables(root, side=priors.side_directory, starts=priors.video_starts_path)
+    return _Root(tables, robot, priors)
 
 
 @functools.cache

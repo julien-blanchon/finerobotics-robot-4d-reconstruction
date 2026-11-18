@@ -26,9 +26,12 @@ A cheap automatic stand-in for clicked fingertips, run on every episode (`r4r pr
      frames, ±`reach` of the width), its norm in px at 512.
 
    Rows in the table of `r4r.checks.eval` (`score` higher = worse, `estimate_px` where the
-   method is a pixel estimate). `docs/verification.md` ('Per-episode QA from robot masks')
-   calibrates them against checked clicks and fixes the flag (`QaConfig.flag_px` on the
-   `flag_method` of the episode's worst scene camera: `mask_m2d` over 3 px).
+   method is a pixel estimate). `docs/verification.md` ('Automatic per-episode error
+   detector') calibrates them against checked clicks and fixes the flags: `mask_m2d` over
+   `QaConfig.flag_px` (3 px), and the CPU rule, `r4r check`'s camera estimate over `check_px`
+   (20 px), which judges a camera without masks; SAM 3 runs only where that estimate is
+   missing (`QaConfig.masks`). `camera_verdicts` turns them, with the episode's own flags, into
+   the per-camera verdict of the output.
 
     python -m r4r.checks.masks select SHARD OUT.json [--dataset NAME]
     python -m r4r.checks.masks segment DATASET SELECTION.json OUT.npz [--prompt "robot arm"]

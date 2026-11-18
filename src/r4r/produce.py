@@ -96,6 +96,7 @@ SETUP_STAGES = {
     "legged_odometry": "r4r.odometry.setup:produce_stage",
     "lens_group": "r4r.setup_lens:produce_stage",
     "hand_rotation": "r4r.setup_hands:produce_stage",
+    "episode_silhouette": "r4r.setup_episode_silhouette:produce_stage",
 }
 
 

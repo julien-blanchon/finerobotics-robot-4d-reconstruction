@@ -73,6 +73,7 @@ J  joints                    L  kinematic links        K  correspondences
 M  observations             V  views (camera × time)  E  episodes
 G  groups of episodes        F  frames in a query      NB free bodies
 NQ qpos width                NState robot-state width  NWheel wheels of a drive
+NFoot feet of a legged robot
 NPair image/motion pairs     In, Out, Hidden layer widths
 R, Cl patch-grid rows/columns
 Ho, Wo output height/width   Side square resize side   Radius correlation radius

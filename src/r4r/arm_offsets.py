@@ -144,7 +144,9 @@ def _episode(root: Path, number: int, config: OffsetConfig) -> tuple[Any, Any, t
         offsets = dict(kinematics.offsets)
         for joint, value in ({} if own is None else own.joint_offsets).items():
             offsets[joint] = offsets.get(joint, 0.0) - value
-        q = corrected_qpos(model.robot, q, offsets, kinematics.time_offset)
+        q = corrected_qpos(
+            model.robot, q, offsets, kinematics.time_offset, kinematics.joint_time_offsets
+        )
     return ep, model, q.double()
 
 

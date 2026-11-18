@@ -16,6 +16,7 @@ Gradients flow into `parent_from_body`, which is how RAGO optimises free body of
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import torch
@@ -25,6 +26,8 @@ from r4r.geometry import se3
 from .robot import HINGE, Robot
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from shape_extensions import IntVar
     from torch import Tensor
 
@@ -90,24 +93,45 @@ def corrected_qpos[T: IntVar, Q: IntVar](
     qpos: Tensor[[T, Q]],
     offsets: dict[str, float],
     time_offset: float,
+    joint_time_offsets: Mapping[str, float] | None = None,
 ) -> Tensor[[T, Q]]:
     """Joint positions with fitted kinematic corrections: `q'_t = q(t + δt) + δq`.
 
     `q(t + δt)` interpolates linearly between timesteps (clamped to the episode), `δt` in
     timesteps; `offsets` are per joint name `δq` (rad for hinges, m for slides), as the bundle
-    refines them (`rig.Rig.joint_kinematics`).
+    refines them (`rig.Rig.joint_kinematics`). `joint_time_offsets` (a regular expression matched
+    in full against joint names → timesteps; the first that matches) adds to `δt` for those
+    joints only, e.g. hand joints recorded on their own clock.
     """
 
-    if time_offset:
-        at = (torch.arange(len(qpos), dtype=qpos.dtype, device=qpos.device) + time_offset).clamp(
-            0, len(qpos) - 1
+    shift = [float(time_offset)] * qpos.shape[1]
+    for j, name in enumerate(robot.joint_names):
+        extra = next(
+            (v for k, v in (joint_time_offsets or {}).items() if re.fullmatch(k, name)), 0.0
         )
-        below = at.floor().long()
-        above = (below + 1).clamp(max=len(qpos) - 1)
-        fraction = (at - below.to(at))[:, None]
-        qpos = qpos[below] * (1 - fraction) + qpos[above] * fraction
+        shift[robot.joint_qpos[j]] += float(extra)
+    if any(shift):
+        out = qpos.clone()
+        for value in sorted(set(shift) - {0.0}):
+            columns = torch.tensor(
+                [c for c, v in enumerate(shift) if v == value], device=qpos.device
+            )
+            out[:, columns] = _shifted(qpos[:, columns], value)
+        qpos = out
     if offsets:
         qpos = qpos.clone()
         for name, value in offsets.items():
             qpos[:, robot.joint_qpos[robot.joint_names.index(name)]] += value
     return qpos
+
+
+def _shifted[T: IntVar, Q: IntVar](qpos: Tensor[[T, Q]], time_offset: float) -> Tensor[[T, Q]]:
+    """`q(t + δt)`, linear between timesteps, clamped to the episode."""
+
+    at = (torch.arange(len(qpos), dtype=qpos.dtype, device=qpos.device) + time_offset).clamp(
+        0, len(qpos) - 1
+    )
+    below = at.floor().long()
+    above = (below + 1).clamp(max=len(qpos) - 1)
+    fraction = (at - below.to(at))[:, None]
+    return qpos[below] * (1 - fraction) + qpos[above] * fraction

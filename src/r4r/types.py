@@ -12,6 +12,7 @@ Dimension type parameters mean the same thing in every file:
     F   frames in a query pattern        NB  free bodies
     NQ  qpos width (MuJoCo generalised coordinates)
     NState  recorded robot-state width   NWheel  wheels of a drive
+    NFoot   feet of a legged robot
     NPair   image or motion pairs
     In, Out, Hidden  layer input / output / hidden width
     R, Cl   patch-grid rows / columns

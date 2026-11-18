@@ -2279,8 +2279,6 @@ class Segment:
     out: tyro.conf.Positional[Path]
     python: str = ""
     prompt: str = "robot arm"
-    # Per-instance centroids, areas and scores as `<setup>.json` instead of masks
-    instances: bool = False
 
     def run(self) -> None:
         import os
@@ -2293,7 +2291,40 @@ class Segment:
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
         args = [python, "-m", "r4r.rago.segment", str(dataset_root(self.dataset)), self.camera]
         args += [str(self.selection), str(self.out), "--prompt", self.prompt]
-        args += ["--instances"] if self.instances else []
+        subprocess.run(args, env=env, check=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Hands:
+    """SAM 3 instance centroids, areas and boxes of a prompt ("hand") on chosen frames of a
+    camera (`r4r.rago.hands`: one model load for the whole selection, batched across episodes,
+    decoding overlapped), for the setup stage `hand_rotation`; run in the SAM 3 environment
+    (`--python`, default `$R4R_SAM3_PYTHON`). `selection`: episode -> frames (JSON); `out`: one
+    parquet, timings beside it (`.json`)."""
+
+    dataset: tyro.conf.Positional[str]
+    camera: tyro.conf.Positional[str]
+    selection: tyro.conf.Positional[Path]
+    out: tyro.conf.Positional[Path]
+    python: str = ""
+    prompt: str = "hand"
+    size: int = 336
+    batch: int = 64
+    workers: int = 4
+
+    def run(self) -> None:
+        import os
+        import subprocess
+
+        python = self.python or os.environ.get("R4R_SAM3_PYTHON", "")
+        if not python:
+            raise SystemExit("hands: give --python or set R4R_SAM3_PYTHON (the SAM 3 env)")
+        src = str(Path(__file__).resolve().parents[1])
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
+        args = [python, "-m", "r4r.rago.hands", str(dataset_root(self.dataset)), self.camera]
+        args += [str(self.selection), str(self.out), "--prompt", self.prompt]
+        args += ["--size", str(self.size), "--batch", str(self.batch)]
+        args += ["--workers", str(self.workers)]
         subprocess.run(args, env=env, check=True)
 
 
@@ -3321,6 +3352,7 @@ type Command = (
     | Annotated[Station, tyro.conf.subcommand("station")]
     | Annotated[Silhouette, tyro.conf.subcommand("silhouette")]
     | Annotated[Segment, tyro.conf.subcommand("segment")]
+    | Annotated[Hands, tyro.conf.subcommand("hands")]
     | Annotated[Mount, tyro.conf.subcommand("mount")]
     | Annotated[Merge, tyro.conf.subcommand("merge")]
     | Annotated[Ik, tyro.conf.subcommand("ik")]

@@ -33,19 +33,23 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
 6. **qa** (real datasets, unless the config says otherwise; GPU): per shard, the robot drawn
    from the reconstruction against SAM 3 robot masks of a few frames per camera
    (`r4r.checks.masks`): `qa-<k>.parquet` rows, and per episode `qa_px` (its worst scene
-   camera's drawn-gripper distance to the masks, px at 512) and `qa_flagged` in `flags.parquet`
-   (`docs/verification.md`, 'Per-episode QA from robot masks'). The masks run in the SAM 3
-   environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` or on `--device`.
+   camera's mask → drawn distance, px at 512) and `qa_flagged` in `flags.parquet`
+   (`docs/verification.md`, 'Automatic per-episode error detector'). The masks run in the SAM 3
+   environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` or on `--device`. At finalize, every
+   camera of every episode gets a verdict, `ok` / `flagged` (with its reasons) / `nan`
+   (`r4r.checks.masks.camera_verdicts`): `verdicts.parquet` and `flags.parquet` `qa_cameras`,
+   which `r4r merge` copies into `meta/r4r.json` (`qa`).
 
 Every fit, gate and check leaves out the episode's first and last frame (light bursts,
 silhouette frames, frozen moments, sync windows, check moments, part frames).
 
 Output under `<out>/<family>/<dataset>/`: the shards (`shard-<k>.parquet`, docs/output-spec.md),
-`checks-<k>.parquet`, `frozen-<k>.parquet` and `qa-<k>.parquet` per shard, `produce-<i>-of-<n>.json` per worker
-(steps, CPU and GPU seconds), and after `--finalize` (automatic when one process covers every
-shard): `checks.parquet` (sync, camera and frozen rows, as `r4r check` writes them: `r4r merge`
-marks sync-flagged and frozen episodes not valid), `flags.parquet` (one row per
-episode: route, uncalibrated cameras, failure, sync flag, frozen, corrections applied) and
+`checks-<k>.parquet`, `frozen-<k>.parquet` and `qa-<k>.parquet` per shard,
+`produce-<i>-of-<n>.json` per worker (steps, CPU and GPU seconds), and after `--finalize`
+(automatic when one process covers every shard): `checks.parquet` (sync, camera and frozen
+rows, as `r4r check` writes them: `r4r merge` marks sync-flagged and frozen episodes not
+valid), `flags.parquet` (one row per episode: route, uncalibrated cameras, failure, sync flag,
+frozen, corrections applied, per-camera verdicts), `verdicts.parquet` and
 `production.json` (measured cost per episode and the whole dataset's projection).
 
 Resumable: a written shard is skipped, an episode already corrected is skipped, a shard's
@@ -79,6 +83,8 @@ import tyro
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from r4r.checks.masks import QaConfig
+
 CONFIG_NAME = "production.json"
 STEPS = ("setup", "reconstruct", "nan_cameras", "correct", "check", "frozen", "qa")
 # Setup stages (`setup` in the config): name -> `module:function`, called as
@@ -110,6 +116,18 @@ class Qa:
     prompt: str = "robot arm"
     frames: int = 6
     flag_px: float | None = None  # default: `r4r.checks.masks.QaConfig.flag_px`
+    check_px: float | None = None  # default: `QaConfig.check_px` (the CPU rule)
+    masks: str = "nocam"  # SAM 3 on `none`, `nocam` (cameras without a CPU estimate) or `all`
+
+    def config(self) -> QaConfig:
+        from r4r.checks.masks import QaConfig
+
+        base = QaConfig(frames=self.frames, masks=self.masks)
+        if self.flag_px is not None:
+            base = dataclasses.replace(base, flag_px=self.flag_px)
+        if self.check_px is not None:
+            base = dataclasses.replace(base, check_px=self.check_px)
+        return base
 
     @classmethod
     def parse(cls, raw: object) -> Qa | None:
@@ -513,16 +531,35 @@ class Produce:
         the SAM 3 environment, scores here, into `qa-<k>.parquet` (skipped once written)."""
 
         from r4r.checks.eval import write_rows
-        from r4r.checks.masks import QaConfig, score, select
+        from r4r.checks.masks import score, select
+        from r4r.cli import dataset_root
 
         out = path.with_name(path.name.replace("shard-", "qa-"))
         if out.exists() or not path.exists():
             return
-        config = QaConfig(frames=qa.frames)
-        chosen = path.with_name(path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json"))
+        config = qa.config()
+        if config.masks == "none":
+            write_rows([], out)
+            return
+        skip: set[tuple[int, str]] = set()
+        checks = path.with_name(path.name.replace("shard-", "checks-"))
+        if config.masks == "nocam" and checks.exists():
+            import pyarrow.parquet as pq
+
+            from r4r.checks.masks import check_estimates, video_widths
+
+            widths = video_widths(dataset_root(self.dataset))
+            skip = set(check_estimates(pq.read_table(checks).to_pylist(), widths))
+        chosen = path.with_name(
+            path.name.replace("shard-", "qa-frames-").replace(".parquet", ".json")
+        )
         masks = path.with_name(path.name.replace("shard-", "qa-masks-").replace(".parquet", ".npz"))
         if not masks.exists():
-            chosen.write_text(json.dumps(select(path, self.dataset, config)))
+            selection = select(path, self.dataset, config, skip)
+            if not selection:  # every scene camera judged by the CPU estimate: no GPU job
+                write_rows([], out)
+                return
+            chosen.write_text(json.dumps(selection))
             python = os.environ.get("R4R_SAM3_PYTHON", "")
             if not python:
                 raise SystemExit("qa: set R4R_SAM3_PYTHON (the SAM 3 environment) or --skip qa")
@@ -760,19 +797,28 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     if (target / "checks.parquet").exists():
         for row in pq.read_table(target / "checks.parquet").to_pylist():
             checks.setdefault(int(row["episode"]), []).append(row)
-    from r4r.checks.masks import QaConfig, episode_flags
+    from r4r.checks.masks import QaConfig, camera_verdicts, episode_flags
 
     qa_parts = sorted(target.glob("qa-[0-9]*.parquet"))
     qa_tables = [t for t in (pq.read_table(p) for p in qa_parts) if t.num_rows]
     qa: dict[int, tuple[float, bool]] = {}
+    qa_rows: dict[int, list[dict]] = {}
+    config = steps.qa.config() if steps.qa else QaConfig()
+    from r4r.checks.masks import check_estimates, video_widths
+
+    estimates: dict[int, dict[str, float]] = {}
+    found_all = [r for found in checks.values() for r in found]
+    for (e, c), v in check_estimates(found_all, video_widths(root)).items():
+        estimates.setdefault(e, {})[c] = v
     if qa_tables:
         joined = pa.concat_tables(qa_tables)
         pq.write_table(joined, target / "qa.parquet")
-        threshold = steps.qa.flag_px if steps.qa and steps.qa.flag_px is not None else None
-        config = QaConfig() if threshold is None else QaConfig(flag_px=threshold)
-        qa = episode_flags(joined.to_pylist(), config)
+        listed = joined.to_pylist()
+        qa = episode_flags(listed, config)
+        for row in listed:
+            qa_rows.setdefault(int(row["episode"]), []).append(row)
     keying = _keying(root)
-    flags, seconds = [], []
+    flags, seconds, verdicts = [], [], []
     for path in expected:
         for r in _episodes_of(path):
             number = int(r["episode"])
@@ -805,7 +851,16 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
                 }
             )
             seconds.append(float(r.get("seconds", 0.0)))
+            # Per camera: ok / flagged (with the reasons) / nan (`camera_verdicts`; without
+            # the mask QA, only the episode-level rules can flag)
+            judged = camera_verdicts(
+                r, flags[-1], qa_rows.get(number, []), config, estimates.get(number, {})
+            )
+            flags[-1]["qa_cameras"] = ";".join(f"{c}={v['verdict']}" for c, v in judged.items())
+            verdicts += [{"episode": number, "camera": c} | v for c, v in judged.items()]
     pq.write_table(pa.Table.from_pylist(flags), target / "flags.parquet")
+    if verdicts:
+        pq.write_table(pa.Table.from_pylist(verdicts), target / "verdicts.parquet")
     logs = [
         rec for p in sorted(target.glob("produce-*-of-*.json")) for rec in json.loads(p.read_text())
     ]
@@ -820,7 +875,10 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     onetime = sum(
         float(s.get("onetime_gpu_wall", 0.0)) for rec in logs for s in rec["seconds"].values()
     )
-    by_step = {s: round(sum(rec["seconds"][s]["cpu"] for rec in logs) / done, 3) for s in STEPS}
+    by_step = {
+        s: round(sum(rec["seconds"].get(s, {}).get("cpu", 0.0) for rec in logs) / done, 3)
+        for s in STEPS
+    }
     tables = _root(root).tables
     total = tables.total_episodes
     hours = tables.info.get("total_frames", 0) / tables.fps / 3600
@@ -837,6 +895,10 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         "frozen": sum(bool(f["frozen"]) for f in flags),
         "qa_scored": sum(f["qa_px"] is not None for f in flags),
         "qa_flagged": sum(bool(f["qa_flagged"]) for f in flags),
+        "verdicts": _count(v["verdict"] for v in verdicts),
+        "episodes_with_flagged_camera": sum(
+            "=flagged" in str(f.get("qa_cameras", "")) for f in flags
+        ),
         "corrected": sum(bool(f["corrected"]) for f in flags),
         "fallback": sum(bool(f["fallback"]) for f in flags),
         "cpu_s_per_episode": round(cpu / done, 3),

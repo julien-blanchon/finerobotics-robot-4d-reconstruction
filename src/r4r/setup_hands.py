@@ -8,19 +8,21 @@ frame anchored at the top camera (`cam_high`), whose tilt changes from one episo
 the camera at the origin only its rotation is unknown, and a few directions pin it.
 
 Per episode, `frames` frames spread over it (never the first or last) are segmented by SAM 3 for
-`prompt` ("hand": the hand holds the device rigidly; "gripper" finds nothing), through `r4r
-segment --instances` on the GPU. Each hand's point is `X = p + R o` (device pose from the state,
-`o` a fixed point in the device frame, fitted once). Instances are matched to hands by the nearer
-projection under the start rotation (within `match_px`); when that matches fewer than
-`min_seed` pairs, the left hand is taken as the left of two instances in the image. The rotation
-is the Kabsch solution on the bearings (focal `focal`, principal point at the image centre),
-re-matched `rounds` times. Gate: at least `min_pairs` matched hands and a median residual of
-the centroids at most `max_residual_px` (native px). A passing episode gets its camera row (`x, y,
-z = 0`, `qw, qx, qy, qz`, `fx, fy, cx, cy`): a recorded pose, held by `r4r reconstruct`; a failing
-one keeps none (the priors' start-only block leaves the camera NaN). `hands_n.<camera>` and
+`prompt` ("hand": the hand holds the device rigidly; "gripper" finds nothing), through `r4r hands`
+on the GPU (`r4r.rago.hands`: one model load per `BATCH` episodes, batched across episodes at
+`size` px, decoding overlapped; centroids only). Each hand's point is `X = p + R o` (device pose
+from the state, `o` a fixed point in the device frame, fitted once). Instances are matched to hands
+by the nearer projection under the start rotation (within `match_px`); when that matches fewer than
+`min_seed` pairs, the left hand is taken as the left of two instances in the image. The rotation is
+the Kabsch solution on the bearings (focal `focal`, principal point at the image centre), re-
+matched `rounds` times. Gate: at least `min_pairs` matched hands and a median residual of the
+centroids at most `max_residual_px` (native px). A passing episode gets its camera row (`x, y, z =
+0`, `qw, qx, qy, qz`, `fx, fy, cx, cy`): a recorded pose, held by `r4r reconstruct`; a failing one
+keeps none (the priors' start-only block leaves the camera NaN). `hands_n.<camera>` and
 `hands_res.<camera>` record the attempt, so a later run skips the episode.
 
-    python -m r4r.setup_hands solve INSTANCES.json DATASET OPTIONS.json OUT.json
+    python -m r4r.setup_hands solve INSTANCES.parquet DATASET OPTIONS.json OUT.parquet [--workers N]
+    python -m r4r.setup_hands write ROWS.parquet DATASET CAMERA     # into the episodes table
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
 
 PAIRS = "hands_n."
 RESIDUAL = "hands_res."
-BATCH = 500  # episodes segmented and written per round
+BATCH = 5000  # episodes per model load, segmented and written per round
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +58,10 @@ class Options:
     feature: str = "observation.state"
     prompt: str = "hand"
     frames: int = 8
+    # SAM 3 input side (px, a multiple of 336), images per forward, decoding processes
+    size: int = 336
+    batch: int = 64
+    workers: int = 4
     match_px: float = 60.0
     min_seed: int = 6
     rounds: int = 3
@@ -386,21 +392,17 @@ def produce_stage(context: SetupContext, raw: dict[str, object]) -> None:
         batch = todo[start : start + BATCH]
         work = context.target / f"hands-{o.camera}-{batch[0]}"
         work.mkdir(parents=True, exist_ok=True)
-        chosen = {}
-        for e in batch:
-            count = len(tables.rows(e, ["frame_index"])["frame_index"])
-            if picks := frame_picks(count, o.frames):
-                chosen[str(e)] = picks
         selection = work / "selection.json"
-        selection.write_text(json.dumps({"hands": chosen}))
+        selection.write_text(json.dumps(pick_frames(tables, batch, o.frames)))
         began = time.perf_counter()
         context.gpu(
-            ["segment", context.dataset, o.camera, str(selection), str(work), "--prompt", o.prompt]
-            + ["--instances"]
+            ["hands", context.dataset, o.camera, str(selection), str(work / "hands.parquet")]
+            + ["--prompt", o.prompt, "--size", str(o.size), "--batch", str(o.batch)]
+            + ["--workers", str(o.workers)]
             + (["--python", sam3] if sam3 else [])
         )
         gpu_s = time.perf_counter() - began
-        instances = json.loads((work / "hands.json").read_text())
+        instances = read_instances(work / "hands.parquet")
         began = time.process_time()
         found = solve(context.root, instances, o, (width, height))
         with _locked(context.target / ".setup-hands.lock"):
@@ -416,21 +418,87 @@ def produce_stage(context: SetupContext, raw: dict[str, object]) -> None:
         )
 
 
-def _solve_main(instances: Path, dataset: str, raw: Path, out: Path) -> None:
+def pick_frames(tables: object, episodes: list[int], frames: int) -> dict[str, list[int]]:
+    """episode -> its frames to segment (`frame_picks`, lengths from `meta/episodes`)."""
+
+    chosen = {}
+    for e in episodes:
+        if picks := frame_picks(tables.length(e), frames):  # type: ignore[attr-defined]
+            chosen[str(e)] = picks
+    return chosen
+
+
+def read_instances(path: Path) -> dict[str, dict[str, list[dict]]]:
+    """`r4r hands`' parquet as `solve` takes it (no SAM 3 import)."""
+
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(path).to_pydict()
+    out: dict[str, dict[str, list[dict]]] = {}
+    for i, (e, f) in enumerate(zip(table["episode"], table["frame"], strict=True)):
+        frame = out.setdefault(str(e), {}).setdefault(str(f), [])
+        if table["u"][i] is not None:
+            frame.append({"c": [table["u"][i], table["v"][i]], "area": table["area"][i]})
+    return out
+
+
+def _solve_main(instances: Path, dataset: str, raw: Path, out: Path, workers: int = 1) -> None:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import _root
 
     root = dataset_root(dataset)
     o = options(json.loads(raw.read_text()))
     shape = _root(root).tables.features[f"observation.images.{o.camera}"]["shape"]
-    found = solve(root, json.loads(instances.read_text())["hands"], o, (shape[1], shape[0]))
-    out.write_text(json.dumps(found, indent=1))
+    if instances.suffix == ".parquet":
+        found_instances = read_instances(instances)
+    else:
+        found_instances = json.loads(instances.read_text())
+        found_instances = found_instances.get("hands", found_instances)
+    size = (shape[1], shape[0])
+    if workers > 1:  # episodes read their state files independently: split over processes
+        from concurrent.futures import ProcessPoolExecutor
+
+        keys = sorted(found_instances)
+        parts = [{k: found_instances[k] for k in keys[i::workers]} for i in range(workers)]
+        with ProcessPoolExecutor(workers) as pool:
+            found = [r for part in pool.map(solve, [root] * workers, parts, [o] * workers,
+                                            [size] * workers) for r in part]  # fmt: skip
+    else:
+        found = solve(root, found_instances, o, size)
+    if out.suffix == ".parquet":
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        pq.write_table(pa.Table.from_pylist([{**r, "pose": r.get("pose"),
+                       "intrinsics": r.get("intrinsics")} for r in found]), out)  # fmt: skip
+    else:
+        out.write_text(json.dumps(found, indent=1))
     print(f"{sum(bool(r.get('ok')) for r in found)} of {len(found)} pass")
+
+
+def _write_main(rows: Path, dataset: str, camera: str) -> None:
+    """Solved rows (`solve`'s parquet or JSON, e.g. gathered from HF jobs) into the episodes
+    table of the priors in use (`$R4R_PRIORS`)."""
+
+    from r4r.cli import dataset_root
+
+    if rows.suffix == ".parquet":
+        import pyarrow.parquet as pq
+
+        found = pq.read_table(rows).to_pylist()
+        found = [{k: v for k, v in r.items() if v is not None} for r in found]
+    else:
+        found = json.loads(rows.read_text())
+    write(dataset_root(dataset), camera, found)
+    print(f"{len(found)} episodes written, {sum(bool(r.get('ok')) for r in found)} with a pose")
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["solve"]:
-        _solve_main(Path(args[1]), args[2], Path(args[3]), Path(args[4]))
+        workers = int(args[args.index("--workers") + 1]) if "--workers" in args else 1
+        _solve_main(Path(args[1]), args[2], Path(args[3]), Path(args[4]), workers)
+    elif args[:1] == ["write"]:
+        _write_main(Path(args[1]), args[2], args[3])
     else:
         raise SystemExit(__doc__)

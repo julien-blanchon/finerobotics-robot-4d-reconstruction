@@ -32,12 +32,12 @@ repos duplicate `robocasa365/datasets--*` (same frames) and are not counted agai
 <!-- coverage:begin -->
 | kind | passing | close | failing | unvalidated | blocked | not attempted | skipped (user decision) | skipped (egocentric) | skipped (no robot or device) | total |
 |---|---|---|---|---|---|---|---|---|---|---|
-| robot real | 19,206 | 2,007 | 1,046 | 2,480 | 1,023 | 134 | 0 | 0 | 0 | 25,895 |
+| robot real | 18,597 | 2,007 | 1,037 | 1,802 | 42 | 75 | 2,350 | 0 | 0 | 25,911 |
 | robot sim | 32,913 | 0 | 0 | 138 | 298 | 4.4 | 0 | 0 | 0 | 33,354 |
 | UMI / handheld gripper | 4,302 | 9,011 | 0 | 3,190 | 0 | 2,996 | 4.8 | 0 | 0 | 19,503 |
 | egocentric human | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 137,625 | 0 | 137,625 |
 | other | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8,437 | 8,437 |
-| **all** | 56,422 | 11,017 | 1,046 | 5,808 | 1,321 | 3,134 | 4.8 | 137,625 | 8,437 | 224,815 |
+| **all** | 55,812 | 11,017 | 1,037 | 5,130 | 340 | 3,075 | 2,355 | 137,625 | 8,437 | 224,830 |
 
 Status hours are the record hours of `docs/status.md` for robot roots (they can differ slightly from the Hugging Face totals: geometry twins, variants, subsets); UMI and skipped hours are Hugging Face hours.
 
@@ -62,7 +62,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | hy-embodied | hy-embodied | UMI / handheld gripper | 2,165 | hy_handheld_umi | passing 2,165 |
 | hifi-umi-2k | hifi-umi-2k | UMI / handheld gripper | 2,137 | simpleai_umi_4.0 | passing 2,137 |
 | robocasa365 | robocasa365 | robot sim | 2,019 | franka__panda | passing 2,019 |
-| open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | passing 609; unvalidated 364; blocked 964; not attempted 30 |
+| open-x-embodiment | open-x-embodiment | robot real 1,918; robot sim 66 | 1,983 | berkeley_gnm_cory_hall, berkeley_gnm_sac_son, clearpath__jackal, denso__cobotta, dlr__edan, dlr__sara, everyday-robots__mobile-manipulator, fanuc__lrmate200id7l, franka__panda, hello-robot__stretch, kinova__gen3, kinova__jaco2_7dof, kuka, kuka__iiwa7, rethink__sawyer, robo_net, trossen__aloha, trossen__aloha_mobile, ufactory__xarm6, ufactory__xarm7, unitree__a1, ur__ur5e, willow-garage__pr2 | skipped (user decision) 1,983 |
 | 2026-challenge-demos | 2026-challenge-demos | robot sim | 1,953 | galaxea__r1_pro | passing 1,953 |
 | gen-humanego | gen-humanego, gen-humanego-part2 | egocentric human | 1,848 | — | skipped (egocentric) 1,848 |
 | fineart | FineART | robot real | 1,718 | trossen__ai_stationary | passing 1,718 |
@@ -90,7 +90,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | wiyh | wiyh | egocentric human | 462 | — | skipped (egocentric) 462 |
 | fastumi-100k | fastumi-100k | UMI / handheld gripper | 448 | fastumi_dual_arm, fastumi_single_arm | unvalidated 186; not attempted 262 |
 | hiw-500 | hiw-500 | robot real | 378 | unitree__g1 | close 378 |
-| community-v3 | huggingface-community-v3 | robot real | 367 | agilex__aloha_agilex, agilex__piper, arx__x5, franka__panda, hello-robot__stretch, hello-robot__stretch3, koch, mcx, moss, mycobot320, realman__rm65, robotis__ffw, rx200, sam, sam_two, thefrenchhandle__so101, therobotstudio__so100, trossen__ai_stationary, trossen__aloha, trossen__aloha_mobile, trossen__viperx_300, trossen__widowx_250, ufactory__lite6, ufactory__xarm6, ufactory__xarm7, unitree__g1, unitree__g1-inspire, unitree__z1, unknown, ur__ur5e | failing 9.2; unvalidated 313; blocked 17; not attempted 28 |
+| community-v3 | huggingface-community-v3 | robot real | 367 | agilex__aloha_agilex, agilex__piper, arx__x5, franka__panda, hello-robot__stretch, hello-robot__stretch3, koch, mcx, moss, mycobot320, realman__rm65, robotis__ffw, rx200, sam, sam_two, thefrenchhandle__so101, therobotstudio__so100, trossen__ai_stationary, trossen__aloha, trossen__aloha_mobile, trossen__viperx_300, trossen__widowx_250, ufactory__lite6, ufactory__xarm6, ufactory__xarm7, unitree__g1, unitree__g1-inspire, unitree__z1, unknown, ur__ur5e | skipped (user decision) 367 |
 | realsource-world | realsource-world | robot real | 341 | realman__rmc-aida-l | passing 341 |
 | sharpadex-v1.0 | sharpadex-v1.0 | robot real | 300 | SharpaDex bimanual dexterous | passing 300 |
 | robomind | robomind-v1 | robot real 224; robot sim 55 | 279 | agilex__cobot_magic, franka__fr3, franka__panda, ur__ur5e, x-humanoid__tien-kung | passing 94; unvalidated 146; blocked 3.5; not attempted 35 |
@@ -132,7 +132,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | petaldex | petaldex | robot real | 11 | tianji__marvin-wuji-hand | close 11 |
 | interndata-a1-real | interndata-a1 | robot real | 8.5 | agibot__g1 | unvalidated 8.5 |
 | vitra-teledata | vitra-teledata | robot real | 5.7 | realman__rm75-xhand | blocked 5.7 |
-| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_gripper | skipped (user decision) 4.8; skipped (no robot or device) 0.3 |
+| deform360 | deform360 | UMI / handheld gripper 4.8; other 0.3 | 5.1 | deform360_bimanual_gripper, deform360_capture, deform360_gripper | skipped (user decision) 4.8; skipped (no robot or device) 0.3 |
 | human-1m-100k | human-1m-100k, human-1m-100k-part2, human-1m-100k-part3, human-1m-100k-part4 | egocentric human | unknown (no meta) | — | skipped (egocentric) 0 |
 <!-- coverage:end -->
 

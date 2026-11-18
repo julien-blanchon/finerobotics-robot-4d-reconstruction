@@ -131,12 +131,13 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`cameras` and `bodies` entry by entry, as a station's); `stations` then apply on top
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
-`stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics":
-{...}, "ee": {...}, "joints": [...]}}`, set on top of the dataset's (entry by entry; `kinematics`
-field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig --write` puts there
-for a station's episodes; `ee` arm by arm, replacing that arm's whole entry; `joints` by
-`urdf_joint`, replacing the dataset's maps of those joints: a setup with another gripper model)
-for the episodes whose `station` (episodes table) names them.
+`stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
+"ee": {...}, "joints": [...], "description": "..."}}`, set on top of the dataset's (entry by entry;
+`kinematics` field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig
+--write` puts there for a station's episodes; `ee` arm by arm, replacing that arm's whole entry;
+`joints` by `urdf_joint`, replacing the dataset's maps of those joints: a setup with another
+gripper model; `description` that setup's own description) for the episodes whose `station`
+(episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
 its common `station`'s; only that camera's entry of the block is read (bodies come from the
@@ -546,9 +547,9 @@ class DatasetPriors:
     def for_station(
         self, station: str | None, camera_stations: Mapping[str, str] | None = None
     ) -> DatasetPriors:
-        """These priors with a station's overrides (cameras, bodies, kinematics, ee, joints)
-        applied, if any; then, for each camera of `camera_stations`, that camera's entry of its
-        own station."""
+        """These priors with a station's overrides (cameras, bodies, kinematics, ee, joints,
+        description) applied, if any; then, for each camera of `camera_stations`, that camera's
+        entry of its own station."""
 
         override = self.stations.get(str(station)) if station is not None else None
         names = camera_stations or {}
@@ -585,6 +586,7 @@ class DatasetPriors:
             kinematics=kinematics,
             ee=ee,
             joints=joints,
+            description=override.get("description", self.description),
         )
 
 
@@ -760,7 +762,7 @@ def _keys(cls: type) -> frozenset[str]:
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play"})
-STATION_KEYS = frozenset({"cameras", "bodies", "kinematics", "ee", "joints"})
+STATION_KEYS = frozenset({"cameras", "bodies", "kinematics", "ee", "joints", "description"})
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(
     {

@@ -66,6 +66,7 @@ from r4r.merge import (
     verdicts_of,
     _write_card,
     _write_robot,
+    gripper_checked,
     model_from_keys,
     record_keys,
 )
@@ -360,6 +361,7 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
                 state.checks.get(number),
                 state.verdicts.get(number),
                 model,
+                gripper_checked(root),
             )
             | params
         )

@@ -95,6 +95,10 @@ published: the joint map gives them exactly (`replay.joint_positions`).
   episode, its video feature says `camera.calibrated: false`;
 - a frame where a handheld device's tracking was lost: its base, cameras, end effector and
   fingertips NaN in that frame;
+- a hand whose recorded jaw opening is a fault (datasets whose priors set `gripper_faults`,
+  `r4r.checks.gripper`: constant over the episode, or only the encoder's two rails): its
+  `gripper`, `aperture` and `fingertips` NaN in every frame of that episode (its finger joints'
+  `r4r/joint_offsets` NaN), named in `r4r/ee/<arm>/gripper_fault`;
 - a mobile base whose motion is not recorded: `observation.base.pose` NaN (feature info
   `available: false`); camera and end-effector poses are then in the base frame of each frame;
 - an episode r4r could not process (it is still in the dataset, so indices match the source):
@@ -139,6 +143,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/camera/<cam>/qa_px` | float64 | mask QA distance (px at 512 wide) |
 | `r4r/camera/<cam>/risk` | float64 | probability of an error over 30 px at 512 (scene cameras) |
 | `r4r/camera/<cam>/error_px` | float64 | `r4r check`'s estimated camera error (px at 512) |
+| `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 
 **QA verdicts.** `nan`: the camera is NaN, or nothing judged it (a wrist view, a scene view

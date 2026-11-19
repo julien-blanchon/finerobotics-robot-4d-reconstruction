@@ -24,6 +24,7 @@ from a simulator's upstream records). `LeRobotTables.rows` reads a side feature 
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -80,6 +81,9 @@ class LeRobotTables:
 
     def __init__(self, root: Path, side: Path | None = None, starts: Path | None = None) -> None:
         self.root = root
+        # The read caches below are shared by the threads of a process (SAM 3 decode threads,
+        # `r4r.sam3_engine.stream`): reads that fill or use them hold this lock
+        self._lock = threading.RLock()
         # {(episode, video key): from_timestamp} replacing the delivery's (`video_order`)
         self.starts: dict[tuple[int, str], float] = {}
         if starts is not None:
@@ -156,28 +160,31 @@ class LeRobotTables:
         """`columns` of `episode`'s frames, in file order: numbers as tensors `[T, ...]` of the
         stored dtype (vectors and matrices flattened to `[T, n]`), text as lists."""
 
-        side = [] if self.side is None else [c for c in columns if c in self.side.features]
-        path = self.files(episode).data
-        if self._data is None or self._data[0] != path:
-            handle = pq.ParquetFile(path)
-            self._data = (path, handle, _row_group_episodes(handle))
-        _, handle, spans = self._data
-        groups = np.flatnonzero((spans[:, 0] <= episode) & (spans[:, 1] >= episode)).tolist()
-        wanted = list(dict.fromkeys(["episode_index", *(c for c in columns if c not in side)]))
-        stored = [self.resolve(c) for c in wanted]
-        table = handle.read_row_groups(groups, columns=list(dict.fromkeys(stored)))
-        table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
-        out = {name: _column(table[own]) for name, own in zip(wanted[1:], stored[1:], strict=True)}
-        if side:
-            assert self.side is not None
-            extra = self.side.rows(episode, side)
-            if len(extra[side[0]]) != table.num_rows:
-                raise ValueError(
-                    f"{self.side.directory}: episode {episode} has {len(extra[side[0]])} rows, "
-                    f"the dataset {table.num_rows}"
-                )
-            out |= extra
-        return {name: out[name] for name in columns}
+        with self._lock:
+            side = [] if self.side is None else [c for c in columns if c in self.side.features]
+            path = self.files(episode).data
+            if self._data is None or self._data[0] != path:
+                handle = pq.ParquetFile(path)
+                self._data = (path, handle, _row_group_episodes(handle))
+            _, handle, spans = self._data
+            groups = np.flatnonzero((spans[:, 0] <= episode) & (spans[:, 1] >= episode)).tolist()
+            wanted = list(dict.fromkeys(["episode_index", *(c for c in columns if c not in side)]))
+            stored = [self.resolve(c) for c in wanted]
+            table = handle.read_row_groups(groups, columns=list(dict.fromkeys(stored)))
+            table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
+            out = {
+                name: _column(table[own]) for name, own in zip(wanted[1:], stored[1:], strict=True)
+            }
+            if side:
+                assert self.side is not None
+                extra = self.side.rows(episode, side)
+                if len(extra[side[0]]) != table.num_rows:
+                    raise ValueError(
+                        f"{self.side.directory}: episode {episode} has {len(extra[side[0]])} rows, "
+                        f"the dataset {table.num_rows}"
+                    )
+                out |= extra
+            return {name: out[name] for name in columns}
 
     def length(self, episode: int) -> int:
         """How many frames `episode` has (its row of `meta/episodes`)."""
@@ -212,20 +219,21 @@ class LeRobotTables:
         return order[sort], rows[sort]
 
     def _episode_row(self, episode: int) -> dict[str, float]:
-        path = self._episode_file(episode)
-        if self._episode_rows is None or self._episode_rows[0] != path:
-            names = [
-                *INDEX_COLUMNS,
-                *(f"videos/{k}/{c}" for k in self.video_keys for c in VIDEO_COLUMNS),
-            ]
-            names = [n for n in names if n in pq.read_schema(path).names]
-            table = pq.read_table(path, columns=names)
-            self._episode_rows = (path, {n: table[n].to_numpy() for n in names})
-        rows = self._episode_rows[1]
-        i = int(np.searchsorted(rows["episode_index"], episode))
-        if i == len(rows["episode_index"]) or rows["episode_index"][i] != episode:
-            raise IndexError(f"{self.root}: no episode {episode} in {path}")
-        return {name: values[i].item() for name, values in rows.items()}
+        with self._lock:
+            path = self._episode_file(episode)
+            if self._episode_rows is None or self._episode_rows[0] != path:
+                names = [
+                    *INDEX_COLUMNS,
+                    *(f"videos/{k}/{c}" for k in self.video_keys for c in VIDEO_COLUMNS),
+                ]
+                names = [n for n in names if n in pq.read_schema(path).names]
+                table = pq.read_table(path, columns=names)
+                self._episode_rows = (path, {n: table[n].to_numpy() for n in names})
+            rows = self._episode_rows[1]
+            i = int(np.searchsorted(rows["episode_index"], episode))
+            if i == len(rows["episode_index"]) or rows["episode_index"][i] != episode:
+                raise IndexError(f"{self.root}: no episode {episode} in {path}")
+            return {name: values[i].item() for name, values in rows.items()}
 
     def _episode_file(self, episode: int) -> Path:
         """The `meta/episodes` file holding `episode`: the files hold consecutive runs of
@@ -259,6 +267,7 @@ class SideTable:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self._lock = threading.RLock()  # as `LeRobotTables`: threads share the open file
         self.paths = sorted(directory.glob("*.parquet"))
         self.paths = [p for p in self.paths if "frame_index" in pq.read_schema(p).names]
         if not self.paths:
@@ -279,25 +288,28 @@ class SideTable:
     def rows(self, episode: int, columns: Sequence[str]) -> dict[str, Column]:
         """`columns` of `episode`'s frames in frame order (as `LeRobotTables.rows`)."""
 
-        for path in self.paths:
-            if path not in self._spans:
-                handle = pq.ParquetFile(path)
-                self._spans[path] = _row_group_episodes(handle)
-                self._open = (path, handle)
-            spans = self._spans[path]
-            groups = np.flatnonzero((spans[:, 0] <= episode) & (spans[:, 1] >= episode)).tolist()
-            if not groups:
-                continue
-            if self._open is None or self._open[0] != path:
-                self._open = (path, pq.ParquetFile(path))
-            wanted = ["episode_index", "frame_index", *columns]
-            table = self._open[1].read_row_groups(groups, columns=wanted)
-            table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
-            if not table.num_rows:  # row groups spanning the episode without holding it
-                continue
-            table = table.sort_by("frame_index")
-            return {name: _column(table[name]) for name in columns}
-        raise IndexError(f"{self.directory}: no episode {episode}")
+        with self._lock:
+            for path in self.paths:
+                if path not in self._spans:
+                    handle = pq.ParquetFile(path)
+                    self._spans[path] = _row_group_episodes(handle)
+                    self._open = (path, handle)
+                spans = self._spans[path]
+                groups = np.flatnonzero(
+                    (spans[:, 0] <= episode) & (spans[:, 1] >= episode)
+                ).tolist()
+                if not groups:
+                    continue
+                if self._open is None or self._open[0] != path:
+                    self._open = (path, pq.ParquetFile(path))
+                wanted = ["episode_index", "frame_index", *columns]
+                table = self._open[1].read_row_groups(groups, columns=wanted)
+                table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
+                if not table.num_rows:  # row groups spanning the episode without holding it
+                    continue
+                table = table.sort_by("frame_index")
+                return {name: _column(table[name]) for name in columns}
+            raise IndexError(f"{self.directory}: no episode {episode}")
 
 
 def _leaf(kind: pa.DataType) -> pa.DataType:

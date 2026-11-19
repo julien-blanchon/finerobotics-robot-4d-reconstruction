@@ -866,6 +866,56 @@ and spend: `experiments/production/` (`LEDGER.md`, `ledger.csv` one row per root
   partial routes (openneodata ur5e / arx5 / flexiv, robomind2 dual-franka), xvla-soft-fold, and the
   many-root families sharpadex and robobrain-x0 (repacked on the Hub).
 
+### Held roots made to read their Hub copy (2026-11-19)
+
+The finerobotics Hub copies of the held roots differ from the delivery r4r was calibrated on.
+One priors file now serves both copies, with three general rules (no recalibration):
+
+- **Resolution** (`r4r.data.priors`, camera key `resolution`): the video size a camera's pixel
+  values were found at (`focal`, `principal`, `crop`, the episodes table's `fx fy cx cy`). On a
+  copy at another size (the Hub's 512 px re-encodes) they are scaled when read, back when
+  written (`write_camera`); decoded frames must have that size. Setup stages keep their pixel
+  options at the priors' resolution (`setup_silhouette` gate and focal, `episode_silhouette`
+  masks reduced to the same size). Set for kai0 task_a/b, robotwin_unified, full_folding (its
+  wrists' `size` became `resolution`: frames used as delivered, published intrinsics in the
+  copy's pixels) and robobrain-x0 r1lite (1280x720 -> 512x288 on the Hub).
+- **Renamed features** (`r4r.data.tables`): a feature a root lacks is read from
+  `publisher.<name>` (FetchMan's `observation.joint_pos` and base, RoboBrain-X0's
+  `source.numeric.*`, statistics included); the export publishes the root's own name.
+- **Camera videos** are those under `observation.images.` when a root has any (SharpaDex's Hub
+  tactile streams `observation.tactile.*` are not cameras).
+
+Per-episode keys did not need remapping: kai0's `station.top_head` (one setup per delivered video
+file) is keyed by episode index in the episodes table, and the Hub keeps every episode index,
+length and data row (only the video packing changed); RoboBrain-X0's r1lite priors are one type
+file (`family.json`, `robot_type`), no per-recording keys, so the Hub's two merged roots take it
+as the 17 delivered recordings did. Table reads are now thread-safe (SAM 3 decode threads read
+episodes of several data files through one `LeRobotTables`; the setup stage failed on a
+30-episode selection before).
+
+Verified on node-local Hub downloads (`r4r produce` per root, `r4r merge --verify`, and
+`python -m r4r.export files` on one Hub data file for kai0, fetchman and robobrain), against the
+same episodes of the delivery:
+
+| root | episodes | cameras, fingertips/EE at 512 px | notes |
+|---|---|---|---|
+| kai0 task_a--base / advantage / dagger, task_b--dagger | 2, 2, 2, 3 | 0.0 px, 0 mm, 0 deg (intrinsics equal at 512) | `r4r check` estimates on the Hub frames 1.6-8 px at 512 |
+| robotwin_unified | 3 | 0.0 px | Hub marks it simulated (no QA) |
+| fetchman-data | 3 | 0.0 px, every r4r column equal | published joint feature `publisher.observation.joint_pos` |
+| sharpadex (the 14 delivered roots) | 1-2 each | 0.0 px | no tactile camera columns on the Hub; its other 481 Hub roots not checked |
+| robobrain-x0 r1lite (Hub eps 0, 322 and variant 107 = recordings 00, 13, 0d) | 3 | 0.0 px | |
+| full_folding wrists | 9 | 0.0 px | |
+| full_folding base (per-episode `episode_silhouette`, SAM 3 on each copy's frames) | 6 sample + 30 fresh | 4.5 px median (p90 11) between copies; 1-3 cm | a per-episode image fit: the copies' masks differ |
+
+The full_folding base cannot agree to 1 px between copies: it is fitted per episode on each
+copy's own frames, and its fit is no finer (the best starts within 0.01 loss lie 1-3 cm apart).
+On the 30 fresh validation episodes of round 9 with their checked clicks, the Hub route keeps 24
+(the delivery 26; the 3 bad delivery episodes are among the Hub's 6 dropped) at **11.8 px median
+at 512 (n 97, p90 21.5)**, the delivery's kept 11.3 px, all 30 12.6. The Hub copy says
+`source/is_simulation: false`, so the reconstruct fit check now runs on the recorded base (it
+never ran on the delivery) and flagged it at 84-149 px on both copies without the light solve
+improving the matches: `fit_check.confirm_px` 15 in the priors keeps the silhouette pose.
+
 ## UMI / handheld grippers (not in the generated tables)
 
 The generated tables cover `docs/status.md`'s robot roots; the UMI roots are listed here (records:

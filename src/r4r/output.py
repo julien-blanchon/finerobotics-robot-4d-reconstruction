@@ -89,6 +89,11 @@ class Layout:
     # False for a mobile base whose motion is not recorded: `observation.base.pose` is NaN in
     # every frame (the episode frame is then the base at each frame, cameras on the robot)
     base_pose: bool = True
+    # The moving base's body (None: a fixed base), named in the feature info
+    base_link: str | None = None
+    # Handheld devices: (name, body index, body name, the floating-chain joints that drive it);
+    # each gets `observation.base.<name>.pose`, its floating base
+    devices: tuple[tuple[str, int, str, tuple[str, ...]], ...] = ()
 
     def features(self) -> dict[str, dict[str, object]]:
         """LeRobot feature entries (`dtype`, `shape`, `names`, `info`) of the r4r columns."""
@@ -128,8 +133,14 @@ class Layout:
             if e.actuation is not None:
                 out[f"{prefix}.actuation"] = entry([1], ["actuation"])
         out["observation.base.pose"] = entry(
-            [7], list(POSE_NAMES), {"frame": "episode", "available": self.base_pose}
+            [7],
+            list(POSE_NAMES),
+            {"frame": "episode", "available": self.base_pose, "base.link": self.base_link},
         )
+        for name, _, body, _ in self.devices:
+            out[f"observation.base.{name}.pose"] = entry(
+                [7], list(POSE_NAMES), {"frame": "episode", "available": True, "base.link": body}
+            )
         joint_info: dict[str, object] = {"unit": "rad or m (description joints)"}
         out["observation.state_aligned"] = entry([len(self.joints)], list(self.joints), joint_info)
         if self.action:
@@ -162,6 +173,18 @@ class Layout:
                 "lag_frames": self.lag,
                 "action_aligned": self.action,
                 "robot": {"mobile": self.mobile, "base_pose": self.base_pose},
+                "bases": [
+                    {"name": "base", "feature": "observation.base.pose", "link": self.base_link}
+                ]
+                + [
+                    {
+                        "name": n,
+                        "feature": f"observation.base.{n}.pose",
+                        "link": body,
+                        "chain": list(chain),
+                    }
+                    for n, _, body, chain in self.devices
+                ],
             }
         )
 
@@ -184,6 +207,7 @@ def state_mapping(
             "offset": offsets.get(j, 0.0),
         }
         | ({"clip": by_name[j].clip} if by_name[j].clip is not None else {})
+        | ({"play": by_name[j].play} if by_name[j].play else {})
         for j in joints
     )
 
@@ -277,6 +301,8 @@ def frame_table(layout: Layout, out: EpisodeOutput) -> pa.Table:
     columns["observation.base.pose"] = (
         pose(base) if layout.base_pose else _vectors(torch.full((steps, 7), math.nan))
     )
+    for name, body, _, _ in layout.devices:
+        columns[f"observation.base.{name}.pose"] = pose(world[:, body])
     columns["observation.state_aligned"] = _vectors(out.state)
     if layout.action:
         assert out.action is not None

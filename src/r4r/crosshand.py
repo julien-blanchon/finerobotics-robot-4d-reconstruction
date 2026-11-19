@@ -660,7 +660,6 @@ def apply(part: pa.Table, theta: np.ndarray, hand: str) -> pa.Table:
     """The episode's rows with the second hand (`hand`: its camera, `ee` pose and fingertips)
     moved by `theta` [T, 4] about its camera's position."""
 
-
     from r4r.checks.scene import _column
 
     camera = _poses(_column(part, f"observation.camera.{hand}.pose"))
@@ -675,6 +674,9 @@ def apply(part: pa.Table, theta: np.ndarray, hand: str) -> pa.Table:
     ee = f"observation.ee.{hand}.pose"
     if ee in part.column_names:
         columns[ee] = _rows(g @ _poses(_column(part, ee)))
+    base = f"observation.base.{hand}.pose"
+    if base in part.column_names:
+        columns[base] = _rows(g @ _poses(_column(part, base)))
     tips = f"observation.ee.{hand}.fingertips"
     if tips in part.column_names:
         flat = _column(part, tips)

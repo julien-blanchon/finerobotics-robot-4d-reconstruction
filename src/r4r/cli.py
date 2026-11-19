@@ -1502,7 +1502,7 @@ class Reconstruct:
         from dataclasses import replace
 
         from r4r.output import frame_table
-        from r4r.reconstruction import dataset_layout, episode_output
+        from r4r.reconstruction import dataset_layout, episode_output, replay_record
 
         rig, number, qpos, poses, world = (
             routed.rig, routed.number, routed.qpos, routed.poses, routed.world
@@ -1511,7 +1511,9 @@ class Reconstruct:
             routed.intrinsics, routed.lens, routed.summary, routed.uncalibrated
         )  # fmt: skip
         loaded = rig.loaded[0]
-        layout = dataset_layout(rig.root, rig.robot, loaded.priors, rig.streams, loaded.joints)
+        layout = dataset_layout(
+            rig.root, rig.robot, loaded.priors, rig.streams, loaded.joints, loaded.state.shape[1]
+        )
         values = episode_output(
             rig.root,
             number,
@@ -1526,6 +1528,8 @@ class Reconstruct:
             lens,
         )
         values = replace(values, uncalibrated=uncalibrated)
+        skip = {n for _, _, n, _ in layout.devices} | {str(layout.base_link)}
+        summary["replay"] = replay_record(rig.robot, loaded.priors, qpos, world.double(), skip)
         return frame_table(layout, values), summary, layout.to_json()
 
     def _solved(self, number: int, summary: dict[str, object]) -> _Routed:
@@ -3168,23 +3172,25 @@ class Correct:
 
 @dataclass(frozen=True, slots=True)
 class Merge:
-    """A LeRobot v3 dataset from `r4r reconstruct` shards (`r4r.merge`, docs/output-spec.md):
-    by default a twin `<dest>/<dataset>--r4r` (index and r4r columns, `meta/episodes` linking
-    back with `source/episode_index`, videos linked from the main root); `--full` a merged
-    copy `<dest>/<dataset>` (the main rows with r4r's columns). Writes `meta/r4r.json`."""
+    """The dataset with r4r's outputs as a LeRobot v3 dataset `<dest>/<dataset>` (`r4r.merge`,
+    docs/output-spec.md): r4r's features in the data parquet, `r4r/*` columns in
+    `meta/episodes`, `meta/robot.json` + the URDF, every kinematic value written by the
+    published replayer. `--verify` replays every episode from the written files."""
 
     dataset: tyro.conf.Positional[str]
     reconstruction: tyro.conf.Positional[Path]
     dest: tyro.conf.Positional[Path]
-    full: bool = False
-    # Frames per data file (a row group per episode)
-    rows_per_file: int = 2_000_000
+    verify: bool = False
 
     def run(self) -> None:
         from r4r.merge import MergeConfig, merge
 
-        config = MergeConfig(full=self.full, rows_per_file=self.rows_per_file)
-        print(f"wrote {merge(dataset_root(self.dataset), self.reconstruction, self.dest, config)}")
+        target = merge(dataset_root(self.dataset), self.reconstruction, self.dest, MergeConfig())
+        print(f"wrote {target}")
+        if self.verify:
+            from r4r.replay import main as replay
+
+            replay([str(target)])
 
 
 @dataclass(frozen=True, slots=True)

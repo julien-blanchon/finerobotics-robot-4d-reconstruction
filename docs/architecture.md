@@ -226,7 +226,7 @@ stay free.
   episode with a low mean is flagged. For scene cameras it also computes the 2D shift that best
   fits the drawn robot to the Canny edges (chamfer) and to the image change. This shift is an
   error estimate, reported but not a flag. Results go to `checks.parquet` beside the shards,
-  then to `meta/r4r.json` at merge. The fit check (epipolar distance on the light bursts) is
+  then to `meta/episodes` (`r4r/valid`, `r4r/sync_rho`, ...) at merge. The fit check (epipolar distance on the light bursts) is
   unchanged. `r4r.checks.eval` scores any check against clicked fingertips or synthetic
   perturbations ([verification](verification.md#automatic-per-episode-checks-2026-11-16)).
   `r4r.checks.candidates` scores candidate poses of a static camera on the same frame pairs
@@ -234,9 +234,10 @@ stay free.
 - **Resumable:** a shard is written once, atomically; shards already written are skipped.
 - **Spread over processes:** `--shard i/n` takes the shards `k` with `k mod n = i`, e.g. a
   Slurm array: `--shard $SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT`.
-- **Merge:** `r4r merge` writes the shards as a LeRobot v3 dataset with `meta/r4r.json`
-  (quality and provenance), ~12 s per 1,000 SynGrasp episodes
-  ([packaging](output-spec.md#packaging-r4r-merge)).
+- **Merge:** `r4r merge` writes the delivered dataset with r4r's features, per-episode
+  `r4r/*` columns, `meta/robot.json` and the URDF, every kinematic value written by the
+  published replayer (`r4r.replay`); ~0.25 s per episode (300 molmobot episodes in 78 s with
+  `--verify`) ([output spec](output-spec.md)).
 
 ### Per-setup static cameras from the robot's silhouette (`r4r silhouette`)
 

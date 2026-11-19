@@ -1,0 +1,450 @@
+"""Replay r4r's forward kinematics from a published dataset alone (docs/output-spec.md, format
+`r4r/1`): `observation.state`, the floating-base features, `meta/episodes`, `meta/robot.json` and
+the URDF give back every camera, end-effector, fingertip, gripper and aperture value.
+
+Standalone on purpose (numpy and pyarrow only, no r4r import): the dataset ships a copy as
+`meta/robot/replay.py`. `r4r merge` computes the published values with these same functions.
+
+    python replay.py DATASET_ROOT [--episodes 0 1 2]     # prints the max error per feature
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+POSE = ("x", "y", "z", "qx", "qy", "qz", "qw")
+WORLD = "world"
+
+
+def rpy_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    """`Rz(yaw) Ry(pitch) Rx(roll)` (URDF)."""
+
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return np.array(
+        [
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ]
+    )
+
+
+def pose_matrix(vector: np.ndarray) -> np.ndarray:
+    """`[..., 7]` (`x y z qx qy qz qw`) → `[..., 4, 4]` (NaN stays NaN)."""
+
+    vector = np.asarray(vector, dtype=np.float64)
+    x, y, z, w = (vector[..., k] for k in (3, 4, 5, 6))
+    n = np.sqrt(x * x + y * y + z * z + w * w)
+    x, y, z, w = x / n, y / n, z / n, w / n
+    out = np.zeros((*vector.shape[:-1], 4, 4))
+    out[..., 0, 0], out[..., 0, 1], out[..., 0, 2] = (
+        1 - 2 * (y * y + z * z),
+        2 * (x * y - z * w),
+        2 * (x * z + y * w),
+    )
+    out[..., 1, 0], out[..., 1, 1], out[..., 1, 2] = (
+        2 * (x * y + z * w),
+        1 - 2 * (x * x + z * z),
+        2 * (y * z - x * w),
+    )
+    out[..., 2, 0], out[..., 2, 1], out[..., 2, 2] = (
+        2 * (x * z - y * w),
+        2 * (y * z + x * w),
+        1 - 2 * (x * x + y * y),
+    )
+    out[..., :3, 3] = vector[..., :3]
+    out[..., 3, 3] = 1.0
+    return out
+
+
+def pose_vector(matrix: np.ndarray) -> np.ndarray:
+    """`[..., 4, 4]` → `[..., 7]` (`x y z qx qy qz qw`, unit quaternion, `qw ≥ 0`)."""
+
+    m = np.asarray(matrix, dtype=np.float64)
+    r = m[..., :3, :3]
+    # Shepperd: the largest of 4w², 4x², 4y², 4z² gives a well-conditioned square root
+    t = np.stack(
+        [
+            1 + r[..., 0, 0] + r[..., 1, 1] + r[..., 2, 2],
+            1 + r[..., 0, 0] - r[..., 1, 1] - r[..., 2, 2],
+            1 - r[..., 0, 0] + r[..., 1, 1] - r[..., 2, 2],
+            1 - r[..., 0, 0] - r[..., 1, 1] + r[..., 2, 2],
+        ],
+        -1,
+    )
+    pick = np.nanargmax(np.where(np.isfinite(t), t, -np.inf), axis=-1)
+    s = np.sqrt(np.maximum(np.take_along_axis(t, pick[..., None], -1)[..., 0], 1e-300)) * 2
+    candidates = np.stack(
+        [
+            np.stack(
+                [
+                    (r[..., 2, 1] - r[..., 1, 2]) / s,
+                    (r[..., 0, 2] - r[..., 2, 0]) / s,
+                    (r[..., 1, 0] - r[..., 0, 1]) / s,
+                    s / 4,
+                ],
+                -1,
+            ),
+            np.stack(
+                [
+                    s / 4,
+                    (r[..., 0, 1] + r[..., 1, 0]) / s,
+                    (r[..., 0, 2] + r[..., 2, 0]) / s,
+                    (r[..., 2, 1] - r[..., 1, 2]) / s,
+                ],
+                -1,
+            ),
+            np.stack(
+                [
+                    (r[..., 0, 1] + r[..., 1, 0]) / s,
+                    s / 4,
+                    (r[..., 1, 2] + r[..., 2, 1]) / s,
+                    (r[..., 0, 2] - r[..., 2, 0]) / s,
+                ],
+                -1,
+            ),
+            np.stack(
+                [
+                    (r[..., 0, 2] + r[..., 2, 0]) / s,
+                    (r[..., 1, 2] + r[..., 2, 1]) / s,
+                    s / 4,
+                    (r[..., 1, 0] - r[..., 0, 1]) / s,
+                ],
+                -1,
+            ),
+        ],
+        -2,
+    )
+    q = np.take_along_axis(candidates, pick[..., None, None], -2)[..., 0, :]
+    q = q / np.linalg.norm(q, axis=-1, keepdims=True)
+    q = np.where(q[..., 3:] < 0, -q, q)
+    out = np.concatenate([m[..., :3, 3], q], -1)
+    finite = np.isfinite(m).all((-1, -2))
+    out[~finite] = np.nan
+    return out
+
+
+def _rotations(axis: np.ndarray, angle: np.ndarray) -> np.ndarray:
+    """`[T, 4, 4]` rotations about the unit `axis` by `angle [T]` (Rodrigues)."""
+
+    x, y, z = axis
+    k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    s, c = np.sin(angle)[:, None, None], np.cos(angle)[:, None, None]
+    out = np.zeros((len(angle), 4, 4))
+    out[:, :3, :3] = np.eye(3) + s * k + (1 - c) * (k @ k)
+    out[:, 3, 3] = 1.0
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Joint:
+    name: str
+    kind: str  # fixed | revolute | continuous | prismatic | floating
+    parent: str
+    child: str
+    origin: np.ndarray  # 4×4
+    axis: np.ndarray
+    mimic: tuple[str, float, float] | None  # source joint, multiplier, offset
+
+
+def parse_urdf(text: str) -> list[Joint]:
+    """The URDF's joints, parents before children (from `world` or the root link)."""
+
+    root = ET.fromstring(text)
+    joints = []
+    for j in root.iter("joint"):
+        origin = np.eye(4)
+        o = j.find("origin")
+        if o is not None:
+            origin[:3, :3] = rpy_matrix(*(float(v) for v in o.get("rpy", "0 0 0").split()))
+            origin[:3, 3] = [float(v) for v in o.get("xyz", "0 0 0").split()]
+        axis_element = j.find("axis")
+        axis = np.array(
+            [
+                float(v)
+                for v in (axis_element.get("xyz") if axis_element is not None else "1 0 0").split()
+            ]
+        )
+        mimic = j.find("mimic")
+        joints.append(
+            Joint(
+                j.get("name", ""),
+                j.get("type", "fixed"),
+                j.find("parent").get("link"),  # type: ignore[union-attr]
+                j.find("child").get("link"),  # type: ignore[union-attr]
+                origin,
+                axis / np.linalg.norm(axis),
+                None
+                if mimic is None
+                else (
+                    mimic.get("joint", ""),
+                    float(mimic.get("multiplier", 1)),
+                    float(mimic.get("offset", 0)),
+                ),
+            )
+        )
+    children = {j.child for j in joints}
+    ordered, known = [], {j.parent for j in joints} - children
+    while len(ordered) < len(joints):
+        ready = [j for j in joints if j.parent in known and j.child not in known]
+        assert ready, "the URDF is not a tree"
+        ordered += ready
+        known |= {j.child for j in ready}
+    return ordered
+
+
+def _backlash(value: np.ndarray, play: float) -> np.ndarray:
+    out = value.copy()
+    held = float(value[0])
+    for t, x in enumerate(value.tolist()):
+        held = min(max(held, x - play / 2), x + play / 2)
+        out[t] = held
+    return out
+
+
+def _shifted(value: np.ndarray, shift: float) -> np.ndarray:
+    """`q(t + δt)`, linear between frames, clamped to the episode."""
+
+    count = len(value)
+    at = np.clip(np.arange(count, dtype=np.float64) + shift, 0, count - 1)
+    below = np.floor(at).astype(np.int64)
+    above = np.minimum(below + 1, count - 1)
+    fraction = at - below
+    return value[below] * (1 - fraction) + value[above] * fraction
+
+
+def joint_positions(
+    robot: dict, episode: dict, columns: dict[str, np.ndarray], urdf: list[Joint]
+) -> dict[str, np.ndarray]:
+    """URDF joint values `[T]` per joint (spec 'Kinematics', steps 1-5): rows, map, lag,
+    offsets, mimic. `columns`: the episode's features (`[T, n]`), `episode`: its row of
+    `meta/episodes`."""
+
+    count = int(episode["length"])
+    rows = np.clip(np.arange(count) + int(episode["r4r/state_shift"]), 0, count - 1)
+    lag = robot["lag"]
+    q: dict[str, np.ndarray] = {}
+    for k, j in enumerate(robot["joints"]):
+        if j.get("feature") is None:
+            value = np.zeros(count)
+        else:
+            value = (
+                j["sign"]
+                * np.asarray(columns[j["feature"]], np.float64).reshape(count, -1)[rows, j["index"]]
+            )
+            if j.get("from") is not None and j.get("to") is not None:
+                (s0, s1), (t0, t1) = j["from"], j["to"]
+                value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)
+            if j.get("play"):
+                value = _backlash(value, j["play"])
+            if j.get("clip") is not None:
+                value = np.clip(value, *j["clip"])
+        extra = next(
+            (
+                v
+                for e, v in lag.get("joint_time_offsets", {}).items()
+                if re.fullmatch(e, j["joint"])
+            ),
+            0.0,
+        )
+        shift = float(episode["r4r/time_offset"]) + float(extra)
+        if shift:
+            value = _shifted(value, shift)
+        q[j["joint"]] = value + float(episode["r4r/joint_offsets"][k])
+    for joint in urdf:
+        if joint.mimic is not None:
+            source, multiplier, offset = joint.mimic
+            q[joint.name] = offset + multiplier * q.get(source, np.zeros(count))
+    return q
+
+
+def link_poses(
+    urdf: list[Joint],
+    q: dict[str, np.ndarray],
+    bases: dict[str, np.ndarray],
+    origins: dict[str, np.ndarray],
+    count: int,
+) -> dict[str, np.ndarray]:
+    """Every link's pose `[T, 4, 4]` in the episode frame: floating joints take their child's
+    pose from `bases` (link → `[T, 4, 4]`), `origins` replaces joint origins (joint → 4×4)."""
+
+    eye = np.broadcast_to(np.eye(4), (count, 4, 4))
+    poses: dict[str, np.ndarray] = {WORLD: eye}
+    for joint in urdf:
+        parent = poses.get(joint.parent, eye)
+        if joint.kind == "floating":
+            poses[joint.child] = bases[joint.child]
+            continue
+        local = origins.get(joint.name, joint.origin)
+        value = q.get(joint.name, np.zeros(count))
+        if joint.kind in ("revolute", "continuous"):
+            local = local @ _rotations(joint.axis, value)
+        elif joint.kind == "prismatic":
+            motion = np.broadcast_to(np.eye(4), (count, 4, 4)).copy()
+            motion[:, :3, 3] = joint.axis * value[:, None]
+            local = local @ motion
+        poses[joint.child] = parent @ local
+    return poses
+
+
+def episode_values(
+    robot: dict, episode: dict, columns: dict[str, np.ndarray], urdf: list[Joint]
+) -> dict[str, np.ndarray]:
+    """Every r4r value of one episode that forward kinematics gives (spec 'Kinematics')."""
+
+    count = int(episode["length"])
+    q = joint_positions(robot, episode, columns, urdf)
+    bases = {
+        b["link"]: pose_matrix(np.asarray(columns[b["feature"]], np.float64).reshape(count, 7))
+        for b in robot["bases"]
+        if b.get("link")
+    }
+    origins = {
+        key.split("/")[2]: pose_matrix(np.asarray(value, np.float64))
+        for key, value in episode.items()
+        if key.startswith("r4r/joint/") and key.endswith("/origin") and value is not None
+    }
+    poses = link_poses(urdf, q, bases, origins, count)
+    out: dict[str, np.ndarray] = {}
+    for cam in robot["cameras"]:
+        link = episode[f"r4r/camera/{cam}/link"]
+        mount = pose_matrix(np.asarray(episode[f"r4r/camera/{cam}/link_from_camera"], np.float64))
+        at = np.broadcast_to(mount, (count, 4, 4)) if link == WORLD else poses[link] @ mount
+        out[f"observation.camera.{cam}.pose"] = pose_vector(at)
+    for arm, e in robot["effectors"].items():
+        link = poses[e["link"]]
+        mount = pose_matrix(np.asarray(episode[f"r4r/ee/{arm}/link_from_ee"], np.float64))
+        out[f"observation.ee.{arm}.pose"] = pose_vector(link @ mount)
+
+        def point(p: dict) -> np.ndarray:
+            at = poses[p["link"]]
+            return (at[:, :3, :3] @ np.asarray(p["offset"], np.float64)) + at[:, :3, 3]
+
+        width = None
+        if e["type"] == "parallel" and len(e["pads"]) == 2:
+            y = (link @ pose_matrix(np.asarray(e["link_from_ee"], np.float64)))[:, :3, 1]
+            a, b = (point(p) for p in e["pads"])
+            width = np.maximum(((a - b) * y).sum(-1) - e["closed"], 0.0)
+            out[f"observation.ee.{arm}.gripper"] = width
+        tips = {n: point(p) for n, p in e["fingertips"].items()}
+        if e.get("aperture") == "gripper":
+            out[f"observation.ee.{arm}.aperture"] = width  # type: ignore[assignment]
+        elif e.get("aperture") == "thumb-index":
+            out[f"observation.ee.{arm}.aperture"] = np.linalg.norm(
+                tips["thumb"] - tips["index"], axis=-1
+            )
+        if tips:
+            out[f"observation.ee.{arm}.fingertips"] = np.stack(list(tips.values()), 1)
+    return out
+
+
+def errors(
+    computed: dict[str, np.ndarray], stored: dict[str, np.ndarray]
+) -> dict[str, tuple[float, float]]:
+    """Per feature, the largest difference (m or the value's unit) and rotation (rad, poses);
+    a NaN in one but not the other counts as infinite."""
+
+    out = {}
+    for name, value in computed.items():
+        other = np.asarray(stored[name], np.float64).reshape(value.shape)
+        mismatch = np.isnan(value) != np.isnan(other)
+        if mismatch.any():
+            out[name] = (math.inf, math.inf)
+            continue
+        if name.endswith(".pose"):
+            finite = np.isfinite(value).all(-1)
+            a, b = value[finite], other[finite]
+            dot = np.abs((a[:, 3:] * b[:, 3:]).sum(-1) / np.linalg.norm(b[:, 3:], axis=-1))
+            angle = 2 * np.arccos(np.clip(dot, -1, 1))
+            position = np.linalg.norm(a[:, :3] - b[:, :3], axis=-1)
+            out[name] = (float(position.max(initial=0)), float(angle.max(initial=0)))
+        else:
+            diff = np.abs(value - other)
+            out[name] = (float(np.nanmax(diff, initial=0)), 0.0)
+    return out
+
+
+class Replay:
+    """A published dataset's replay: `episode(i)` the values, `check(i)` their errors."""
+
+    def __init__(self, root: str | Path) -> None:
+        import pyarrow.parquet as pq
+
+        self.root = Path(root)
+        meta = self.root / "meta"
+        self.info = json.loads((meta / "info.json").read_text())
+        self.robot = json.loads((meta / "robot.json").read_text())
+        self.urdf = parse_urdf((meta / self.robot["urdf"]).read_text())
+        tables = [pq.read_table(p) for p in sorted((meta / "episodes").glob("*/*.parquet"))]
+        self.episodes = {int(r["episode_index"]): r for t in tables for r in t.to_pylist()}
+
+    def columns(self, index: int, names: list[str]) -> dict[str, np.ndarray]:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        row = self.episodes[index]
+        path = self.root / self.info["data_path"].format(
+            chunk_index=row["data/chunk_index"], file_index=row["data/file_index"]
+        )
+        table = pq.read_table(path, columns=["episode_index", *names])
+        table = table.filter(np.asarray(table["episode_index"]) == index)
+        out = {}
+        for name in names:
+            column = table[name].combine_chunks()
+            while pa.types.is_fixed_size_list(column.type) or pa.types.is_list(column.type):
+                column = column.flatten()
+            out[name] = np.asarray(column.to_numpy(zero_copy_only=False), np.float64).reshape(
+                table.num_rows, -1
+            )
+        return out
+
+    def inputs(self) -> list[str]:
+        features = {j["feature"] for j in self.robot["joints"] if j.get("feature")}
+        return sorted(features | {b["feature"] for b in self.robot["bases"]})
+
+    def joint_positions(self, index: int) -> dict[str, np.ndarray]:
+        row = self.episodes[index]
+        return joint_positions(self.robot, row, self.columns(index, self.inputs()), self.urdf)
+
+    def episode(self, index: int) -> dict[str, np.ndarray]:
+        return episode_values(
+            self.robot, self.episodes[index], self.columns(index, self.inputs()), self.urdf
+        )
+
+    def check(self, index: int) -> dict[str, tuple[float, float]]:
+        values = self.episode(index)
+        stored = self.columns(index, list(values))
+        return errors(values, stored)
+
+
+def main(argv: list[str]) -> None:
+    root = Path(argv[0])
+    replay = Replay(root)
+    chosen = (
+        [int(a) for a in argv[argv.index("--episodes") + 1 :]]
+        if "--episodes" in argv
+        else sorted(replay.episodes)
+    )
+    worst: dict[str, list[float]] = {}
+    for index in chosen:
+        for name, (d, r) in replay.check(index).items():
+            w = worst.setdefault(name, [0.0, 0.0])
+            w[0], w[1] = max(w[0], d), max(w[1], r)
+    for name, (d, r) in sorted(worst.items()):
+        print(f"{name}: {d:.3g} (m or unit), {r:.3g} rad")
+    total = max((max(v) for v in worst.values()), default=0.0)
+    print(f"{len(chosen)} episodes, max error {total:.3g}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

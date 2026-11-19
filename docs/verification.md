@@ -442,7 +442,7 @@ a stage after `r4r reconstruct`. It applies a per-episode rotation of one moving
 - *Gate.* The rotation is applied only if it is at most 6° and comes from at least 12 part
   offsets on at least 4 frames. It then moves the camera's pose column in the shard.
 - *Record.* Every episode gets `corrections.<camera>` (degrees, parts, frames, applied or why
-  not), which `r4r merge` copies into `meta/r4r.json`. Episodes already corrected are skipped.
+  not), which `r4r merge` copies into `meta/episodes` (`r4r/*` columns, `r4r/record`). Episodes already corrected are skipped.
 - *Test.* `tests/test_check_parts.py` uses a synthetic scene with a 2° camera rotation and the
   true body labels as features. It checks that the rotation is undone, that the gate refuses
   large or thin corrections, and that the shard columns are rewritten.
@@ -519,7 +519,7 @@ episode it scans three fixes:
 
 No single lag, scale or neighbour's state brings any flagged episode near the in-sync 0.6–0.9.
 They stay flagged: `r4r check` writes `sync_flagged`, and `r4r merge` copies it into
-`meta/r4r.json` (`checks.sync_flagged`).
+`meta/episodes` (`r4r/*` columns, `r4r/record`) (`checks.sync_flagged`).
 
 | dataset | random sample | flagged episodes | share of frames (hours) |
 |---|---|---|---|
@@ -722,7 +722,7 @@ and scores held-out clicks. `mkhand.py` and `setclicks.py` hold the new held-out
   separates better within the flagged episodes.
 - A stricter G2 threshold of mean ρ < 0.15 keeps 12 of 15 off episodes and drops 6 of 8 false
   flags (precision 86 %). The threshold is not changed in code, since G1 has no labels at 0.15.
-  `sync_rho` is in `meta/r4r.json` (`checks.sync_rho`) for users to threshold per dataset.
+  `sync_rho` is in `meta/episodes` (`r4r/*` columns, `r4r/record`) (`checks.sync_rho`) for users to threshold per dataset.
 - Share of G2 hours off: ~64 % of the 29 % flagged, so ~18 %. The labels are thin (22 flagged
   episodes).
 
@@ -2304,7 +2304,7 @@ with the CPU rule's flags kept:
 - The risk is mostly the dataset: at the 90 % target it flags all of 5b28, airoa, DreamDojo,
   realsource and 90 % of G1, and almost nothing on DROID, abc, dual-franka, trex. That is the
   honest answer to "which datasets can have such errors": the table above, and per episode the
-  `risk` value in `meta/r4r.json`, which a user can threshold.
+  `risk` value in `meta/episodes` (`r4r/*` columns, `r4r/record`), which a user can threshold.
 - Per dataset (held-out halves):
 
 | dataset | scene cameras | > 30 px | CPU rule: flagged / > 30 px kept / > 50 px kept | risk, 80 % target (≈ 0.109, default): flagged / recall > 30 / > 30 px kept / > 50 px kept | risk, 90 % target (≈ 0.053): flagged / > 30 px kept / > 50 px kept |
@@ -2515,7 +2515,7 @@ a 0 % is an upper bound of a few percent, not a zero):
   fires), so a wrong wrist mount is not caught per episode. It is a dataset-level error that
   the status validation measures.
 
-**What a user gets.** `meta/r4r.json` `qa` per episode and camera (`docs/output-spec.md`):
+**What a user gets.** `meta/episodes` (`r4r/*` columns, `r4r/record`) `qa` per episode and camera (`docs/output-spec.md`):
 `flagged` with its reasons (`sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`),
 `ok`, or `nan`. Dropping the flagged cameras of a passing dataset loses ~28 % of its scene
 cameras. In this calibration it removes 57 % of the > 30 px, 75 % of the > 50 px and 88 % of
@@ -2605,7 +2605,7 @@ The flag rate differs per dataset with the masks. Humanoid and mobile heads, whe
 arm" covers body parts and other robots (ActionNet 88 %, hiw-500 95 % at 3 px), score high even
 where the clicks pass. Fixed arms and static views score low (dual-franka 0 %, abc 0-14 %,
 DROID 24 %). So `qa_flagged` means *review*; it does not mark an episode invalid (`valid` in
-`meta/r4r.json` stays on the sync and frozen flags).
+`meta/episodes` (`r4r/*` columns, `r4r/record`) stays on the sync and frozen flags).
 
 **Cost** (GH200 shared with other jobs, 4 CPU threads, loaded login node):
 - GPU: 0.096 s per masked frame (20,217 frames over 32 runs), plus ~10 s to load SAM 3 per
@@ -2682,7 +2682,7 @@ moving heads are weaker. The lowest in-sync scores are not noise:
 - One sim false positive, arx-lift-2 79000 (0.17).
 
 `r4r check` writes `checks.parquet` beside the shards, and `r4r merge` copies it into
-`meta/r4r.json` (`checks`: `sync_rho`, `sync_flagged`, per camera `sync_rho`, `error_px`). The
+`meta/episodes` (`r4r/*` columns, `r4r/record`) (`checks`: `sync_rho`, `sync_flagged`, per camera `sync_rho`, `error_px`). The
 fit check of `r4r reconstruct` is unchanged: the image checks decode 32 frames per camera, and
 on the fast route (13–40 ms, no video) that would be most of the cost.
 
@@ -3493,7 +3493,7 @@ Per dataset, CPU only (`CUDA_VISIBLE_DEVICES=""`, `OMP_NUM_THREADS=8`), commit `
    `r4r reconstruct … --episodes … --uncalibrated nan`, then `r4r merge` (twin).
 3. Checks from the twin only: columns and feature info against `output-spec.md`, NaN only in
    cameras the side file calls `not calibrated` or the priors ignore, `|q| = 1` and `qw ≥ 0`,
-   base pose identity at frame 0 (everywhere for static robots), `meta/r4r.json` fields.
+   base pose identity at frame 0 (everywhere for static robots), `meta/episodes` (`r4r/*` columns, `r4r/record`) fields.
 4. Overlay from the twin's fields on frames loaded through `LeRobotDataset` (2 episodes ×
    3 frames, every camera): TCP axes, jaw points at ±aperture/2, fingertips, with the twin's
    pose, intrinsics and distortion. Twins without EE columns: the description's meshes (or
@@ -3563,7 +3563,7 @@ unless stated.
 
 Every merged twin passed the format checks: columns and shapes as specified, `|q| − 1 <
 1e-4` and `qw ≥ 0` everywhere, base identity at frame 0 (and in every frame for static
-robots), `meta/r4r.json` with every dataset and per-episode field, NaN only where the side file
+robots), `meta/episodes` (`r4r/*` columns, `r4r/record`) with every dataset and per-episode field, NaN only where the side file
 says `not calibrated` or the camera is ignored (`camera.calibrated: false`).
 
 ## Problems found

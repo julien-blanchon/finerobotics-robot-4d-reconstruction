@@ -487,7 +487,7 @@ episodes, with the overlay.
 
 After `r4r reconstruct`, `r4r check <dataset> out/` compares every episode with its own video,
 independently of the solve (CPU, ~0.2–2 s per episode; `src/r4r/checks/`). It writes
-`checks.parquet` beside the shards, and `r4r merge` copies it into `meta/r4r.json`.
+`checks.parquet` beside the shards, and `r4r merge` copies it into `meta/episodes` (`r4r/*` columns, `r4r/record`).
 
 - **Sync** (flag). For 16 frame pairs, it compares how much the image changes with how much the
   state says the robot (static camera) or the camera itself (wrist, head) moves. `ρ` is the
@@ -528,7 +528,7 @@ few degrees per episode, which no dataset-level value holds (AgiBot G1 top_head)
 - Per episode, it fits a rotation that puts the drawn parts on the parts the classifier finds
   in 12 frames.
 - The rotation is applied only if it is at most 6° and comes from enough parts. The result is
-  written into the shard and `meta/r4r.json` (`corrections`).
+  written into the shard and `meta/episodes` (`r4r/*` columns, `r4r/record`) (`corrections`).
 - For a large dataset, cache the classifier once with `--train-only`, then run `--shard i/n`
   workers. Each worker corrects the shards `k mod n = i`, and a run can resume. The G1 command
   is in `priors/onboarding/agibot__g1.md`, "Production run".

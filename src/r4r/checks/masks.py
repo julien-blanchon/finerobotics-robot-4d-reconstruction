@@ -525,7 +525,7 @@ def episode_flags(
     return {e: (v, v > config.flag_px) for e, v in worst.items()}
 
 
-VERDICTS = ("ok", "flagged", "nan")
+VERDICTS = ("ok", "flagged", "unchecked", "nan")
 
 
 def video_widths(root: Path) -> dict[str, float]:
@@ -570,9 +570,9 @@ def camera_verdicts(
 ) -> dict[str, dict]:
     """Per camera of one episode, the QA verdict (`docs/output-spec.md`, `qa`):
 
-    - `nan`: the camera is written NaN (not calibrated), or nothing judged it (a wrist view,
-      or a scene view with no masked frame where a TCP is drawn) and no episode-level rule
-      fired;
+    - `nan`: the camera is written NaN (not calibrated): no pose;
+    - `unchecked`: the camera is posed, but nothing judged it (a wrist view, or a scene view
+      with no CPU estimate, no masked frame where a TCP is drawn) and no rule fired;
     - `flagged`: a rule fired, listed in `reasons`: `sync` / `frozen` (the episode is not
       valid), `fit` (the light route's fit check), `fallback` (the camera's setup has no block
       and took the dataset-level values), `correct` (`r4r correct` found a turn past its gate,
@@ -631,7 +631,7 @@ def camera_verdicts(
         if p is not None and config.risk_p is not None and p > config.risk_p:
             reasons.append("risk")
         judged = value is not None or estimate is not None or tip is not None
-        verdict = "flagged" if reasons else ("ok" if judged else "nan")
+        verdict = "flagged" if reasons else ("ok" if judged else "unchecked")
         out[camera] = {
             "verdict": verdict,
             "reasons": ",".join(reasons),

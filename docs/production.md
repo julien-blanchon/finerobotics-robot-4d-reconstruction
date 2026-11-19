@@ -46,7 +46,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `unchecked` (posed, nothing judged it: wrist views) / `nan` (no pose) (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -57,7 +57,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
   not say so are listed in the config without checks.
   `r4r merge DATASET OUT DEST` turns the shards into the published LeRobot dataset
   ([output spec](output-spec.md)).
-- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
+- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `unchecked` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
   (cameras NaN), `fit_flagged`, `sync_rho` / `sync_flagged`, `frozen`, `corrected` (corrections
   applied), `setup` (its keys) and `fallback`: the episode's key has no block in the priors (a new
   or unknown unit, station or session) or the table keys other episodes but not this one, so it
@@ -84,6 +84,125 @@ episodes table (`priors/<family>/<dataset>.episodes.parquet`); the audit counts,
 episodes the table keys and what the others get (`experiments/production/audit.py`). No
 episode is left in a state that needs a person: it is keyed, falls back to the dataset values
 (flagged), is NaN, or fails with the reason.
+
+## Why some cameras are uncalibrated (2026-11-19)
+
+A camera is written NaN in an episode when nothing calibrates it there: blank rather than drawn
+wrong. Asked from the unseen-episode report (`archives/report-2026-11-19-unseen/`), per camera of
+the roots it named: the share of episodes (and hours) written NaN on main before this change, and
+why, from the priors, the episodes tables and `priors/production.json` alone
+(`experiments/production/nan_reasons.py`, no video read; the first reason that applies):
+
+- **no setup key**: the camera is calibrated per setup, and the episode's setup was never
+  identified (the keying tool left it unlabelled);
+- **never fitted**: the episode's setup is keyed, but no station block calibrates it: the setup
+  stage has not reached it yet, or no setup stage exists for it (`start only`: the setup has only
+  the dataset's starting pose);
+- **gate rejected**: a setup stage fitted it and its gate refused the result;
+- **setup too small**: under the stage's `min_episodes` (two disjoint samples are needed);
+- **no record**: the camera is recorded per episode and this episode's record is missing or was
+  dropped as untrustworthy (DROID's repaired exteriors);
+- **written NaN by config** (`nan_cameras`): the dataset-level camera failed its validation;
+- **ignored**: a worn camera with no pose at all (no column is calibrated);
+- **episode fails**: the robot itself is not placed (a walking base with no odometry), so every
+  camera is NaN;
+- **not a NaN**: the report's per-camera label `nan` was the QA *verdict*, which until now also
+  meant "posed, but nothing judged it" (every wrist view). Those cameras were posed and drawn.
+  The verdict is now `unchecked` for them; `nan` means no pose only.
+
+| root | camera | NaN on main: episodes (share), h | why | now |
+|---|---|---|---|---|
+| openneodata/ur5e | third_view | 32,715 (99.2 %), 688 h | never fitted: 1,205 setups, 2 calibrated; no automatic per-setup route (silhouette 0-1 of 30 setups under four gripper models: close-up views of the gripper alone do not pin the camera, `ur__ur5e.md`) | NaN (below) |
+| openneodata/ur5e | left_wrist_view | 100 %, 692 h | ignored: mount never pinned | ignored |
+| openneodata/flexiv-rizon4 | third_view | 20,407 (97.9 %), 410 h | never fitted: 624 setups, 1 clicked; no setup stage | NaN (below) |
+| openneodata/flexiv-rizon4 | left_wrist_view | 100 %, 412 h | ignored | ignored |
+| openneodata/arx5 | third_view | 20,035 (62.6 %), 445 h | never fitted 18,500 (415 h: setups of 10+ episodes the `silhouette` stage has not reached; it passes 1 setup in 3-6), setup too small 1,096 (27 h), focal unknown 439 (2 h) | per setup in production (stage configured) |
+| robomind2/dual-franka-real-all-tasks | camera_right | 63,413 (80.8 %), 138 h | never fitted 54,155 (21 of 28 DINO-layout keys), start only 6,610, no setup key 2,648 | per episode (below) |
+| robomind2/dual-franka-real-all-tasks | camera_left | 28,573 (36.4 %), 42 h | no setup key 28,056 (thumbnail labeller left them unlabelled), never fitted 517 | per episode (below) |
+| robomind2/agilex-5b28c0d50bec | camera_front | 3,827 (17.7 %), 60 h | ARX group 2,493 (38 h): its arm model is not validated, no camera for the group; stations with only a start 1,334 (21 h) | NaN |
+| droid/droid, robointer-droid | exterior_1_left / exterior_2_left | 9,848 (10.3 %) / 7,813 (8.2 %), 51 / 44 h each | no record: missing upstream or dropped by `repair_exteriors.py` as untrustworthy | per episode (below) |
+| robointer-droid | wrist_left (ep 75033) | 0 | not a NaN: the QA verdict label | `unchecked` |
+| hifi-umi-2k | head_main, head_main_stereo_right | 100 %, 2,137 h | ignored: a head-worn camera, moving within the episode, no pose recorded (not a static camera: a per-episode fit does not apply; it would need a per-frame solve from the two tracked grippers) | ignored |
+| hifi-umi-2k | four hand fisheyes (ep 301589) | 0 | not a NaN: the QA verdict label | `unchecked` |
+| kai0/task_a--base, --advantage | top_head | 488 (16.0 %), 4.8 h each | gate rejected 448 (files whose pooled fit failed IoU / precision / scatter), file never tried 40 (the stage tries it in production) | NaN where the gate refuses |
+| kai0/task_a--dagger | top_head | 489 (14.1 %), 3.3 h | as task_a | as task_a |
+| kai0/task_b--base, task_c--base | top_head | 99.3 % / 99.0 %, 42 / 60 h | no setup stage: the arm model is off (36.7 / 60.8 px on fresh files whatever the camera), so a camera fit cannot be validated | NaN (needs the ARX X5 arm model first) |
+| robocoin/lane02-agilex-cobot-magic | cam_high_rgb | 3,922 (24.1 %), 26 h | setup too small 1,825 (294 setups under 13 episodes), start only 2,097 (27 setups with no fit and setups the stage has not reached) | NaN for the small setups |
+| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | written NaN by config: a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | NaN |
+| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | NaN |
+| robocoin/lane102-galbot-g1 | wrists | 0 | not a NaN: the QA verdict label | `unchecked` |
+| robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
+| full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
+
+**Closing the gaps (2026-11-19, `experiments/cams/`).** The `episode_silhouette` stage now
+serves any static camera re-placed between setups (options above): per episode, SAM 3 masks of 10
+frames (never within 30 frames of either end), a silhouette fit with the focal held, seeded from
+every calibrated pose of that camera, and two gates: the silhouette loss, then `r4r check`'s
+camera estimate on the episode reconstructed with the new pose, at most 20 px at 512 px wide.
+It runs only where the route leaves the camera NaN (`uncovered`); a held setup or record is never
+replaced. Gates set on calibrated episodes first (`experiments/cams/calib.py`: each episode fitted
+with its own setup's pose left out of the seeds, compared with that setup's validated camera),
+then a pilot on never-used uncovered episodes, then blind clicks on the pilot's kept episodes
+(`r4r.viz.reader` two-pass reading, a second reader's check, `experiments/cams/score.py`: each
+click against the nearest drawn jaw tip of either arm, px at 512).
+
+| root, camera | calibration (leave-setup-out) | pilot: kept / uncovered episodes | NaN on main -> projected | fresh checked clicks (never-used episodes) |
+|---|---|---|---|---|
+| dual-franka camera_right | 20 episodes of 7 stations: 5.3-11.5 px from the station camera, loss 0.9-1.9 | 27 / 40 (4 more refused by the check gate) | 80.8 % -> ~26 % of episodes | 11.8 px median, p90 28.2 (n 18, 11 episodes) |
+| dual-franka camera_left | 14 episodes of 10 stations: 4-12 px at loss <= 1.3, up to 29 px above (setup A left out has no near seed) | 19 / 29 (4 refused by the check gate) | 36.4 % -> ~12 % | 6.7 px, p90 16.4 (n 15, 10 episodes) |
+| dual-franka, both | | | | **7.1 px median, p90 20.6, > 30 px 6 % (n 33, 21 episodes)** |
+| droid exterior_1 / exterior_2 (no record) | 24 recorded episodes, own record left out of 328 seeds: 2.6-13 px from the record at loss <= 1.4, but 26-32 px on two: the loss alone does not separate (records themselves are cm off) | 59 / 154 camera-episodes (38 %); the check gate refused 57 that passed the loss gate (estimates 23-240 px) | exterior_1 10.3 % -> ~6 %, exterior_2 8.2 % -> ~5 % | **12.7 px median, p90 34.2, > 30 px 11 % (n 35, 25 episodes)**; the recorded exteriors: 6.5 px |
+| robointer-droid | same videos and route as DROID (its own table) | not piloted separately | as DROID | as DROID |
+| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7): a near-constant 25-30 px offset; the focal is held at 362 px but uncertain (±30 % in the priors), which a per-episode fit with the focal held cannot absorb |
+
+Before the wide search (`wide`: 3,000 candidates up to ~0.5 m and 30° around the seeds, screened),
+camera_right kept 11 of 40: half the uncovered setups put the camera much nearer the arm than any
+calibrated station, out of reach of starts jittered by 5 cm and 5°.
+
+**Not closed, and why.**
+- **openneodata ur5e / flexiv third_view (1,100 h):** no calibrated pose near most setups (2 and 1
+  calibrated setups) and the views are close-ups of the gripper alone; the per-setup silhouette
+  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). A per-episode fit has even
+  less to pin it. Not attempted here; needs fingertip keypoints over many frames (the record's
+  suggestion) or a calibrated wrist camera.
+- **openneodata arx5 third_view:** the per-setup stage is configured and runs in production; its
+  right arm base is placed per setup (`free_body`), which `episode_silhouette` does not fit. Left
+  as is.
+- **kai0 task_b / task_c base top_head:** the arm model is off (37-61 px whatever the camera); a
+  camera fit cannot be validated until the ARX X5 model is fixed.
+- **robocoin lane04 / lane108 head:** a camera on the head link, not a scene camera: its error
+  changes sign between episodes (per-episode head motion or a gripper timing issue), so it would
+  need a per-episode mount correction (as `r4r correct` does for AgiBot's head), not a static fit.
+- **robomind2 5b28 ARX group camera_front:** the ARX arm model of that group is not validated.
+- **hifi-umi head cameras:** worn on the head and moving within the episode: no static fit
+  applies.
+- **full_folding base:** already per episode; the episodes its loss gate refuses stay NaN (a
+  looser loss gate backed by the check gate would need its own validation on fresh clicks).
+
+**lane100 walking (episodes 4177, 5110, and the other 1,910).** They failed because the walking
+station freed the base per frame and lane100 records no IMU, so its legged odometry cannot run.
+Every camera and both arms hang on `base_link`, so the head and wrist views of the arms do not
+depend on the unknown base motion. The walking station now sets `base_pose: false`: the episode is
+produced in the base frame at every frame (cameras, end effectors posed), `observation.base.pose`
+NaN; `arm_offsets` fits walking episodes too (as lane01's, where 93.7 % pass). 4177 and 5110 now
+reconstruct (fast route) and `r4r merge --verify` replays them (max 9.4e-8).
+Fresh checked head-view fingertip clicks on 24 never-used walking episodes (all 24 fast, offsets
+applied on 24): **23.3 px median, > 30 px 33 % (n 9, 8 episodes)**; standing lane100 is 15.7 px
+(> 30 px 32 %, n 59). Only 9 of 45 targets were readable (walking hands are mostly a blur at the
+frame's lower edge), so this is a small sample; the head and arm model are the standing ones.
+
+**Cost** (measured on jpbl-s01-04, loaded node; HF at cpu-upgrade $0.03/h for 8 vCPU with the
+cluster-to-HF factor 1.6, SAM 3 masks at 1008 px on rtx-pro-6000 at $18 per million frames, 'SAM 3
+engine' above). Per camera-episode the stage tried: SAM 3 masks of 10 frames ~1.0 GPU-s (GH200,
+model load amortised over 40), the fit 2.4 GPU-s on the GPU or 60-80 s wall at 4 threads on the CPU
+(~300 CPU-s; the wide search adds little), the confirm reconstruction and check 24 CPU-s (dual-franka,
+light-route cameras) / 4.8 CPU-s (DROID) per episode the loss gate kept. On HF: masks $0.18, CPU fit
+~$0.50, confirm ~$0.04: **~$0.72 per 1,000 camera-episodes** (fits on cpu-upgrade are cheaper than
+on a GPU flavour: ~$2.3 per 1,000 at 3 s on rtx-pro-6000). Projection over the uncovered
+camera-episodes, each tried once: dual-franka 92,000 -> **~$66**, DROID 17,700 and robointer-droid
+17,600 -> **~$25** (robointer could take DROID's fits through its episode map: ~$12 less); lane100
+walking: `arm_offsets` 11.4 CPU-s per episode, 1,912 episodes -> 6 CPU-h, **~$0.04**. Halving the fit's
+steps (150 -> 75) would roughly halve the CPU part; not measured for accuracy.
 
 ## Summary
 
@@ -284,8 +403,8 @@ new names. Kuavo walking episodes fail by design (base not calibrated), with the
 
 ## Automatic per-episode error detector (2026-11-18)
 
-Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons) or
-`nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output
+Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons),
+`unchecked` (posed, nothing judged it) or `nan` (no pose) (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output
 spec](output-spec.md)). Calibration against checked clicks:
 [verification](verification.md#automatic-per-episode-error-detector-2026-11-18).
 
@@ -449,6 +568,14 @@ $H collect RUN DEST [--into priors]       # episodes: shards gathered + `--final
   held, seeds = the dataset's calibration cameras), gated on the silhouette loss; a passing pose is written
   as the episode's recorded pose (`x, y, z, qw, qx, qy, qz` in the episodes table: fast route), a failing
   episode keeps the camera NaN; `sil_loss.<camera>` marks every tried episode.
+  Since 2026-11-19 it serves any static camera re-placed between setups: `seeds: "stations"`
+  (every calibrated pose of the camera in the priors: dataset, station blocks, episodes-table
+  records; `seed_cap`), `screen` (fit only the seeds of lowest loss), `wide` (metres, degrees,
+  count: candidates far around the seeds, screened, for setups unlike every calibrated one),
+  `uncovered` (only episodes the route leaves the camera uncalibrated in), and `check_px`: a
+  second gate, `r4r check`'s camera estimate on the episode reconstructed with the new pose must be
+  finite and at most `check_px` at 512 px wide (`sil_check.<camera>`); the fit poses the robot with
+  the episode's own joint and time offsets.
 
 ### Pilots per flavour
 

@@ -153,7 +153,7 @@ click against the nearest drawn jaw tip of either arm, px at 512).
 | dual-franka, both | | | | **7.1 px median, p90 20.6, > 30 px 6 % (n 33, 21 episodes)** |
 | droid exterior_1 / exterior_2 (no record) | 24 recorded episodes, own record left out of 328 seeds: 2.6-13 px from the record at loss <= 1.4, but 26-32 px on two: the loss alone does not separate (records themselves are cm off) | 59 / 154 camera-episodes (38 %); the check gate refused 57 that passed the loss gate (estimates 23-240 px) | exterior_1 10.3 % -> ~6 %, exterior_2 8.2 % -> ~5 % | **12.7 px median, p90 34.2, > 30 px 11 % (n 35, 25 episodes)**; the recorded exteriors: 6.5 px |
 | robointer-droid | same videos and route as DROID (its own table) | not piloted separately | as DROID | as DROID |
-| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7): a near-constant 25-30 px offset; the focal is held at 362 px but uncertain (±30 % in the priors), which a per-episode fit with the focal held cannot absorb |
+| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7). Then per setup with look-at starts and the scene focal (490 px): 5 of 40 setups kept, 29.3 px median, 43 % > 30 px (n 21): not the focal (below) |
 
 Before the wide search (`wide`: 3,000 candidates up to ~0.5 m and 30° around the seeds, screened),
 camera_right kept 11 of 40: half the uncovered setups put the camera much nearer the arm than any
@@ -162,9 +162,18 @@ calibrated station, out of reach of starts jittered by 5 cm and 5°.
 **Not closed, and why.**
 - **openneodata ur5e / flexiv third_view (1,100 h):** no calibrated pose near most setups (2 and 1
   calibrated setups) and the views are close-ups of the gripper alone; the per-setup silhouette
-  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). A per-episode fit has even
-  less to pin it. Not attempted here; needs fingertip keypoints over many frames (the record's
-  suggestion) or a calibrated wrist camera.
+  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). **Second attempt
+  (2026-11-19, oneo3v), not written:** the camera model is named nowhere (card, paper, upstream
+  meta, repos); scene vanishing points give one focal for ur5e, flexiv and arx5, **~490 px at
+  512** (ur5e 490, 90 % interval 490-500; the priors held 362 and 662). The focal is not the
+  failure: silhouette losses are flat in it. A per-setup route that needs no calibrated seed
+  (`episode_silhouette` with `per_setup`, `lookat` starts, two of up to three episodes agreeing
+  within 8 px, loss and `r4r check` gates) keeps 5 of 40 fresh ur5e setups and 2 of 40 flexiv, and
+  fresh checked clicks on agreeing setups are **29.3 px median, 43 % over 30 px (n 21)**, with
+  false accepts the gates miss (auto-31954: agreement 4.5 px, check 5.8 px, clicks 48-70 px).
+  Both episodes of a setup show the same gripper-only view, so they agree on the same wrong
+  camera. Needs a third-view-accurate gripper outline or fingertip keypoints (`ur__ur5e.md`,
+  'Third view: camera, focal and a per-setup route without seeds').
 - **openneodata arx5 third_view:** the per-setup stage is configured and runs in production; its
   right arm base is placed per setup (`free_body`), which `episode_silhouette` does not fit. Left
   as is.
@@ -724,6 +733,33 @@ which compiles: see 'SAM 3 engine' below).
   job's `result.json`, `util.jsonl`, `rows.parquet`; the local benchmarks):
   `archives/hands-cost-2026-11-18.tar`.
 
+**Full pass (2026-11-19).** rtx-pro-6000, `R4R_SAM3_FP8=1`, 336 px, batch 128, bundle from main
+b5d40aa + `--mirror` (bucket `finerobotics/r4r-prod`, run `hyhands-full-a720`). Pilots on
+3,000 contiguous episodes per job (seconds of the SAM 3 pass, after install, load and compile):
+
+| decode | threads | frames/s | decode wait s | GPU util | $ / 1k episodes (the pass, download included) |
+|---|---|---|---|---|---|
+| mount | 192 | 100 | 188 | 21 % | 0.061 |
+| mount | 92 (the default, `4 × cores`) | 116 | 156 | 23 % | 0.053 |
+| mount | 32 | 166 | 94 | 34 % | 0.037 |
+| mount | 16 | 229 | 54 | 45 % | 0.027 |
+| mount | 8 | 217 | 60 | 41 % | 0.028 |
+| **`--mirror`** (4.2 GB in 15 s), 16 threads | 16 | **470** | 1 | 94 % | **0.017** |
+
+- Seeking through the mount is latency-bound and gets *slower* with more threads (more opens of
+  the same files): the 358 frames/s measured on 600 episodes was not reached on 3,000. `--mirror`
+  (`job.py` `mirror`: the slice's cam_high videos and data files downloaded whole, ~390 MB/s,
+  then read locally) makes the pass GPU-bound; rows identical to the mount's (6,000 episodes:
+  same verdicts, same pairs, rotations equal).
+- **Full run:** 250,533 episodes, 6 jobs (41,756 each: mirror 65 GB in 170 s, SAM 3 708 s of
+  which 6 s waiting, solve 16 s on 23 cores), ~1,045 s each, launch to last job done ~19 min:
+  **1.74 machine-h, $4.78** ($0.019 per 1k episodes, $2.39 per 1M frames with the downloads and
+  installs). Pilots $1.70 (7 jobs). Every episode has a row: **234,253 pass** the gate (93.5 %,
+  89 to 94 % per tenth of the index), 16,280 keep cam_high NaN (9,269 with < 12 matched hands,
+  7,011 over the 14 px residual). Against the 85 earlier rows: 84 of 85 verdicts agree,
+  rotations 0.36 deg apart (median; p90 0.83, max 2.0: the 336 px fp8 engine against the 1,008 px
+  pipeline), episode 55461 now fails (2 matched hands).
+
 ### SAM 3 engine: frames per dollar (`r4r.sam3_engine`, 2026-11-18)
 
 One SAM 3 batch engine for every stage that segments frames by a text prompt:
@@ -1212,3 +1248,121 @@ the held-out numbers after.
 | robomind2/dual-franka-real-all-tasks | 0 | robotiq_2f85 | 85 | left 9 / 9; right — | left — / 3 / —; right — | — | unreadable (jaws mostly out of view or not segmented) |
 | robomind/agilex-real | 0 | arx_x5 | — | left 77 / 0; right 0 / 0 | left 2 / 29 / 29; right 3 / 29 / 18 | measured/empty | ok |
 | xvla-soft-fold/xvla-soft-fold | 0 | piper | 70 | left —; right 56 / 56 | left 1 / 2 / 2; right 1 / 2 / 1 | — | unreadable (jaws mostly out of view or not segmented) |
+
+### The per-episode check in production (HF Jobs, 2026-11-19)
+
+**Decision (2026-11-19, after the cost below): a per-dataset sample, not every episode.** The
+`gripper` run checks a seeded random 1 % of a root's episodes (at least 100, `--max-sample` to
+cap; `r4r.checks.gripper_sample`) and writes a sidecar `gripper_view-<i>.json` (rate, seed,
+episodes, frames, size, known `limit`) beside each table. The export then publishes no
+per-episode columns but `meta/info.json` `r4r.gripper_view` (counts per verdict and arm; G2
+cohorts with "OmniPicker open-end silhouette limit: mismatch overstated";
+`docs/output-spec.md`). `--sample-rate 1` is the full pass below (per-episode columns), kept
+for a later decision (fewer frames, fp8). The samples are written under their own run names;
+`jupiter/hf/gripper_samples.json` maps a dataset to its sample run, and every `post` of that
+dataset adds the run to its source runs (`--no-gripper-sample` leaves it out), so a root's next
+export publishes the summary without a changed command. To add a root: run its sample, then
+add its line to the file.
+
+```bash
+R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --run gs-<root> --max-sample 5000  # rtx-pro-6000
+$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor t4-small   # samples under ~1,500
+```
+
+**Samples run (2026-11-19, bundle `d587d09f71`, 672 px, 8 frames):** 16 roots, one job each,
+all completed; **$3.21** (running seconds x price, `r4r_hf.py cost gs-*`). Rate 1 % (at least
+100, at most 5,000 episodes: molmobot 0.34 %). Counts per episode-arm; "limit": the summary
+carries a known check limit (mismatch crops judged by eye, `r4r.checks.gripper_sample` `LIMITS`).
+
+| root | episodes checked (of) | ok | mismatch | unreadable | limit | flavour, s |
+|---|---|---|---|---|---|---|
+| agibot-world/g2-cohort-03 | 100 (264) | 3 | 197 | 0 | OmniPicker open end | t4-small, 495 |
+| axis/sim-panda-cohort-01 | 4,622 (462,121) | 1,177 | 2,816 | 629 | fingertips at the lower edge | rtx-pro-6000, 604 |
+| dexmimicgen/transport | 100 (1,029) | 1 | 1 | 198 | — | l4x1, 283 |
+| interndata-a1-sim/agilex-split-aloha | 2,028 (202,745) | 480 | 380 | 3,196 | edges / claw fallback | rtx-pro-6000, 556 |
+| interndata-a1-sim/arx-lift-2 | 2,362 (236,191) | 614 | 500 | 3,610 | edges / claw fallback | rtx-pro-6000, 613 |
+| interndata-a1-sim/franka-b090d20bcf | 472 (47,177) | 99 | 63 | 310 | edges / claw fallback | t4-small, 910 |
+| interndata-a1-sim/genie-1 | 507 (50,638) | 629 | 324 | 61 | edges / claw fallback | l4x1, 1,137 |
+| interndata-m1/franka-panda | 180 (17,978) | 177 | 2 | 1 | — | l4x1, 267 |
+| interndata-m1/franka-robotiq | 2,292 (229,167) | 2,243 | 45 | 4 | — | rtx-pro-6000, 382 |
+| molmoact2-yam/bimanual-yam | 323 (32,246) | 298 | 5 | 343 | — | l4x1, 749 |
+| molmobot/franka-15.15 | 5,000 (1,473,065) | 2,722 | 1,951 | 327 | claw fallback, jaws offset | rtx-pro-6000, 636 |
+| nvidia-kitchen-demos/panda-omron-mobile | 574 (57,350) | 13 | 1 | 560 | — | l4x1, 692 |
+| robocoin/lane04-galbot-g1 | 100 (5,452) | 147 | 53 | 0 | — | t4-small, 464 |
+| robocoin/lane102-galbot-g1 | 100 (3,551) | 160 | 3 | 37 | — | t4-small, 480 |
+| robocoin/lane105-galbot-g1 | 100 (2,776) | 5 | 9 | 186 | — | t4-small, 483 |
+| robomind/agilex-real | 100 (9,899) | 107 | 5 | 88 | — | l4x1, 295 |
+
+- franka-b090d20bcf: its 32 mismatch crops (4 episodes) show the drawn jaws on the visible ones
+  at the image's lower edge and the "robotic claw" fallback taking the held object or the arm:
+  the interndata-a1-sim edge limit, added.
+- lane04: the mismatch episode-arms do not have constant channels (value range median 0.65,
+  none below 1e-3, of 30); they agree with the audit's "closed off" (right closed error 77 mm),
+  a description issue, published without a limit.
+- Not yet in any export: each root's next `post` adds its summary (`meta/info.json`
+  `r4r.gripper_view`). Tables: `runs/gs-<root>/out/` in the bucket.
+
+The full pass (first decision, superseded): every published episode of a root with a calibrated
+wrist view carrying `r4r/ee/<arm>/gripper_view` and `aperture_reliable`; route: one `gripper`
+run per produce run, then the usual `post`.
+
+```bash
+# job i: the i-th contiguous slice of the produce run's episodes; crops on the job's cores,
+# SAM 3 (672 px) on its GPU per chunk of 16 episodes as soon as it is cropped, decide on the
+# cores; writes runs/<PRODUCE>/out/<family>/<name>/gripper_view-<i>.parquet next to the shards
+R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --jobs N --sample-rate 1 --into-produce
+$H post PRODUCE_RUN ...     # unchanged: the export reads every gripper_view*.parquet
+# without --into-produce the table stays in the gripper run's own out/: `post PRODUCE GRIPPER`
+```
+
+- `r4r.checks.gripper_run` (`run`: crops worker processes, the SAM 3 side `stream` in the SAM 3
+  env, decide on the workers; at most 2 × workers chunks on disk) is the same on the cluster.
+  The runner refuses a root whose middle episode gives no crop (no calibrated wrist view of a
+  parallel gripper; `archives/gripper-audit-2026-11-19/no_wrist.txt`). An episode that fails
+  crops is logged in the job's `run.json` and left without a verdict (null).
+- SAM 3 batch: 128 crops per forward at 336 px, scaled by (336 / size)² (32 at 672: a T4 ran out
+  of memory with 128 at 672).
+
+**336 against 672 px** (crops are 192 px). Labelled sample (76 episode-arms of 6 roots,
+`experiments/gripper-audit/README.md`): 672 on the cluster reproduces the archived verdicts
+76 / 76; 336 agrees on 65 / 76 and loses 4 of the 5 true lane104 mismatches (to `unreadable`),
+lane02's 2 `ok` (to `unreadable`), and turns the ambiguous lane102 flag and 2 unreadables `ok`.
+Pilots: G2 cohort-03 517 / 528 agree; molmoact2 (736 random) only 966 / 1,472 (460 `ok` at 672 become `unreadable` at 336). **672 kept** (336 would save ~$0.28 per 1k episodes on a T4).
+
+**Pilots** (molmoact2-yam/bimanual-yam random or contiguous episodes, agibot-world/g2-cohort-03
+all 264; bundle `66b9f3a9b4` / `00f9e2c960`; 16 crops per two-arm episode; `$ / 1k` = running
+seconds × price, install and model load included; steady = GPU rate over a long job):
+
+| run | flavour ($/h) | episodes | SAM 3 crops/s at 672 | job s | $ / 1k episodes (measured) | steady $ / 1k |
+|---|---|---|---|---|---|---|
+| yam-grip-pilot-rtx2 (compiled, 1,000 contiguous) | rtx-pro-6000 (2.75) | 1,000 | ~84 (GPU 100 % after a ~100 s compile) | 355 | **0.27** | **~0.15** |
+| yam-grip-pilot-rtx (compiled, decide on one core) | rtx-pro-6000 (2.75) | 300 | ~80 | 262 | 0.67 | — |
+| yam-grip-pilot-a10g-small | a10g-small (1.00) | 300 | 12.4 | 506 | 0.47 | 0.36 |
+| yam-grip-pilot-l4x1 | l4x1 (0.80) | 300 | 8.1 | 696 | 0.52 | 0.44 |
+| g2c03-grip-pilot-t4b (672 + 336) | t4-small (0.40) | 264 | 4.9 (336: 20) | 1,234 | 0.52 (both sizes) | 0.37 (672 only) |
+| yam-grip-pilot-t4b (672 + 336) | t4-small (0.40) | 736 | 5.0 (336: 20.5) | 3,080 | 0.47 (both sizes) | 0.37 (672 only) |
+
+- Same 300 episodes on L4, A10G and the RTX (compiled): 592 / 600 and 583 / 600 verdicts equal;
+  the differences are `ok` ↔ `unreadable` at the readable-frame threshold, no `mismatch` moved.
+- Crops CPU: 0.3-0.4 s per molmoact2 episode, 2.9 s per G2 episode (more frames' jaws in view);
+  decide ~0.3 s per episode and size: both on the job's cores, overlapped with the GPU.
+- **Recommended:** rtx-pro-6000, `R4R_SAM3_COMPILE=1`, jobs of 5-20 k contiguous episodes:
+  ~$0.15-0.2 per 1k episodes (two-arm episodes; one arm: half).
+- **Full run projection:** the wrist-view roots of the queue hold ~2.2 M episodes; without
+  those unreadable in the audit (airoa-moma 1.18 M, fineart, robomind2 dual-franka, robotwin,
+  lane103, xvla: ~1.33 M) ~0.88 M (fetchman 353 k, g1-cohort-04 171 k, abc-640 74 k, ...):
+  **~$130-240** on rtx-pro-6000 (steady to 1k-job rate), ~$330 on t4-small. Not small next to the
+  ~$50 production target: SAM 3 at 672 on 16 crops per episode is the whole cost. Levers not
+  tried: fp8 on the RTX (+31 % frames/s on the engine fixture, accuracy at 672 not checked), the
+  "robotic claw" prompt only on crops where "gripper finger" finds nothing (one prompt is 21 %
+  faster on GH200, but on G2 and molmoact2 crops "finger" finds nothing and every crop falls
+  back), a sample of episodes per root instead of every episode, fewer frames.
+
+**Verdict mix** (per episode-arm, 672): g2-cohort-03 519 `mismatch`, 9 `ok` (98 %: the systematic
+OmniPicker open-end difference of the audit, real jaws open wider than the drawn OmniPicker, not
+an episode fault: every G2 episode would publish `aperture_reliable` false); molmoact2 1,000
+contiguous: 1,001 `ok`, 982 `unreadable`, 17 `mismatch`; molmoact2 300 random: 265-274 `ok`,
+320-329 `unreadable`, 6 `mismatch`; molmoact2 736 random (T4): 672 `ok`, 786 `unreadable`, 14 `mismatch`. The 1,000-episode pilot (G2 264 + molmoact2 736, 2,000 episode-arms): 533 `mismatch` (519 G2), 681 `ok`, 786 `unreadable`.
+
+Pilot spend: $1.29 (9 jobs incl. one T4 out of memory and one cancelled, all ended). Records: the runs' `job-000/` folders in the bucket
+(`runs/<run>/`), local copies in `archives/gripper-hf-pilot-2026-11-19.tar`.

@@ -32,6 +32,16 @@ With `uncovered`, only the episodes whose camera the route leaves uncalibrated a
 station block, a gate-rejected or too-small setup, no record, only a start): a calibrated
 setup or record is never replaced.
 
+Without a calibrated pose to seed from, `lookat` adds candidates aimed at the robot's moving end
+(`lookat_seeds`: positions around it, the optical axis through the masks' mean pixel, the image
+upright), screened with the others; `focal` holds a focal other than the priors'. With
+`per_setup`, the unit is a setup (`station` of the episodes table): up to `tries` of its episodes
+are fitted alone until two agree within `agree_px` (the robot drawn by both, px at 512), one fit
+on both is gated by the loss and the check, and the pose (with the focal as `fx, fy, cx, cy`) is
+written to every episode of the setup (`run_setups`, `judge_setup`). Tried on OpenNeo ur5e and
+flexiv (2026-11-19, `priors/onboarding/ur__ur5e.md`): too few setups kept and false accepts the
+gates miss in gripper-only close-ups; not in `priors/production.json`.
+
 Validated on Full Folding (`priors/onboarding/enactic__openarm.md`, 'Base camera, round 9').
 `r4r produce --masks DIR` keeps the masks in `DIR/<camera>`.
 """

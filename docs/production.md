@@ -134,7 +134,57 @@ why, from the priors, the episodes tables and `priors/production.json` alone
 | robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
 | full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
 
-<!-- cams: coverage -->
+**Closing the gaps (2026-11-19, `experiments/cams/`).** The `episode_silhouette` stage now
+serves any static camera re-placed between setups (options above): per episode, SAM 3 masks of 10
+frames (never within 30 frames of either end), a silhouette fit with the focal held, seeded from
+every calibrated pose of that camera, and two gates: the silhouette loss, then `r4r check`'s
+camera estimate on the episode reconstructed with the new pose, at most 20 px at 512 px wide.
+It runs only where the route leaves the camera NaN (`uncovered`); a held setup or record is never
+replaced. Gates set on calibrated episodes first (`experiments/cams/calib.py`: each episode fitted
+with its own setup's pose left out of the seeds, compared with that setup's validated camera),
+then a pilot on never-used uncovered episodes, then blind clicks on the pilot's kept episodes
+(`r4r.viz.reader` two-pass reading, a second reader's check, `experiments/cams/score.py`: each
+click against the nearest drawn jaw tip of either arm, px at 512).
+
+| root, camera | calibration (leave-setup-out) | pilot: kept / uncovered episodes | NaN on main -> projected | fresh checked clicks (never-used episodes) |
+|---|---|---|---|---|
+| dual-franka camera_right | 20 episodes of 7 stations: 5.3-11.5 px from the station camera, loss 0.9-1.9 | 27 / 40 (4 more refused by the check gate) | 80.8 % -> ~26 % of episodes | 11.8 px median, p90 28.2 (n 18, 11 episodes) |
+| dual-franka camera_left | 14 episodes of 10 stations: 4-12 px at loss <= 1.3, up to 29 px above (setup A left out has no near seed) | 19 / 29 (4 refused by the check gate) | 36.4 % -> ~12 % | 6.7 px, p90 16.4 (n 15, 10 episodes) |
+| dual-franka, both | | | | **7.1 px median, p90 20.6, > 30 px 6 % (n 33, 21 episodes)** |
+<!-- cams: droid -->
+
+Before the wide search (`wide`: 3,000 candidates up to ~0.5 m and 30° around the seeds, screened),
+camera_right kept 11 of 40: half the uncovered setups put the camera much nearer the arm than any
+calibrated station, out of reach of starts jittered by 5 cm and 5°.
+
+**Not closed, and why.**
+- **openneodata ur5e / flexiv third_view (1,100 h):** no calibrated pose near most setups (2 and 1
+  calibrated setups) and the views are close-ups of the gripper alone; the per-setup silhouette
+  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). A per-episode fit has even
+  less to pin it. Not attempted here; needs fingertip keypoints over many frames (the record's
+  suggestion) or a calibrated wrist camera.
+- **openneodata arx5 third_view:** the per-setup stage is configured and runs in production; its
+  right arm base is placed per setup (`free_body`), which `episode_silhouette` does not fit. Left
+  as is.
+- **kai0 task_b / task_c base top_head:** the arm model is off (37-61 px whatever the camera); a
+  camera fit cannot be validated until the ARX X5 model is fixed.
+- **robocoin lane04 / lane108 head:** a camera on the head link, not a scene camera: its error
+  changes sign between episodes (per-episode head motion or a gripper timing issue), so it would
+  need a per-episode mount correction (as `r4r correct` does for AgiBot's head), not a static fit.
+- **robomind2 5b28 ARX group camera_front:** the ARX arm model of that group is not validated.
+- **hifi-umi head cameras:** worn on the head and moving within the episode: no static fit
+  applies.
+- **full_folding base:** already per episode; the episodes its loss gate refuses stay NaN (a
+  looser loss gate backed by the check gate would need its own validation on fresh clicks).
+
+**lane100 walking (episodes 4177, 5110, and the other 1,910).** They failed because the walking
+station freed the base per frame and lane100 records no IMU, so its legged odometry cannot run.
+Every camera and both arms hang on `base_link`, so the head and wrist views of the arms do not
+depend on the unknown base motion. The walking station now sets `base_pose: false`: the episode is
+produced in the base frame at every frame (cameras, end effectors posed), `observation.base.pose`
+NaN; `arm_offsets` fits walking episodes too (as lane01's, where 93.7 % pass). 4177 and 5110 now
+reconstruct (fast route) and `r4r merge --verify` replays them (max 9.4e-8).
+<!-- cams: lane100 -->
 
 ## Summary
 

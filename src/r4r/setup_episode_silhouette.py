@@ -186,7 +186,8 @@ def uncovered(root: Path, camera: str, episodes: list[int]) -> list[int]:
     recorded nor solved from a start (`r4r.plan`'s camera state)."""
 
     from r4r.data.lerobot import _root, camera_names
-    from r4r.plan import _camera_state
+    from r4r.plan import episode_unknowns
+    from r4r.reconstruction import uncalibrated_cameras
 
     priors = _root(root).priors
     names, moving = camera_names(root)
@@ -198,8 +199,10 @@ def uncovered(root: Path, camera: str, episodes: list[int]) -> list[int]:
     for e in episodes:
         station, own, poses = keys.get(e, (None, {}, set()))
         p = priors.for_episode(group_of(e), station, own)
-        state = _camera_state(p, camera, camera in moving, camera in poses)
-        if state not in ("held", "recorded", "free"):
+        # As the reconstruction decides (`--uncalibrated nan`): the camera's own unknowns, and a
+        # lone camera with only a start (nothing to solve it against) is NaN too
+        lacking = uncalibrated_cameras(episode_unknowns(p, names, moving, poses, set()), names)
+        if lacking is not None and camera in lacking:
             keep.append(e)
     return keep
 
@@ -243,6 +246,12 @@ def _episode_keys(
         if camera[i] is not None and posed[i]:
             poses.add(camera[i])
     return out
+
+
+def _priors(root: Path) -> object:
+    from r4r.data.lerobot import _root
+
+    return _root(root).priors
 
 
 def _group_lookup(root: Path, priors: object):  # noqa: ANN202
@@ -338,7 +347,9 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
     if context.masks_only:
         shutil.rmtree(work, ignore_errors=True)
         return rows
-    fitter = Fitter.of(context.root, o, context.device)
+    # One fitter per priors group (a dataset mixing robots: each group its own description)
+    group_of = _group_lookup(context.root, _priors(context.root))
+    fitters: dict[str | None, Fitter] = {}
     for e in episodes:
         if e in errors or f"e{e}" not in chosen:
             continue  # untried: a later run tries it again
@@ -346,7 +357,10 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
         from r4r.rago import segment
 
         frames_masks = segment.read(masks / f"e{e}.npz")[e]
-        fit = fitter.fit(e, frames_masks)
+        group = group_of(e)
+        if group not in fitters:
+            fitters[group] = Fitter.of(context.root, o, context.device, e)
+        fit = fitters[group].fit(e, frames_masks)
         kept = fit["loss"] <= o.gate_loss
         rows.append(
             {
@@ -370,7 +384,7 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
 class Fitter:
     """The robot's surface samples, the camera's lens and the seeds, built once per run."""
 
-    def __init__(self, root: Path, o: Options, device: str) -> None:
+    def __init__(self, root: Path, o: Options, device: str, first_episode: int = 0) -> None:
         import torch
 
         from r4r.data.lerobot import load_episode
@@ -378,7 +392,7 @@ class Fitter:
         from r4r.rago.robot import compile_model, load_robot
         from r4r.viz.overlay import surfaces
 
-        first = load_episode(root, 0, decode=())
+        first = load_episode(root, first_episode, decode=())  # its group's robot and camera
         self.root, self.o, self.device = root, o, device
         self.joints = first.joints
         self.robot = load_robot(first.robot).to("cpu", torch.float64)
@@ -405,8 +419,8 @@ class Fitter:
             raise ValueError(f"episode_silhouette: no seed for {o.camera}")
 
     @classmethod
-    def of(cls, root: Path, o: Options, device: str) -> Fitter:
-        return cls(root, o, device)
+    def of(cls, root: Path, o: Options, device: str, first_episode: int = 0) -> Fitter:
+        return cls(root, o, device, first_episode)
 
     def world(self, episode: int, frames: list[int]) -> torch.Tensor:
         """`[F, P, 3]` surface points in the base frame, posed by the episode's state with its

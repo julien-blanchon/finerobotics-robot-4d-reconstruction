@@ -1527,7 +1527,9 @@ class Reconstruct:
             intrinsics,
             lens,
         )
-        values = replace(values, uncalibrated=uncalibrated)
+        values = replace(
+            values, uncalibrated=uncalibrated, base_unknown=not loaded.priors.base_pose
+        )
         skip = {n for _, _, n, _ in layout.devices} | {str(layout.base_link)}
         replay = replay_record(rig.robot, loaded.priors, qpos, world.double(), skip)
         solve = summary.get("solve") or {}

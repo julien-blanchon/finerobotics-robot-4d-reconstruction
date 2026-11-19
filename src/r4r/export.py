@@ -641,7 +641,7 @@ def _cast(table: pa.Table, schema: pa.Schema) -> pa.Table:
 
 class _Tally:
     """Per-dataset quality shares (phase 4 of the production run): valid episodes, cameras
-    `ok` / `flagged` / `nan`, their reasons and the risk distribution."""
+    `ok` / `flagged` / `unchecked` / `nan`, their reasons and the risk distribution."""
 
     BINS = (0.0, 0.05, 0.109, 0.2, 0.5, 1.0001)
 

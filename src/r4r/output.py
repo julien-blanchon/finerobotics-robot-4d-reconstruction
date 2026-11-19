@@ -230,6 +230,9 @@ class EpisodeOutput:
     actuation: dict[str, Tensor[[int]]] = field(default_factory=dict)
     # Cameras (indices) not calibrated in this episode: NaN pose, intrinsics and distortion
     uncalibrated: tuple[int, ...] = ()
+    # The base's motion in the world unknown in this episode (its station's `base_pose`
+    # false): `observation.base.pose` NaN, everything else in the base frame
+    base_unknown: bool = False
 
 
 def _vectors(values: Tensor[[int, int]]) -> pa.Array:
@@ -299,7 +302,9 @@ def frame_table(layout: Layout, out: EpisodeOutput) -> pa.Table:
             columns[f"{prefix}.actuation"] = _scalars(out.actuation[e.arm])
     base = eye.expand(steps, 4, 4) if out.base is None else world[:, out.base]
     columns["observation.base.pose"] = (
-        pose(base) if layout.base_pose else _vectors(torch.full((steps, 7), math.nan))
+        pose(base)
+        if layout.base_pose and not out.base_unknown
+        else _vectors(torch.full((steps, 7), math.nan))
     )
     for name, body, _, _ in layout.devices:
         columns[f"observation.base.{name}.pose"] = pose(world[:, body])

@@ -15,6 +15,7 @@ import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -397,19 +398,48 @@ def inputs(robot: dict) -> list[str]:
     return sorted(features | {b["feature"] for b in robot["bases"]})
 
 
+# The `meta/episodes` columns a replay reads besides the `r4r/` ones (LeRobot's per-feature
+# `stats/` and video columns are most of the bytes, and are not read)
+EPISODE_COLUMNS = ("episode_index", "length", "data/chunk_index", "data/file_index")
+
+
+class _Episodes(Mapping):
+    """`meta/episodes` rows by episode index, as dicts of the columns a replay reads, made on
+    access (a dict of every row of every column took 93 GB for 1.47M episodes)."""
+
+    def __init__(self, paths: list[Path]) -> None:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        tables = []
+        for path in paths:
+            names = pq.read_schema(path).names
+            wanted = [n for n in names if n in EPISODE_COLUMNS or n.startswith("r4r/")]
+            tables.append(pq.read_table(path, columns=wanted))
+        self.table = pa.concat_tables(tables, promote_options="default") if tables else None
+        indices = [] if self.table is None else self.table["episode_index"].to_pylist()
+        self.rows = {int(e): k for k, e in enumerate(indices)}
+
+    def __getitem__(self, index: int) -> dict:
+        return self.table.slice(self.rows[index], 1).to_pylist()[0]  # type: ignore[union-attr]
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self.rows)
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+
 class Replay:
     """A published dataset's replay: `episode(i)` the values, `check(i)` their errors."""
 
     def __init__(self, root: str | Path) -> None:
-        import pyarrow.parquet as pq
-
         self.root = Path(root)
         meta = self.root / "meta"
         self.info = json.loads((meta / "info.json").read_text())
         self.robot = json.loads((meta / "robot.json").read_text())
         self.urdfs: dict[str, list[Joint]] = {}
-        tables = [pq.read_table(p) for p in sorted((meta / "episodes").glob("*/*.parquet"))]
-        self.episodes = {int(r["episode_index"]): r for t in tables for r in t.to_pylist()}
+        self.episodes = _Episodes(sorted((meta / "episodes").glob("*/*.parquet")))
 
     def columns(self, index: int, names: list[str]) -> dict[str, np.ndarray]:
         import pyarrow as pa

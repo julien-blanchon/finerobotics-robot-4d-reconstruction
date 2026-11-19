@@ -317,18 +317,28 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
         named = group if group in state.robot_json["groups"] else None
         robot = replay.description(state.robot_json, named)
         values: dict[str, np.ndarray] = {}
+        refused = None
         if "error" not in record and ours is not None:
-            frames = ours["frame_index"].to_numpy()
-            if not np.array_equal(frames, np.arange(count)):
-                raise ValueError(f"episode {number}: frames {len(frames)} of {count}")
-            side = _side_values(root, model, number, count)
-            values, params, check = _published(
-                root, model, robot, record, base, ours, state.layouts[group], side
-            )
-            if check[0] > config.check_m or check[1] > config.check_rad:
-                raise ValueError(f"episode {number}: replay differs from r4r by {check}")
-            worst = (max(worst[0], check[0]), max(worst[1], check[1]))
-        else:
+            try:
+                frames = ours["frame_index"].to_numpy()
+                if not np.array_equal(frames, np.arange(count)):
+                    raise ValueError(f"frames {len(frames)} of {count}")
+                side = _side_values(root, model, number, count)
+                values, params, check = _published(
+                    root, model, robot, record, base, ours, state.layouts[group], side
+                )
+                if check[0] > config.check_m or check[1] > config.check_rad:
+                    raise ValueError(
+                        f"replay differs from r4r by {check[0]:.3g} m / {check[1]:.3g} rad"
+                    )
+                worst = (max(worst[0], check[0]), max(worst[1], check[1]))
+            except Exception as error:  # one episode must not stop its root: NaN, with why
+                refused = f"export refused: {type(error).__name__}: {error}"[:300]
+                values = {}
+        if refused is not None:
+            record = {k: v for k, v in record.items() if k != "replay"} | {"error": refused}
+            counts.setdefault("refused", []).append(number)  # type: ignore[union-attr]
+        if not values:
             params = _nan_params(model, robot)
             counts["failed"] += 1
         stats: dict[str, object] = {}
@@ -567,6 +577,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         tally.add(table)
     features = _features(state.info, state.layout)
     failed = sum(s["failed"] for s in summaries)
+    refused = sorted(e for s in summaries for e in s.get("refused", []))
     checked = (max(s["check_m"] for s in summaries), max(s["check_rad"] for s in summaries))
     provenance = _provenance(root, total, failed, checked)
     provenance["commit"] = os.environ.get("R4R_COMMIT") or provenance["commit"]
@@ -590,6 +601,10 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         "dataset": state.context["dataset"],
         "episodes": total,
         "failed": failed,
+        # reconstructed episodes the export wrote NaN (replay off the reconstruction, or an
+        # error): the reason is in each one's `r4r/error`
+        "refused": len(refused),
+        "refused_episodes": refused[:200],
         "frames": int(state.info.get("total_frames", 0)),
         "check": {"m": checked[0], "rad": checked[1]},
         "replay": provenance["replay"],

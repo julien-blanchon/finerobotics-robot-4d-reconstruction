@@ -209,6 +209,9 @@ class Steps:
     # The cross-hand correction of a bimanual handheld record (`r4r.crosshand.CrossConfig`)
     crosshand: CrossConfig | None = None
     route: str = ""
+    # Station keys whose dataset-level values are the setup's own calibration (not a
+    # `fallback` in the flags): a list of keys, or "*" for every key
+    station_defaults: tuple[str, ...] | str = ()
     notes: str = ""
 
 
@@ -250,6 +253,9 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 crosshand=_crosshand(entry.get("crosshand")),
                 route=entry.get("route", ""),
                 notes=entry.get("notes", ""),
+                station_defaults=entry.get("station_defaults", ())
+                if entry.get("station_defaults") == "*"
+                else tuple(entry.get("station_defaults", ())),
             )
     return Steps()
 
@@ -1022,6 +1028,11 @@ def _keying(root: Path) -> Callable[[int], tuple[str, str]]:
     from r4r.data.priors import episode_table_path, load_episode_record
 
     stations = _root(root).priors.stations
+    # Keys whose dataset-level values are the setup's own calibration, not a fallback: every
+    # key when the priors hold no station blocks at all (the table's `station` is then a
+    # record of the setup, e.g. simulator scenes with per-episode recorded cameras), or the
+    # keys `priors/production.json` lists in `station_defaults` ("*": every key)
+    defaults = steps_for(f"{root.parent.parent.name}/{root.name}").station_defaults
     path = episode_table_path(root)
     keyed = path.exists() and any(
         c == "station" or c.startswith("station.") for c in pq.read_schema(path).names
@@ -1034,10 +1045,14 @@ def _keying(root: Path) -> Callable[[int], tuple[str, str]]:
         keys = {} if record is None else dict(record.camera_stations)
         if record is not None and record.station is not None:
             keys["*"] = record.station
+        text = ",".join(f"{c}={k}" for c, k in sorted(keys.items()))
+        if not stations or defaults == "*":
+            return text, ""
         if not keys:
             return "", "unkeyed: dataset-level values"
-        text = ",".join(f"{c}={k}" for c, k in sorted(keys.items()))
-        missing = sorted(f"{c}={k}" for c, k in keys.items() if k not in stations)
+        missing = sorted(
+            f"{c}={k}" for c, k in keys.items() if k not in stations and k not in defaults
+        )
         return text, "" if not missing else "no station block: " + ",".join(missing)
 
     return of

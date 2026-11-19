@@ -78,7 +78,7 @@ Status hours are the record hours of `docs/status.md` for robot roots (they can 
 | openaoe-2000h | openaoe-2000h | egocentric human | 962 | — | skipped (egocentric) 962 |
 | dreamzero-egoverse-360-pretrain | dreamzero-egoverse-360-pretrain | egocentric human | 834 | — | skipped (egocentric) 834 |
 | egodex | egodex | egocentric human | 829 | — | skipped (egocentric) 829 |
-| primebot-challenge | primebot-challenge | robot real 532; UMI / handheld gripper 201 | 733 | umi, umi_bimanual_gripper, umi_gripper, x2w | passing 532; UMI assessed 201 (not in production) |
+| primebot-challenge | primebot-challenge | robot real 532; UMI / handheld gripper 201 | 733 | umi, umi_bimanual_gripper, umi_gripper, x2w | passing 532 + umi-bimanual-gripper 100 (own episodes); umi-gripper blocked 4.8; umi not attempted 96 |
 | molmoact2-yam | molmoact2-yam | robot real | 704 | i2rt__yam | passing 704 |
 | nvidia-kitchen-demos | nvidia-kitchen-demos | robot sim | 612 | franka__panda | passing 612 |
 | stereo-550 | stereo-550 | egocentric human | 549 | — | skipped (egocentric) 549 |

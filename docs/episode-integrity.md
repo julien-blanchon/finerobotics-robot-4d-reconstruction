@@ -50,9 +50,10 @@ What most of a root's episodes do is by design. The rules compare each episode t
 - the root's own action lag (commands lead the state by 4 frames on DROID): `action_lag` and
   `gripper_lag` measure the departure from it;
 - state columns NaN in most episodes (padding): left out of `nonfinite`;
-- simulations: an idle robot is exactly constant; `state_frozen` and `arm_stale` need the action
-  to move (real robots: encoders always read noise, so an exactly constant arm is a stale record);
-- a real arm constant in at least 95 % of episodes and never commanded: an unused (padded) arm.
+- an exactly constant arm (parked: some encoders read a still joint exactly, abc-130k's YAM):
+  `arm_stale` needs its action, or the video, to move; simulations: an idle robot is exactly
+  constant, so `state_frozen` needs the action to move (on real robots a whole state exactly
+  constant over an episode is a stale record).
 
 A dataset can also declare a check by design in its priors: `"integrity": {"ignore": ["check",
 ...], "notes": "why"}`.
@@ -81,8 +82,8 @@ state's).
 
 | check | rule | severity |
 |---|---|---|
-| `gripper_constant` | the channel exactly constant over the interior while its action moves (or no action), in a root where under half the episodes' channels are constant | nan |
-| `gripper_binary` | railed: under 2 % of values more than 2 % of the root's range from both rails (the root's 1st-percentile minimum and 99th-percentile maximum, `meta/episodes` stats), each rail ≥ 2 %, in a root where under 20 % are railed | nan |
+| `gripper_constant` | the channel exactly constant over the interior, its arm moving, its action moving (by a tenth of the root's typical spread; or no action, or an action that copies the state), in a root where under 15 % of the episodes' channels are constant (above: a hand often unused, by design) | nan |
+| `gripper_binary` | not following its action (best r ≤ 0.5, or no action) and railed: under 2 % of values more than 2 % of the root's range from both rails (the root's 1st-percentile minimum and 99th-percentile maximum, `meta/episodes` stats), each rail ≥ 2 %, in a root where under 20 % are railed | nan |
 | `gripper_inverted` | Pearson r of state and action at lag 0 below −0.5, the root's median r above 0.5 | nan |
 | `gripper_lag` | best lag (state after action, ±0.5 s at ~15 Hz) more than 5 frames from the root's median lag, with r > 0.5 there | flag |
 
@@ -94,12 +95,12 @@ every root with a gripper channel.
 
 | check | rule | severity |
 |---|---|---|
-| `arm_stale` | an arm's joints exactly constant (spread 0) over the interior; real robots always (unless an unused arm), simulations only when the arm's action spreads > 0.01 | invalid |
+| `arm_stale` | an arm's joints exactly constant (spread 0) over the interior while its absolute action spreads > 0.01; or, real robots, every arm exactly constant while a sampled episode's first camera changes on ≥ half its frame pairs (> 2 grey levels, as `r4r.checks.frozen`). Constancy alone is not a fault: abc-130k's YAM arms read a parked joint exactly | invalid |
 | `state_held` | real robots: the longest run of exactly repeated state rows ≥ max(2 s, 3 × the root's median, 1.5 × its 90th percentile) | flag |
-| `jump` | a step of a non-finger joint faster than 10 rad/s (hinge; wrapped when the joint is continuous) or 3 m/s (slide) on 1-2 % of steps or a single spike | nan |
-| `jump_many` | such steps on more than 1 % of interior steps (and more than two) | invalid |
+| `jump` | a spike of a non-finger joint (a step faster than 10 rad/s or 3 m/s and the next step back to within a quarter of it) or a teleport (a step over π/2 rad or 0.25 m in one frame); fast steps alone are not faults (teleoperated YAM arms reach 25 rad/s with their action) | nan |
+| `jump_many` | spikes and teleports on more than 1 % of interior steps (and more than two) | invalid |
 | `nonfinite` | NaN or inf in a state column the root does not pad | nan |
-| `limits` | > 1 % of interior frames beyond the description's limits by max(0.05 rad or 1 cm, 2 % of the range), unless half the root is | flag |
+| `limits` | > 1 % of interior frames beyond the description's limits by max(0.1 rad or 2 cm, 5 % of the range), unless half the root is | flag |
 
 ### Whole state
 

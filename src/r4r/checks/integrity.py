@@ -45,6 +45,9 @@ if TYPE_CHECKING:
     from r4r.data.priors import JsonObject
 
 SEVERITIES = ("invalid", "nan", "flag")
+# The raw metrics' version (bumped when a scan metric changes meaning): raw parts of an older
+# version are scanned again
+SCAN_VERSION = 3
 # check -> (severity, what it means); the order is the column order of the output
 CHECKS: dict[str, tuple[str, str]] = {
     "data_unreadable": ("invalid", "the episode's data file cannot be read"),
@@ -90,7 +93,7 @@ SLIDE_SPEED = 3.0  # m/s
 TELEPORT = math.pi / 2  # rad in one frame: a joint step no arm makes
 TELEPORT_M = 0.25  # m in one frame (slide joints)
 JUMP_MANY = 0.01  # share of interior steps with a jump that makes the episode invalid
-LIMIT_MARGIN = (0.05, 0.02)  # rad (or m for a slide: 0.01), share of the joint's range
+LIMIT_MARGIN = (0.1, 0.05)  # rad (or m for a slide: 0.02), share of the joint's range
 LIMIT_SHARE = 0.01  # share of interior frames out of the limits that flags an episode
 HELD_SECONDS = 2.0  # a run of exactly repeated state rows this long (real datasets)
 TIMESTAMP_SHARE = 0.01  # share of steps duplicated or gapped that flags
@@ -103,6 +106,9 @@ RAIL_TOLERANCE = 0.02  # share of the root's gripper range that still counts as 
 RAIL_BETWEEN = 0.02  # largest share of values off both rails in a railed channel
 RAIL_SHARE = 0.02  # smallest share on each rail
 DESIGN_SHARE = 0.5  # a pattern in at least this share of a root's episodes is by design
+HAND_MOVING = 0.3  # m/s: the peak speed of a handheld device that is used, not lying idle
+HAND_TRAVEL = 0.03  # m: the position spread of a handheld device that is used
+GRIPPER_IDLE_SHARE = 0.15  # constant gripper channels in this share of a root's episodes: by design
 MOVING = 1e-3  # spread (rad or m) under which a joint does not move
 BLACK_GREY = 12.0  # mean grey of a black frame
 FROZEN_GREY = 0.5  # mean absolute grey change between sampled frames of a frozen video
@@ -498,6 +504,7 @@ def scan_file(path: Path, lay: Layout, rails: dict[str, tuple[float, float]]) ->
         "rows": lengths,
         "data_file": np.full(len(starts), str(path.relative_to(path.parents[2])), dtype=object),
         "rows_sorted": np.full(len(starts), sorted_rows),
+        "scan_version": np.full(len(starts), SCAN_VERSION),
     }
     if frame is not None:
         out["frame_index_ok"] = _reduce(np.logical_and, frame == pos, starts)
@@ -622,7 +629,7 @@ def _state_metrics(out, state, lay, rails, seg, starts, ends, interior, pair, fp
             lo_l = np.array([j.limits[0] for _, j in bounded])
             hi_l = np.array([j.limits[1] for _, j in bounded])
             rng = hi_l - lo_l
-            base = np.array([LIMIT_MARGIN[0] if j.kind != "slide" else 0.01 for _, j in bounded])
+            base = np.array([LIMIT_MARGIN[0] if j.kind != "slide" else 0.02 for _, j in bounded])
             margin = np.maximum(base, LIMIT_MARGIN[1] * rng)
             beyond = np.maximum(lo_l - margin - q[:, ks], q[:, ks] - hi_l - margin)
             beyond = np.where(inner & np.isfinite(beyond), beyond, -np.inf)
@@ -810,6 +817,13 @@ def _pose_metrics(out, table, pose: Pose, n, seg, starts, interior, pair, fps, c
     jump = ok & ((step > POSE_SPEED) | (turn > POSE_TURN))
     out[f"pose_jumps/{name}"] = np.bincount(seg, jump.astype(float), count)
     out[f"pose_speed/{name}"] = _reduce(np.maximum, np.where(ok, step, 0.0), starts)
+    # how far the device travels: the standard deviation of its tracked position (m)
+    use = (good & interior)[:, None] & np.isfinite(p)
+    w = np.bincount(seg, use.all(1).astype(float), count)
+    pp = np.where(use, p, 0.0)
+    m1 = np.stack([np.bincount(seg, pp[:, k], count) for k in range(3)], 1) / np.maximum(w, 1)[:, None]
+    m2 = np.stack([np.bincount(seg, pp[:, k] ** 2, count) for k in range(3)], 1) / np.maximum(w, 1)[:, None]
+    out[f"pose_travel/{name}"] = np.sqrt(np.maximum(m2 - m1**2, 0).sum(1))
     if pose.imu and pose.imu[0] in table.column_names:
         imu = _matrix(table[pose.imu[0]], n)[:, list(pose.imu[1])]
         g = np.einsum("nij,nj->ni", rot, imu)
@@ -945,7 +959,7 @@ def sample_video(root: Path, info: JsonObject, meta_row: dict, keys: Sequence[st
     fps = float(info["fps"])
     length = int(meta_row["length"])
     episode = int(meta_row["episode_index"])
-    result = {"undecodable": [], "black": [], "frozen_video": [], "video_change": {}}
+    result = {"undecodable": [], "black": [], "frozen_video": [], "video_change": {}, "moving_share": 0.0}
     if length < 4:
         return result
     moments = sorted({1 + round(i * (length - 3) / (SAMPLE_FRAMES - 1)) for i in range(SAMPLE_FRAMES)})
@@ -976,6 +990,8 @@ def sample_video(root: Path, info: JsonObject, meta_row: dict, keys: Sequence[st
                 result["black"].append(key)
             changes = [float(np.abs(a - b).mean()) for a, b in zip(inner[:-1], inner[1:], strict=True)]
             result["video_change"][key] = float(np.max(changes))
+            if key == keys[0]:  # the first camera: the share of pairs that change (r4r.checks.frozen)
+                result["moving_share"] = float(np.mean(np.array(changes) > 2.0))
             if max(changes) < FROZEN_GREY:
                 result["frozen_video"].append(key)
     return result
@@ -1058,7 +1074,7 @@ def baselines(raw: pa.Table) -> dict[str, float]:
             if f"gripper_low/{arm}" in names:
                 railed = _railed(col(f"gripper_low/{arm}"), col(f"gripper_high/{arm}"))
                 out[f"gripper_railed_share/{arm}"] = float(np.mean(railed))
-        elif name.startswith(("gripper_corr/", "gripper_lag/")):
+        elif name.startswith(("gripper_corr/", "gripper_lag/", "gripper_action_spread/")):
             values = col(name)
             out[name] = float(np.nanmedian(values)) if np.isfinite(values).any() else float("nan")
         elif name.startswith("arm_spread/"):
@@ -1077,6 +1093,17 @@ def baselines(raw: pa.Table) -> dict[str, float]:
         out["state_constant_share"] = float(np.mean(col("state_constant") > 0))
     out["episodes"] = float(count)
     return out
+
+
+def _hand_of(arm: str, hands: list[str]) -> str | None:
+    """The tracked pose of gripper channel `arm` (same name, a name prefix, or the only one)."""
+
+    if arm in hands:
+        return arm
+    found = [h for h in hands if arm.startswith(h) or h.startswith(arm)]
+    if len(found) == 1:
+        return found[0]
+    return hands[0] if len(hands) == 1 else None
 
 
 def _railed(low: np.ndarray, high: np.ndarray) -> np.ndarray:
@@ -1105,6 +1132,10 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         hits[check] |= mask
 
     interior = col("interior", 0)
+    # an absolute action equal to the state (the root's median error 0): no evidence about it
+    action_copied = base.get("action_error", np.nan) < 1e-6 or (
+        base.get("action_corr", 0) >= 0.99 and base.get("action_lag", 1) == 0
+    )
     pairs = np.maximum(col("pairs", 0), np.maximum(interior - 1, 1))
     # timestamps
     mark("timestamps_order", col("ts_back", 0) > 0, lambda i: f"{int(col('ts_back')[i])} steps back")
@@ -1122,25 +1153,19 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
     # whole state frozen
     if "state_constant" in names:
         const = col("state_constant", 0) > 0
-        commanded = col("action_spread", np.nan) > 1e-3
+        commanded = (col("action_spread", np.nan) > 1e-3) & (not action_copied)
         if real:
             mark("state_frozen", const, "every state column constant")
         else:
             mark("state_frozen", const & commanded, "every state column constant, action moves")
-    # stale arm: an arm's joints exactly constant (real: encoders always read noise), or in a
-    # simulation while that arm's action moves; by design when the arm is constant at one value
-    # in most episodes (a padded or parked arm)
+    # stale arm: an arm's joints exactly constant while its action moves (some real arms read a
+    # still joint exactly, abc-130k's parked YAM arms: constancy alone is not a fault); arms with
+    # no such evidence are checked against the video in `finalize` (`arms_still`)
     for name in [m for m in names if m.startswith("arm_spread/")]:
         arm = name.split("/", 1)[1]
         const = col(name) == 0
-        design = base.get(f"arm_constant_share/{arm}", 0) >= 0.95 and not real
         action = col(f"action_arm_spread/{arm}", np.nan)
-        if real:
-            parked = base.get(f"arm_constant_share/{arm}", 0) >= 0.95 and np.nanmax(np.r_[action, 0]) == 0
-            mask = const & (not parked)
-        else:
-            mask = const & (action > 0.01) & ~design
-        mark("arm_stale", mask, f"{arm}: joints constant")
+        mark("arm_stale", const & (action > 0.01) & (not action_copied), f"{arm}: joints constant while commanded")
     # held rows (real datasets: a state stream that stopped updating)
     if real and "repeat_run_s" in names:
         run = col("repeat_run_s", 0)
@@ -1170,31 +1195,50 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
     for name in [m for m in names if m.startswith("gripper_spread/")]:
         arm = name.split("/", 1)[1]
         spread = col(name)
-        commanded = col(f"gripper_action_spread/{arm}", np.nan)
-        moving_root = base.get(f"gripper_constant_share/{arm}", 1.0) < DESIGN_SHARE
-        const = (spread == 0) & moving_root & ~hits["state_frozen"]
-        if f"gripper_action_spread/{arm}" in names:
-            const &= ~(commanded == 0)  # a gripper never commanded is still by design
+        # an action that copies the state (r ≈ 1 at lag 0 in the root) says nothing about it
+        # (a command leads its state by a frame or more; a copy does not)
+        copied = base.get(f"gripper_corr/{arm}", 0.0) >= 0.99 and base.get(f"gripper_lag/{arm}", 1) == 0
+        commanded = col(f"gripper_action_spread/{arm}", np.nan) if not copied else np.full(n, np.nan)
+        usual = base.get(f"gripper_action_spread/{arm}", np.nan)
+        # commanded: its action moves by a tenth of the root's typical episode (an untouched
+        # gripper reads a little noise); a parked arm's gripper is by design
+        moved = commanded > 0.1 * usual if np.isfinite(usual) and usual > 0 else commanded > 0
+        arm_moves = col(f"arm_spread/{arm}", np.inf) > MOVING
+        hand = _hand_of(arm, [m.split("/", 1)[1] for m in names if m.startswith("pose_speed/")])
+        if hand is not None:  # a handheld gripper: its device must move (an idle hand is not)
+            if f"pose_travel/{hand}" in names:
+                arm_moves &= col(f"pose_travel/{hand}", np.inf) > HAND_TRAVEL
+            else:
+                arm_moves &= col(f"pose_speed/{hand}", np.inf) > HAND_MOVING
+        # constant in a sixth of the root's episodes or more: a hand or gripper often unused
+        # (one-handed tasks on a bimanual record), by design
+        moving_root = base.get(f"gripper_constant_share/{arm}", 1.0) < GRIPPER_IDLE_SHARE
+        const = (spread == 0) & moving_root & ~hits["state_frozen"] & arm_moves
+        if f"gripper_action_spread/{arm}" in names and not copied:
+            const &= moved
         elif not real:
             const[:] = False  # a simulated gripper left open is by design, unless commanded
         mark("gripper_constant", const, f"{arm}: constant")
         if f"gripper_low/{arm}" in names:
             railed = _railed(col(f"gripper_low/{arm}"), col(f"gripper_high/{arm}"))
             continuous = base.get(f"gripper_railed_share/{arm}", 1.0) < 0.2
-            mark("gripper_binary", railed & continuous & ~const, f"{arm}: only its rails")
-        if f"gripper_corr/{arm}" in names:
+            # a channel that follows its action is right even on the rails (a full open/close)
+            follows = (col(f"gripper_best/{arm}", np.nan) > 0.5) & (not copied)
+            mark("gripper_binary", railed & continuous & ~const & ~follows, f"{arm}: only its rails")
+        if f"gripper_corr/{arm}" in names and not copied:
             r0 = col(f"gripper_corr/{arm}")
             typical = base.get(f"gripper_corr/{arm}", np.nan)
-            mark("gripper_inverted", (r0 < -0.5) & (typical > 0.5),
+            strong = commanded > 0.3 * usual if np.isfinite(usual) and usual > 0 else commanded > 0
+            mark("gripper_inverted", (r0 < -0.5) & (typical > 0.5) & strong,
                  lambda i, r=r0: f"{arm}: r {r[i]:.2f} with its action")  # fmt: skip
             lag, best = col(f"gripper_lag/{arm}"), col(f"gripper_best/{arm}")
-            usual = base.get(f"gripper_lag/{arm}", np.nan)
-            tol = max(5.0, 0.3 * 30) * 1.0
-            off = np.abs(lag - usual) > tol
-            mark("gripper_lag", off & (best > 0.5) & (typical > 0.5),
-                 lambda i, g=lag: f"{arm}: lag {g[i]:+.0f} frames (dataset {usual:+.0f})")  # fmt: skip
+            edge = np.abs(lag) >= np.nanmax(np.abs(lag)) if np.isfinite(lag).any() else np.zeros(n, bool)
+            normal = base.get(f"gripper_lag/{arm}", np.nan)
+            off = np.abs(lag - normal) > 5
+            mark("gripper_lag", off & ~edge & (best > 0.5) & (typical > 0.5) & strong,
+                 lambda i, g=lag: f"{arm}: lag {g[i]:+.0f} frames (dataset {normal:+.0f})")  # fmt: skip
     # state against an absolute action
-    if "action_corr" in names and np.isfinite(base.get("action_corr", np.nan)):
+    if "action_corr" in names and np.isfinite(base.get("action_corr", np.nan)) and not action_copied:
         corr, lag, slope, err = col("action_corr"), col("action_lag"), col("action_slope"), col("action_error")
         typical = base["action_corr"]
         joints = col("action_joints", 0)
@@ -1492,8 +1536,9 @@ def finalize(
     video_checked = np.zeros(n, bool)
     if video_sample > 0 and keys:
         rng = np.random.default_rng(seed)
+        still = _arms_still(raw, take) & checked & ~flags["arm_stale"] & ~flags["state_frozen"]
         interesting = np.flatnonzero((flags["state_frozen"] | flags["arm_stale"] | flags["duplicate_data"]
-                                      | flags["video_span"] | flags["video_order"]) & ~absent_video)  # fmt: skip
+                                      | flags["video_span"] | flags["video_order"] | still) & ~absent_video)  # fmt: skip
         pool = np.flatnonzero((lengths >= 4) & checked & ~absent_video)
         pick = set(rng.choice(pool, min(video_sample, len(pool)), replace=False).tolist()) if len(pool) else set()
         if len(interesting):
@@ -1504,7 +1549,7 @@ def finalize(
             try:
                 found = sample_video(root, info, row, keys, starts_override)
             except Exception as error:
-                found = {"undecodable": [f"{type(error).__name__}"], "black": [], "frozen_video": [], "video_change": {}}
+                found = {"undecodable": [f"{type(error).__name__}"], "black": [], "frozen_video": [], "video_change": {}, "moving_share": 0.0}
             video_checked[i] = True
             changes[int(episodes[i])] = found["video_change"]
             if found["undecodable"]:
@@ -1513,6 +1558,9 @@ def finalize(
             if found["black"]:
                 flags["video_black"][i] = True
                 details["video_black"][i] = ", ".join(found["black"])
+            if still[i] and found["moving_share"] >= 0.5 and lay.real:
+                flags["arm_stale"][i] = True
+                details["arm_stale"][i] = f"every arm constant while the video moves ({found['moving_share']:.0%} of frame pairs)"
             moved_state = not (flags["state_frozen"][i]) and _moves(raw, take[i])
             if found["frozen_video"] and moved_state:
                 flags["video_frozen"][i] = True
@@ -1566,6 +1614,18 @@ def finalize(
     summary["scanned"] = int(checked.sum())
     summary["seconds_finalize"] = round(time.time() - began, 1)
     return table, summary
+
+
+def _arms_still(raw: pa.Table, take: np.ndarray) -> np.ndarray:
+    """Per meta row, every arm's joints exactly constant (and something to say so)."""
+
+    names = [n for n in raw.column_names if n.startswith("arm_spread/")]
+    if not names or raw.num_rows == 0:
+        return np.zeros(len(take), bool)
+    still = np.ones(raw.num_rows, bool)
+    for name in names:
+        still &= np.asarray(raw[name].to_numpy(zero_copy_only=False), dtype=np.float64) == 0
+    return np.where(take >= 0, still[np.maximum(take, 0)], False)
 
 
 def _moves(raw: pa.Table, k: int) -> bool:

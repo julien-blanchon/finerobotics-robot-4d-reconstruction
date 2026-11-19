@@ -1666,14 +1666,22 @@ def _arms_still(raw: pa.Table, take: np.ndarray) -> np.ndarray:
 
 
 def _moves(raw: pa.Table, k: int) -> bool:
+    """Whether every arm works (joint spread > `ARM_WORKS`) or every handheld device travels
+    (> `HAND_TRAVEL`) in scanned episode `k`: then every camera's view must change (a camera on
+    a parked arm, or a static view of it, stays still by design)."""
+
     if k < 0:
-        return True
-    for name in raw.column_names:
-        if name.startswith("arm_spread/") or name.startswith("pose_speed/"):
-            value = raw[name][k].as_py()
-            if value is not None and value > MOVING:
-                return True
-    return not any(n.startswith(("arm_spread/", "pose_speed/")) for n in raw.column_names)
+        return False
+    arms = [n for n in raw.column_names if n.startswith("arm_spread/")]
+    hands = [n for n in raw.column_names if n.startswith("pose_travel/")]
+    if not arms and not hands:
+        return False
+
+    def value(name: str) -> float:
+        v = raw[name][k].as_py()
+        return -1.0 if v is None else float(v)
+
+    return all(value(n) > ARM_WORKS for n in arms) and all(value(n) > HAND_TRAVEL for n in hands)
 
 
 def _raw_col(raw: pa.Table, name: str, take: np.ndarray) -> np.ndarray:

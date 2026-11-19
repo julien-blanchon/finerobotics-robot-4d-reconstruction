@@ -145,7 +145,7 @@ than 0.05 rad (or m) in the episode, on a ~15 Hz series, with lags of ±8 steps:
 | `video_truncated` | the segment's end (`to_timestamp`, or the corrected start + span) past the file's duration by > 1.5 frames | invalid |
 | `video_undecodable` | sampled: a frame at one of 6 interior moments or the last frame does not decode | invalid |
 | `video_black` | sampled: half the frames of a camera with mean grey < 12 and std < 6 | invalid |
-| `video_frozen` | sampled: the 6 interior frames of a camera all within 0.5 grey levels of each other (160 px wide) while the state moves | invalid |
+| `video_frozen` | sampled: the 6 interior frames of a camera all within 0.5 grey levels of each other (160 px wide) while every arm works (joint spread > 0.1 rad) or every handheld device travels (> 3 cm): a camera on a parked arm, or seeing a still scene, stays still by design (xrobotwin's blank wrist views) | invalid |
 | `video_order` | the segment belongs to another episode: per video file, the order recovered from state continuity (`r4r.data.video_order.recover`) moves it, and the scene cuts at the boundaries confirm the recovered order (`cut_evidence`, gain ≥ 0.2); not flagged when the priors' `video_starts` already corrects it | invalid |
 | `sync` | `r4r check`'s sync flag of a production run (`--checks`) | invalid |
 | `frozen` | `r4r check`'s frozen row (arm still while the video moves) | invalid |

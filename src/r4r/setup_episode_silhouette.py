@@ -131,6 +131,12 @@ class Options:
     verify_frames: int = 3
     verify_loss: float = 0.0  # 0: `gate_loss`
     fallback: bool = False
+    # >0 (metres): a keyed setup is placed only when at least two probes are kept, every kept
+    # probe is a candidate (agrees with another) and their camera positions lie within this
+    # distance of their median; otherwise its probes are refused again and its members are
+    # left NaN (dual-franka: a setup whose probes split into two poses, or spread loosely, gave
+    # its members 38-80 px; docs/production.md, 'Why some cameras are uncalibrated', camopt)
+    probe_spread: float = 0.0
     # (count, nearest m, farthest m): `count` look-at candidates around the robot's moving end
     # (`lookat_seeds`), added to the seeds before `screen`; with `seeds` empty, the only ones
     lookat: tuple[int, float, float] = ()  # type: ignore[assignment]
@@ -289,6 +295,7 @@ def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
             tried = tried_poses(context.root, o.camera)
         kept = {p: tried[p] for p in probes if tried.get(p) is not None}
         candidates = agreeing(context, o, kept)
+        candidates = tight_setup(context, o, name, kept, candidates)
         rest = [e for e in everyone if e in wanted and e not in probes]
         print(
             f"episode_silhouette setup {name}: probes {len(kept)} of {len(probes)} kept, "
@@ -308,6 +315,75 @@ def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
                 rows += run_batch(context, o, refused)
             record(context, o, rows)
     return loose
+
+
+def probes_spread(kept: dict[int, list[float]]) -> float:
+    """The farthest kept probe's camera position from the probes' median (m); infinite when
+    fewer than two are kept."""
+
+    if len(kept) < 2:
+        return math.inf
+    positions = np.array([pose[:3] for pose in kept.values()], dtype=float)
+    return float(np.linalg.norm(positions - np.median(positions, axis=0), axis=1).max())
+
+
+def tight_setup(
+    context: SetupContext, o: Options, name: str, kept: dict[int, list[float]],
+    candidates: list[list[float]],
+) -> list[list[float]]:  # fmt: skip
+    """`probe_spread`: the setup's candidates when its kept probes are tight (`Options`), else
+    none, and the kept probes refused again (their pose moved to `rejected` in the log); the
+    candidates as they are without it."""
+
+    if o.probe_spread <= 0:
+        return candidates
+    agreed = {tuple(c) for c in candidates}
+    distance = probes_spread(kept)
+    if distance <= o.probe_spread and all(tuple(p) in agreed for p in kept.values()):
+        return candidates
+    if kept:
+        import pyarrow.parquet as pq
+
+        from r4r.data.priors import episode_table_path
+
+        t = pq.read_table(episode_table_path(context.root)).to_pandas()
+        t = t[(t.camera == o.camera) & t.episode.isin(list(kept))].set_index("episode")
+        gate = (
+            f"setup {name}: probes spread {distance:.3f} m (<= {o.probe_spread}) "
+            f"or not all agreeing: refused"
+        )
+        rows = [
+            {
+                "episode": e,
+                "camera": o.camera,
+                "loss": float(t.loc[e, LOSS + o.camera]),
+                "check_px": _finite(t.loc[e, CHECK + o.camera]) if CHECK + o.camera in t else None,
+                "pose": None,
+                "rejected": pose,
+                "gate": gate,
+                "setup": f"{name}: probe",
+            }
+            for e, pose in kept.items()
+        ]
+        save(context, o, rows)
+    print(f"episode_silhouette setup {name}: probes spread {distance:.3f} m, setup refused")
+    return []
+
+
+def _finite(value: object) -> float | None:
+    return float(value) if value is not None and np.isfinite(value) else None  # type: ignore[arg-type]
+
+
+def save(context: SetupContext, o: Options, rows: list[dict]) -> None:
+    """`rows` into the episodes table and the stage's log as they are (no gate run)."""
+
+    from r4r.produce import _locked
+
+    with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
+        write(context.root, o.camera, rows)
+        with log_path(context, o.camera).open("a") as log:
+            for row in rows:
+                log.write(json.dumps(row) + "\n")
 
 
 def mask_setups(

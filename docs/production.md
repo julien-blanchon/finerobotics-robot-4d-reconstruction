@@ -151,7 +151,9 @@ click against the nearest drawn jaw tip of either arm, px at 512).
 | dual-franka camera_right | 20 episodes of 7 stations: 5.3-11.5 px from the station camera, loss 0.9-1.9 | 27 / 40 (4 more refused by the check gate) | 80.8 % -> ~26 % of episodes | 11.8 px median, p90 28.2 (n 18, 11 episodes) |
 | dual-franka camera_left | 14 episodes of 10 stations: 4-12 px at loss <= 1.3, up to 29 px above (setup A left out has no near seed) | 19 / 29 (4 refused by the check gate) | 36.4 % -> ~12 % | 6.7 px, p90 16.4 (n 15, 10 episodes) |
 | dual-franka, both | | | | **7.1 px median, p90 20.6, > 30 px 6 % (n 33, 21 episodes)** |
-<!-- cams: droid -->
+| droid exterior_1 / exterior_2 (no record) | 24 recorded episodes, own record left out of 328 seeds: 2.6-13 px from the record at loss <= 1.4, but 26-32 px on two: the loss alone does not separate (records themselves are cm off) | 59 / 154 camera-episodes (38 %); the check gate refused 57 that passed the loss gate (estimates 23-240 px) | exterior_1 10.3 % -> ~6 %, exterior_2 8.2 % -> ~5 % | **12.7 px median, p90 34.2, > 30 px 11 % (n 35, 25 episodes)**; the recorded exteriors: 6.5 px |
+| robointer-droid | same videos and route as DROID (its own table) | not piloted separately | as DROID | as DROID |
+| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7): a near-constant 25-30 px offset; the focal is held at 362 px but uncertain (±30 % in the priors), which a per-episode fit with the focal held cannot absorb |
 
 Before the wide search (`wide`: 3,000 candidates up to ~0.5 m and 30° around the seeds, screened),
 camera_right kept 11 of 40: half the uncovered setups put the camera much nearer the arm than any
@@ -184,7 +186,23 @@ depend on the unknown base motion. The walking station now sets `base_pose: fals
 produced in the base frame at every frame (cameras, end effectors posed), `observation.base.pose`
 NaN; `arm_offsets` fits walking episodes too (as lane01's, where 93.7 % pass). 4177 and 5110 now
 reconstruct (fast route) and `r4r merge --verify` replays them (max 9.4e-8).
-<!-- cams: lane100 -->
+Fresh checked head-view fingertip clicks on 24 never-used walking episodes (all 24 fast, offsets
+applied on 24): **23.3 px median, > 30 px 33 % (n 9, 8 episodes)**; standing lane100 is 15.7 px
+(> 30 px 32 %, n 59). Only 9 of 45 targets were readable (walking hands are mostly a blur at the
+frame's lower edge), so this is a small sample; the head and arm model are the standing ones.
+
+**Cost** (measured on jpbl-s01-04, loaded node; HF at cpu-upgrade $0.03/h for 8 vCPU with the
+cluster-to-HF factor 1.6, SAM 3 masks at 1008 px on rtx-pro-6000 at $18 per million frames, 'SAM 3
+engine' above). Per camera-episode the stage tried: SAM 3 masks of 10 frames ~1.0 GPU-s (GH200,
+model load amortised over 40), the fit 2.4 GPU-s on the GPU or 60-80 s wall at 4 threads on the CPU
+(~300 CPU-s; the wide search adds little), the confirm reconstruction and check 24 CPU-s (dual-franka,
+light-route cameras) / 4.8 CPU-s (DROID) per episode the loss gate kept. On HF: masks $0.18, CPU fit
+~$0.50, confirm ~$0.04: **~$0.72 per 1,000 camera-episodes** (fits on cpu-upgrade are cheaper than
+on a GPU flavour: ~$2.3 per 1,000 at 3 s on rtx-pro-6000). Projection over the uncovered
+camera-episodes, each tried once: dual-franka 92,000 -> **~$66**, DROID 17,700 and robointer-droid
+17,600 -> **~$25** (robointer could take DROID's fits through its episode map: ~$12 less); lane100
+walking: `arm_offsets` 11.4 CPU-s per episode, 1,912 episodes -> 6 CPU-h, **~$0.04**. Halving the fit's
+steps (150 -> 75) would roughly halve the CPU part; not measured for accuracy.
 
 ## Summary
 

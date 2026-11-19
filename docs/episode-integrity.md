@@ -82,7 +82,7 @@ state's).
 
 | check | rule | severity |
 |---|---|---|
-| `gripper_constant` | the channel exactly constant over the interior, its arm moving, its action moving (by a tenth of the root's typical spread; or no action, or an action that copies the state), in a root where under 15 % of the episodes' channels are constant (above: a hand often unused, by design) | nan |
+| `gripper_constant` | the channel exactly constant over the interior while (robots) its command moves by a tenth of the root's typical spread and the arm works (joint spread > 0.1 rad), or (handheld devices) the device travels (position std > 3 cm); in a root where under 15 % of the episodes' channels are constant. A robot gripper with no command, or one that only copies the state, is not judged: a resting or repositioning arm keeps its gripper still by design (robocoin lane04), and only the wrist view can tell (`r4r.checks.gripper_view`) | nan |
 | `gripper_binary` | not following its action (best r ≤ 0.5, or no action) and railed: under 2 % of values more than 2 % of the root's range from both rails (the root's 1st-percentile minimum and 99th-percentile maximum, `meta/episodes` stats), each rail ≥ 2 %, in a root where under 20 % are railed | nan |
 | `gripper_inverted` | Pearson r of state and action at lag 0 below −0.5, the root's median r above 0.5 | nan |
 | `gripper_lag` | best lag (state after action, ±0.5 s at ~15 Hz) more than 5 frames from the root's median lag, with r > 0.5 there | flag |

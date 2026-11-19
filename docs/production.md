@@ -949,11 +949,17 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 
 ## Asked about, outside the passing and close rows
 
-- **PrimeBot** (failing): per-unit corrections from checked clicks on 7 of 9 units (unit 000 added
-  2026-11-18: head mount and 14 arm joint zeros, fresh reaching clicks 24.0 -> 5.2 px, n 15, 161
-  episodes keyed); units 001, 004, any new `robot_id` and the 1,473 episodes without an id fall
-  back automatically to the dataset head (about 34 px, not validated). `r4r produce` lists them as
-  `fallback`.
+- **PrimeBot** (passing since 2026-11-19; the generated tables above predate it): route in
+  `priors/production.json` (`primebot-challenge/official_data--robot_data--.*`): the head camera
+  per unit station (u000, u002, u003, u005, u006, u008, u009; u001, u004 and the 1,473 episodes
+  without `robot_id` keyed to stations on the dataset head), wrists held, and the **`arm_offsets`
+  setup stage**: per episode the shoulder and elbow zeros of both arms (8) from the head view's
+  DINO part maps (`priors/primebot-challenge/x2w-arm-parts.pt`), gate 12° on the odd/even halves,
+  written into the episodes table before the reconstruction. Fresh checked own-arm head clicks on
+  25 never-used episodes (Hub copy): 21.2 -> 11.2 px (n 71, p90 20.4, > 30 px 1 %). Cost: 44 CPU-s
+  per episode on 4 threads (about 400 CPU-h for 32,518 episodes; ~3 s wall per episode with
+  `device: cuda`). Base pose NaN (omni wheels). Record: `priors/onboarding/agibot__x2w.md`,
+  'Per-episode arm offsets'.
 - **xvla-soft-fold** (failing in `docs/status.md`, newer records 4.7-9.4 px): cam_high and the
   right base per session (`source/group`, 20 sessions; 16 fitted by `r4r silhouette --free-body`);
   the 4 failing sessions and 242 unkeyed episodes keep the dataset camera (`fallback`).

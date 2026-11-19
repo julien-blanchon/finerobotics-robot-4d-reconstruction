@@ -2748,8 +2748,11 @@ class Correct:
     # Largest rotation applied (degrees)
     max_rotation: float = 6.0
     # Other cameras rigid on the corrected camera's link, moved with it (AgiBot G1: the head
-    # fisheyes beside top_head; `r4r.checks.parts.rotated_cameras`)
+    # fisheyes beside top_head; `r4r.checks.parts.rotated_cameras`), in the episodes whose
+    # applied rotation is at least `--carry-min` degrees (smaller ones are mostly the corrected
+    # camera's own error, larger ones the head's). Not with `--arms`
     carry: tuple[str, ...] = ()
+    carry_min: float = 0.0
     # Smallest rotation applied (degrees): smaller corrections are left out (0: none)
     min_rotation: float = 0.0
     # Compute and report, without rewriting the shards
@@ -3059,7 +3062,7 @@ class Correct:
             print(f"episode {episode}: " + "; ".join(line) + f" ({seconds:.1f} s)")
         if not found_by or self.dry_run:
             return
-        table = rotated_cameras(pq.read_table(shard), self.camera, matrices, self.carry)
+        table = rotated_cameras(pq.read_table(shard), self.camera, matrices)
         table = shifted_arms(table, shifts)
         for (camera, own), by_episode in turns.items():
             table = turned_wrists(table, camera, own, by_episode)
@@ -3101,12 +3104,26 @@ class Correct:
         from r4r.output import LAYOUT_KEY
         from r4r.reconstruction import write_shard
 
-        table = parts.rotated_cameras(pq.read_table(shard), self.camera, matrices, self.carry)
+        table = parts.rotated_cameras(pq.read_table(shard), self.camera, matrices)
+        big = {e: m for e, m in matrices.items() if float(found[e]["degrees"]) >= self.carry_min}
+        if self.carry and big:  # the carried cameras move with the head in those episodes
+            table = parts.rotated_cameras(
+                pq.read_table(shard), self.camera, big, self.carry
+            ).set_column(
+                table.schema.get_field_index(f"observation.camera.{self.camera}.pose"),
+                table.schema.field(f"observation.camera.{self.camera}.pose"),
+                table.column(f"observation.camera.{self.camera}.pose"),
+            )
         for r in records:
             if int(r["episode"]) in found:
                 own = found[int(r["episode"])]
-                # A carried camera gets the same record, so its verdict reads the same gate
-                carried = {c: own | {"with": self.camera} for c in self.carry}
+                # A carried camera gets the same record, so its verdict reads the same gate;
+                # `applied` says whether it was moved
+                moved = int(r["episode"]) in big
+                carried = {
+                    c: own | {"with": self.camera, "applied": bool(own["applied"]) and moved}
+                    for c in self.carry
+                }
                 r["corrections"] = (r.get("corrections") or {}) | {self.camera: own} | carried
         layout = metadata.get(LAYOUT_KEY)
         write_shard(shard, [table], records, None if layout is None else layout.decode())

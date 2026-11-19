@@ -114,8 +114,10 @@ class Correction:
     # A `parts-<camera>.pt` (path under priors/) copied instead of training: one classifier for
     # every job of a run, not one per job trained on its own shards
     classifier: str | None = None
-    # Cameras rigid on the same link moved with the correction (`r4r correct --carry`)
+    # Cameras rigid on the same link moved with the correction (`r4r correct --carry`), in the
+    # episodes whose rotation is at least `carry_min` degrees
     carry: tuple[str, ...] = ()
+    carry_min: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,7 +639,7 @@ class Produce:
             "--max-rotation", str(correction.max_rotation), "--device", self.device,
         ]  # fmt: skip
         if correction.carry:
-            base += ["--carry", *correction.carry]
+            base += ["--carry", *correction.carry, "--carry-min", str(correction.carry_min)]
         with _locked(target / f".parts-{correction.camera}.lock"):
             if not cached.exists() and correction.classifier:
                 from r4r.data.priors import PRIORS

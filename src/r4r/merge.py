@@ -48,9 +48,9 @@ from r4r.output import LAYOUT_KEY
 from r4r.reconstruction import EPISODES_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
-    from r4r.data.priors import JsonObject
+    from r4r.data.priors import CameraPrior, JsonObject
     from r4r.rago.robot import Robot
 
 FORMAT = "r4r/1"
@@ -651,11 +651,17 @@ class CameraView:
 def camera_views(root: Path) -> dict[str, CameraView]:
     """Every video camera of the root (`CameraView`), by camera name."""
 
-    from r4r.data.lerobot import camera_name
     from r4r.data.priors import load_priors
 
     features = json.loads((root / "meta" / "info.json").read_text())["features"]
-    cameras = load_priors(root).cameras
+    return views_of(features, load_priors(root).cameras)
+
+
+def views_of(features: JsonObject, cameras: Mapping[str, CameraPrior]) -> dict[str, CameraView]:
+    """`CameraView`s of the video `features` of `meta/info.json` with the priors' `cameras`."""
+
+    from r4r.data.lerobot import camera_name
+
     out = {}
     for key, feature in features.items():
         if feature.get("dtype") != "video":

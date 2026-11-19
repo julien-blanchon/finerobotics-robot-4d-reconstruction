@@ -38,7 +38,7 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
    camera's mask → drawn distance, px at 512) and `qa_flagged` in `flags.parquet`
    (`docs/verification.md`, 'Automatic per-episode error detector'). The masks run in the SAM 3
    environment (`$R4R_SAM3_PYTHON`), through `--gpu-run` or on `--device`. At finalize, every
-   camera of every episode gets a verdict, `ok` / `flagged` (with its reasons) / `nan`
+   camera of every episode gets a verdict, `ok` / `flagged` (with its reasons) / `unchecked` / `nan`
    (`r4r.checks.masks.camera_verdicts`): `verdicts.parquet` and `flags.parquet` `qa_cameras`,
    which `r4r merge` copies into `meta/r4r.json` (`qa`).
 
@@ -939,7 +939,7 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
                 }
             )
             seconds.append(float(r.get("seconds", 0.0)))
-            # Per camera: ok / flagged (with the reasons) / nan (`camera_verdicts`; without
+            # Per camera: ok / flagged (with the reasons) / unchecked / nan (`camera_verdicts`; without
             # the mask QA, only the episode-level rules can flag)
             judged = camera_verdicts(
                 r,

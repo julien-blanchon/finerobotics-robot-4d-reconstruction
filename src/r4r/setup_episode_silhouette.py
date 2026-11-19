@@ -13,12 +13,24 @@ no stations), a per-setup fit (`setup_silhouette`) has no setup to pool. Here, p
    lens model, scored by precision (drawn points on the mask: a capped distance transform)
    plus recall (mask pixels near a drawn point), at a quarter of the image size, from `starts`
    starts jittered (5 cm, 5°) around the dataset's calibration cameras (`seeds`, a JSON list
-   of `[R, t]` camera-to-base poses, OpenCV axes, relative to `priors/`), Adam;
+   of `[R, t]` camera-to-base poses, OpenCV axes, relative to `priors/`; or `"stations"`: every
+   calibrated pose of the camera in the priors, the dataset's, each station block's and the
+   episodes table's records, at most `seed_cap`), Adam. With `screen`, the loss is first
+   evaluated at every seed as it is and only the `screen` best are jittered and fitted (many
+   seeds, e.g. DROID's thousands of recorded exteriors);
 4. the gate: the best start's loss at most `gate_loss` (the calibration episodes' 95th
    percentile). A passing episode gets the pose as the camera's recorded pose in the episodes
    table (`x, y, z, qw, qx, qy, qz`, held: the fast route); every tried episode gets
    `sil_loss.<camera>` (the failure flag reads it), so a later run does not try it again. A
-   failing episode has no pose: the camera stays uncalibrated (NaN under `--uncalibrated nan`).
+   failing episode has no pose: the camera stays uncalibrated (NaN under `--uncalibrated nan`);
+5. with `check_px`, a second, independent gate: the passing episodes are reconstructed with
+   their new pose and `r4r check`'s camera error estimate (edge and motion shifts of the drawn
+   robot on the image, no masks: `r4r.checks.episode`) must be finite and at most `check_px` at
+   512 px wide, else the pose is removed again; `sil_check.<camera>` records the estimate.
+
+With `uncovered`, only the episodes whose camera the route leaves uncalibrated are tried (no
+station block, a gate-rejected or too-small setup, no record, only a start): a calibrated
+setup or record is never replaced.
 
 Validated on Full Folding (`priors/onboarding/enactic__openarm.md`, 'Base camera, round 9').
 `r4r produce --masks DIR` keeps the masks in `DIR/<camera>`.
@@ -43,6 +55,7 @@ if TYPE_CHECKING:
     from r4r.produce import SetupContext
 
 LOSS = "sil_loss."
+CHECK = "sil_check."
 POSE = ("x", "y", "z", "qw", "qx", "qy", "qz")
 # Masks and projections at 1 / SCALE of the image at the priors' `resolution` (a copy of the
 # dataset at another resolution is reduced to the same size: the loss, `CAP` and `gate_loss`
@@ -66,6 +79,10 @@ class Options:
     gate_loss: float = 3.04
     batch: int = 50
     limit: int = 0
+    seed_cap: int = 400  # `seeds: "stations"`: at most this many calibrated poses
+    screen: int = 0  # >0: fit only the starts of the `screen` seeds of lowest loss
+    uncovered: bool = False  # only episodes whose camera the route leaves uncalibrated
+    check_px: float = 0.0  # >0: `r4r check`'s camera estimate (px at 512) must be below
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
@@ -82,17 +99,156 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     from r4r.produce import _locked
 
     o = Options.parse(options)
-    todo = untried(context.root, o.camera, context.episodes)[: o.limit or None]
+    todo = untried(context.root, o.camera, context.episodes)
+    if o.uncovered:
+        todo = uncovered(context.root, o.camera, todo)
+    todo = todo[: o.limit or None]
     print(f"setup episode_silhouette {o.camera}: {len(todo)} episodes to fit")
     for start in range(0, len(todo), o.batch):
         rows = run_batch(context, o, todo[start : start + o.batch])
         with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
             write(context.root, o.camera, rows)
+            if o.check_px > 0 and not context.masks_only:
+                confirm(context, o, rows)
+                write(context.root, o.camera, rows)
             with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as log:
                 for row in rows:
                     log.write(json.dumps(row) + "\n")
         kept = sum(r.get("pose") is not None for r in rows)
         print(f"episode_silhouette {start + len(rows)}/{len(todo)}: {kept} of {len(rows)} kept")
+
+
+def confirm(context: SetupContext, o: Options, rows: list[dict]) -> None:
+    """The second gate (module doc, step 5): the rows whose pose is written are reconstructed
+    with it and checked; a camera estimate above `check_px` at 512 px wide, or none, moves the
+    pose to `rejected` (`check_px` and `gate` record why). The poses must be in the episodes
+    table already (`write`)."""
+
+    from r4r.checks.episode import CheckConfig, check_episode
+    from r4r.checks.scene import scenes_from_shard
+    from r4r.cli import Reconstruct
+    from r4r.data.lerobot import frame_rate
+    from r4r.reconstruction import shard_path
+
+    kept = {r["episode"]: r for r in rows if r.get("pose") is not None}
+    if not kept:
+        return
+    work = context.target / f".setup-episode-check-{o.camera}-{min(kept)}"
+    began = time.perf_counter()
+    estimates: dict[int, float] = {}
+    try:
+        Reconstruct(
+            context.dataset, work, episodes=tuple(sorted(kept)), shard_size=len(kept),
+            uncalibrated="nan",
+        ).run()  # fmt: skip
+        shard = shard_path(work / context.root.parent.parent.name / context.root.name, 0)
+        fps = frame_rate(context.root)
+        width = _width(context.root, o.camera)
+        for scene in scenes_from_shard(shard, set(kept), context.dataset) if shard.exists() else ():
+            try:
+                found = check_episode(scene, context.root, fps, CheckConfig())
+            except Exception as error:  # one bad episode must not stop the batch
+                print(f"episode {scene.episode}: check failed: {type(error).__name__}: {error}")
+                continue
+            mine = [r for r in found if r["camera"] == o.camera and r["method"] == "camera"]
+            value = mine[0]["estimate_px"] if mine else None
+            if value is not None and np.isfinite(value):
+                estimates[scene.episode] = float(value) * 512.0 / width
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    seconds = (time.perf_counter() - began) / len(kept)
+    for e, row in kept.items():
+        value = estimates.get(e)
+        row["check_px"] = None if value is None else round(value, 2)
+        row["check_s"] = round(seconds, 2)
+        row["gate"] += f", check <= {o.check_px} px at 512"
+        if value is None or value > o.check_px:
+            row["rejected"], row["pose"] = row["pose"], None
+
+
+def _width(root: Path, camera: str) -> float:
+    """The camera's video width (px) from `meta/info.json`."""
+
+    from r4r.checks.masks import video_widths
+
+    return video_widths(root)[camera]
+
+
+def uncovered(root: Path, camera: str, episodes: list[int]) -> list[int]:
+    """`episodes` whose `camera` the route leaves uncalibrated: under the episode's priors
+    (group, station, the camera's own station) and record, the camera is neither held,
+    recorded nor solved from a start (`r4r.plan`'s camera state)."""
+
+    from r4r.data.lerobot import _root, camera_names
+    from r4r.plan import _camera_state
+
+    priors = _root(root).priors
+    names, moving = camera_names(root)
+    if camera not in names:
+        return []
+    group_of = _group_lookup(root, priors)
+    keys = _episode_keys(root, episodes)
+    keep: list[int] = []
+    for e in episodes:
+        station, own, poses = keys.get(e, (None, {}, set()))
+        p = priors.for_episode(group_of(e), station, own)
+        state = _camera_state(p, camera, camera in moving, camera in poses)
+        if state not in ("held", "recorded", "free"):
+            keep.append(e)
+    return keep
+
+
+def _episode_keys(
+    root: Path, episodes: list[int]
+) -> dict[int, tuple[str | None, dict[str, str], set[str]]]:
+    """Per episode of the episodes table: its station, per-camera stations and the cameras
+    with a recorded pose (as `r4r.plan._record_groups` reads them)."""
+
+    import pyarrow.parquet as pq
+
+    from r4r.data.priors import STATION_PREFIX, episode_table_path
+    from r4r.plan import _not_null
+
+    path = episode_table_path(root)
+    if not path.exists():
+        return {}
+    table = pq.read_table(path)
+    columns = set(table.column_names)
+    number = table["episode"].to_pylist()
+    camera = table["camera"].to_pylist() if "camera" in columns else [None] * len(number)
+    station = table["station"].to_pylist() if "station" in columns else [None] * len(number)
+    own = {
+        c.removeprefix(STATION_PREFIX): table[c].to_pylist()
+        for c in table.column_names
+        if c.startswith(STATION_PREFIX)
+    }
+    posed = _not_null(table, ("x", "qw"))
+    wanted = set(episodes)
+    out: dict[int, tuple[str | None, dict[str, str], set[str]]] = {}
+    for i, e in enumerate(number):
+        if e not in wanted:
+            continue
+        s, mine, poses = out.setdefault(int(e), (None, {}, set()))
+        if station[i] is not None and s is None:
+            out[int(e)] = (str(station[i]), mine, poses)
+        for name, values in own.items():
+            if values[i] is not None:
+                mine.setdefault(name, str(values[i]))
+        if camera[i] is not None and posed[i]:
+            poses.add(camera[i])
+    return out
+
+
+def _group_lookup(root: Path, priors: object):  # noqa: ANN202
+    """Episode -> its priors group (None without groups)."""
+
+    if not getattr(priors, "groups", None):
+        return lambda e: None
+    from r4r.data.lerobot import _groups
+
+    numbers, names = _groups(root)
+    table = dict(zip(numbers.tolist(), names, strict=True))
+    return table.get
 
 
 def untried(root: Path, camera: str, episodes: tuple[int, ...] | list[int]) -> list[int]:
@@ -232,10 +388,15 @@ class Fitter:
         self.reduce = SCALE * pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
         model = compile_model(first.robot, visual=True)
         self.samples = surface_samples(model, surfaces(model, None), o.points)
-        self.seeds = [
-            (np.array(r, float), np.array(t, float))
-            for r, t in json.loads((PRIORS / o.seeds).read_text())
-        ]
+        if o.seeds == "stations":
+            self.seeds = calibrated_poses(root, o.camera, o.seed_cap)
+        else:
+            self.seeds = [
+                (np.array(r, float), np.array(t, float))
+                for r, t in json.loads((PRIORS / o.seeds).read_text())
+            ]
+        if not self.seeds:
+            raise ValueError(f"episode_silhouette: no seed for {o.camera}")
 
     @classmethod
     def of(cls, root: Path, o: Options, device: str) -> Fitter:
@@ -268,7 +429,10 @@ class Fitter:
         distance, pixels = mask_terms(masks, frames, self.size, self.o.samples, self.reduce)
         distance, pixels = distance.to(self.device), pixels.to(self.device)
         rng = np.random.default_rng(episode)
-        starts = jittered(self.seeds, self.o.starts, rng)
+        seeds = self.seeds
+        if self.o.screen and len(seeds) > self.o.screen:
+            seeds = self.screened(points, distance, pixels, seeds, self.o.screen)
+        starts = jittered(seeds, self.o.starts, rng)
         rot0 = torch.tensor(np.array([s[0] for s in starts]), device=self.device)
         t = torch.tensor(np.array([s[1] for s in starts]), device=self.device)
         t.requires_grad_(True)
@@ -293,6 +457,28 @@ class Fitter:
             "recall": float(recall[best]),
             "pose": pose_of(r[best].cpu().numpy(), t[best].detach().cpu().numpy()),
         }
+
+    def screened(
+        self,
+        points: torch.Tensor,
+        distance: torch.Tensor,
+        pixels: torch.Tensor,
+        seeds: list[tuple[np.ndarray, np.ndarray]],
+        count: int,
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """The `count` seeds of lowest loss as they are (no fit), in chunks of 256."""
+
+        import torch
+
+        losses = []
+        with torch.no_grad():
+            for i in range(0, len(seeds), 256):
+                part = seeds[i : i + 256]
+                r = torch.tensor(np.array([s[0] for s in part]), device=self.device)
+                t = torch.tensor(np.array([s[1] for s in part]), device=self.device)
+                losses.append(self.loss(points, distance, pixels, r, t, CAP * 3)[0].cpu())
+        order = torch.argsort(torch.cat(losses))[:count].tolist()
+        return [seeds[i] for i in order]
 
     def loss(
         self,
@@ -352,6 +538,76 @@ class Fitter:
             scaled = (1 + q * (k1 + q * (k2 + q * k3))) / z
             front = local[..., 2] > 0.03
         return self.focal * local[..., :2] * scaled[..., None] + centre, front
+
+
+def calibrated_poses(root: Path, camera: str, cap: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """`[(R, t)]` camera-to-base (OpenCV axes) of every calibrated pose of a static `camera` in
+    the priors: the dataset's (when not only a start), each station block's with a position and
+    orientation, then the episodes table's records; duplicates (1 mm, 0.1°) dropped, at most
+    `cap` (the table's spread evenly when more)."""
+
+    from r4r.data.lerobot import _root
+
+    priors = _root(root).priors
+    found: list[np.ndarray] = []
+    blocks = [priors.cameras.get(camera)]
+    blocks += [
+        priors.for_station(name).cameras.get(camera) for name in sorted(priors.stations or {})
+    ]
+    for prior in blocks:
+        if prior is None or prior.position is None or prior.orientation is None:
+            continue
+        if math.isinf(prior.position_range) or prior.orientation_range_deg >= 180:
+            continue  # only a start
+        found.append(np.r_[prior.position, prior.orientation])
+    recorded = _table_poses(root, camera)
+    room = max(cap - len(found), 0)
+    if len(recorded) > room:
+        recorded = recorded[np.linspace(0, len(recorded) - 1, room).round().astype(int)]
+    found += list(recorded)
+    out: list[tuple[np.ndarray, np.ndarray]] = []
+    seen: set[tuple[int, ...]] = set()
+    for p in found[:cap]:
+        q = np.asarray(p[3:], float) / np.linalg.norm(p[3:])
+        q = q if q[0] >= 0 else -q
+        key = tuple(np.r_[np.round(np.asarray(p[:3]) * 1000), np.round(q * 1000)].astype(int))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((_matrix(q), np.asarray(p[:3], float)))
+    return out
+
+
+def _table_poses(root: Path, camera: str) -> np.ndarray:
+    """`[n, 7]` (x, y, z, qw, qx, qy, qz) of the episodes table's finite poses of `camera`."""
+
+    import pyarrow.parquet as pq
+
+    from r4r.data.priors import episode_table_path
+
+    path = episode_table_path(root)
+    if not path.exists():
+        return np.zeros((0, 7))
+    table = pq.read_table(path)
+    if not set(POSE) <= set(table.column_names) or "camera" not in table.column_names:
+        return np.zeros((0, 7))
+    mine = np.array([c == camera for c in table["camera"].to_pylist()])
+    values = np.stack([table[k].to_numpy(zero_copy_only=False) for k in POSE], 1).astype(float)
+    values = values[mine]
+    return values[np.isfinite(values).all(1)]
+
+
+def _matrix(q: np.ndarray) -> np.ndarray:
+    """Rotation matrix of a unit quaternion (w, x, y, z)."""
+
+    w, x, y, z = q
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+        ]
+    )
 
 
 def surface_samples(model: object, parts: list, total: int, seed: int = 0) -> dict[str, np.ndarray]:
@@ -524,6 +780,8 @@ def write(root: Path, camera: str, rows: list[dict]) -> None:
             table = table.append_column(name, array)
 
     column(LOSS + camera, lambda r: r["loss"])
+    if any("check_px" in r for r in rows) or CHECK + camera in table.column_names:
+        column(CHECK + camera, lambda r: r.get("check_px"))
     for i, key in enumerate(POSE):
         column(key, lambda r, i=i: None if r["pose"] is None else r["pose"][i])
     table = table.sort_by([("episode", "ascending"), ("camera", "ascending")])

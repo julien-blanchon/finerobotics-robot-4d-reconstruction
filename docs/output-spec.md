@@ -138,7 +138,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/fit_flagged` | bool | the light route's fit check flagged the episode's records |
 | `r4r/median_px` | float64 | the solve's or fit check's median reprojection error (px) |
 | `r4r/camera/<cam>/source` | string | `recorded`, `held calibration`, `light solve`, `full solve`, `not calibrated`, `ignored` |
-| `r4r/camera/<cam>/verdict` | string | the automatic QA verdict: `ok`, `flagged`, `nan` (below); null when no QA ran |
+| `r4r/camera/<cam>/verdict` | string | the automatic QA verdict: `ok`, `flagged`, `unchecked`, `nan` (below); null when no QA ran |
 | `r4r/camera/<cam>/reasons` | list<string> | why `flagged`: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips` |
 | `r4r/camera/<cam>/qa_px` | float64 | mask QA distance (px at 512 wide) |
 | `r4r/camera/<cam>/risk` | float64 | probability of an error over 30 px at 512 (scene cameras) |
@@ -146,8 +146,10 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 
-**QA verdicts.** `nan`: the camera is NaN, or nothing judged it (a wrist view, a scene view
-with no masked frame where a TCP is drawn). `flagged`: at least one rule fired; the columns stay
+**QA verdicts.** `nan`: the camera is NaN (no pose; `r4r/camera/<cam>/source` says why).
+`unchecked`: the camera is posed, but nothing judged it (a wrist view, a scene view with no
+estimate and no masked frame where a TCP is drawn) and no rule fired (before 2026-11-19 this
+was also written `nan`). `flagged`: at least one rule fired; the columns stay
 as reconstructed, do not trust them without review. `ok`: the mask QA scored the camera and no
 rule fired. Rules and error rates: [`docs/verification.md`](verification.md).
 

@@ -46,7 +46,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
 | correct | `r4r correct` per camera: per-episode rotation from the robot parts in the images, applied within its gate (6°, enough parts); classifier trained once under a lock (`train` episodes spread over the shards present) | GPU (DINO), via `--gpu-run` | `correct` |
 | check | `r4r check` per shard: sync ρ per camera and the flag, the scene cameras' error estimate; `sync_windows` adds the windowed second stage on flagged episodes | CPU | default on real data |
 | frozen | the frozen-state row of `r4r check` per shard: an arm state that never moves while the video does | CPU | default on real data |
-| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
+| qa | the per-camera verdict and the mask QA (`r4r.checks.masks`): SAM 3 only on scene cameras without a `r4r check` estimate (`qa.masks`: `nocam` default, `none`, `all`); per such camera, 6 frames (never the first or last) where a TCP is drawn in view, masked by SAM 3 ("robot arm"; frames batched across the shard's episodes and cameras, decoded ahead of the GPU), scored against the robot drawn from the shard; `qa-<k>.parquet` rows and per episode `qa_px` / `qa_flagged` in `flags.parquet`; at finalize every camera of every episode gets a verdict, `ok` / `flagged` (with its reasons: `sync`, `frozen`, `fit`, `fallback`, `correct`, `check`, `qa`, `risk`, `tips`) / `unchecked` (posed, nothing judged it: wrist views) / `nan` (no pose) (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output spec](output-spec.md), [the detector and its error rates](#automatic-per-episode-error-detector-2026-11-18)) | GPU (SAM 3 env, `$R4R_SAM3_PYTHON`) via `--gpu-run`, CPU scoring | default on real data; `qa` in the config: `false`, or `{prompt, frames, flag_px, check_px, masks, risk, risk_p, tips, tip_px}`; `--skip qa` (the verdicts are still written, from the CPU rules) |
 | finalize | `checks.parquet` (sync, camera and frozen rows; `r4r merge` marks flagged and frozen episodes not valid), `flags.parquet` (one row per episode), `production.json` (cost per episode and projection) | CPU | `--finalize` |
 | groups | a dataset whose priors groups bring their own robot description (ActionNet hand12 / factory, 5b28 ARX) is written per group, `OUT/group-<name>/` (columns differ) | — | automatic |
 
@@ -57,7 +57,7 @@ regular expression per dataset; no entry: the defaults). Nothing is chosen at ru
   not say so are listed in the config without checks.
   `r4r merge DATASET OUT DEST` turns the shards into the published LeRobot dataset
   ([output spec](output-spec.md)).
-- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
+- **`flags.parquet`**, per episode: `qa_cameras` (per camera `ok` / `flagged` / `unchecked` / `nan`, also in `verdicts.parquet` with the reasons), `qa_px` and `qa_flagged` (the mask QA, when it ran), `route`, `error` (failed, with the reason), `uncalibrated`
   (cameras NaN), `fit_flagged`, `sync_rho` / `sync_flagged`, `frozen`, `corrected` (corrections
   applied), `setup` (its keys) and `fallback`: the episode's key has no block in the priors (a new
   or unknown unit, station or session) or the table keys other episodes but not this one, so it
@@ -284,8 +284,8 @@ new names. Kuavo walking episodes fail by design (base not calibrated), with the
 
 ## Automatic per-episode error detector (2026-11-18)
 
-Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons) or
-`nan` (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output
+Every camera of every episode gets a verdict at finalize: `ok`, `flagged` (with its reasons),
+`unchecked` (posed, nothing judged it) or `nan` (no pose) (`verdicts.parquet`, `flags.parquet` `qa_cameras`, `meta/episodes` `r4r/camera/<cam>/verdict`; [output
 spec](output-spec.md)). Calibration against checked clicks:
 [verification](verification.md#automatic-per-episode-error-detector-2026-11-18).
 

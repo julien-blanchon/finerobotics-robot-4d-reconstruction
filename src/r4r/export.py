@@ -47,6 +47,7 @@ import pyarrow.compute  # noqa: F401  (pa.compute)
 import pyarrow.parquet as pq
 
 from r4r import replay
+from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
     INTERNAL,
@@ -207,15 +208,16 @@ class State:
                 table = table.filter(pa.compute.is_in(column, value_set=wanted))
             return table.to_pylist()
 
-        # The wrist-view gripper check (`r4r.checks.gripper_view`), when it was run: its column
-        # exists for every episode (null where not checked), in every worker alike
+        # The wrist-view gripper check (`r4r.checks.gripper_view`), when it was run on every
+        # episode: its column exists for every episode (null where not checked), in every worker
+        # alike; a sample (`r4r.checks.gripper_sample`) is published in `meta/info.json` only
         self.gripper_views: dict[int, dict[str, str]] | None = None
         for name in dict.fromkeys(p["directory"] for p in self.context["parts"]):
             directory = reconstruction / name
             self.checks |= checks_of(rows(directory / "checks.parquet"))
             with_integrity(self.checks, rows(directory / "integrity.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
-            for path in view_files(directory):
+            for path in [] if is_sample(directory) else view_files(directory):
                 self.gripper_views = (self.gripper_views or {}) | views_of(rows(path))
         index = pq.read_table(reconstruction / INDEX)
         if wanted is not None:
@@ -678,6 +680,9 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         # largest ratio to the float32-aware tolerance (`replay_excess`): at most 1
         "excess": max(s.get("replay_excess", 0.0) for s in summaries),
     }
+    directories = [reconstruction / p["directory"] for p in state.context["parts"]]
+    if (sample := summary_of(directories)) is not None:
+        provenance["gripper_view"] = sample
     info = {k: v for k, v in state.info.items() if k != "features"}
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")

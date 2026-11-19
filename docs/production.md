@@ -1251,15 +1251,30 @@ the held-out numbers after.
 
 ### The per-episode check in production (HF Jobs, 2026-11-19)
 
-Every published episode of a root with a calibrated wrist view carries `r4r/ee/<arm>/gripper_view`
-and `aperture_reliable` (decided 2026-11-19); roots already pushed get them at their next
-re-export. Route, no manual step: one `gripper` run per produce run, then the usual `post`.
+**Decision (2026-11-19, after the cost below): a per-dataset sample, not every episode.** The
+`gripper` run checks a seeded random 1 % of a root's episodes (at least 100, `--max-sample` to
+cap; `r4r.checks.gripper_sample`) and writes a sidecar `gripper_view-<i>.json` (rate, seed,
+episodes, frames, size, known `limit`) beside each table. The export then publishes no
+per-episode columns but `meta/info.json` `r4r.gripper_view` (counts per verdict and arm; G2
+cohorts with "OmniPicker open-end silhouette limit: mismatch overstated";
+`docs/output-spec.md`). `--sample-rate 1` is the full pass below (per-episode columns), kept
+for a later decision (fewer frames, fp8). The samples are written under their own run names;
+the table and sidecar go to a root's next export via `post PRODUCE GRIPPER_RUN`:
+
+```bash
+R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --run gs-<root> --max-sample 5000  # rtx-pro-6000
+$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor a10g-small   # samples under ~1,500
+```
+
+The full pass (first decision, superseded): every published episode of a root with a calibrated
+wrist view carrying `r4r/ee/<arm>/gripper_view` and `aperture_reliable`; route: one `gripper`
+run per produce run, then the usual `post`.
 
 ```bash
 # job i: the i-th contiguous slice of the produce run's episodes; crops on the job's cores,
 # SAM 3 (672 px) on its GPU per chunk of 16 episodes as soon as it is cropped, decide on the
 # cores; writes runs/<PRODUCE>/out/<family>/<name>/gripper_view-<i>.parquet next to the shards
-R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --jobs N --into-produce   # rtx-pro-6000
+R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --jobs N --sample-rate 1 --into-produce
 $H post PRODUCE_RUN ...     # unchanged: the export reads every gripper_view*.parquet
 # without --into-produce the table stays in the gripper run's own out/: `post PRODUCE GRIPPER`
 ```

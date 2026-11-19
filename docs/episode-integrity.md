@@ -197,6 +197,15 @@ holding the selected episodes, 8 sampled episodes' frames; `priors/production.js
 written NaN (`r4r.merge.gripper_faults`, with the priors' own `gripper_faults` rule). Per-frame
 NaN for `jump` / `nonfinite` frames is not written yet (flagged in the reasons).
 
-## Results
+## Results (2026-11-19)
 
-See `experiments/integrity/SCAN.md` (every in-scope root) and the verification below.
+[`experiments/integrity/SCAN.md`](../experiments/integrity/SCAN.md): every in-scope root
+(872 roots, 13.9 M episodes, 72,653 h), the per-root table, the worst roots, and the verification
+(flagged and unflagged examples looked at per check, the false positives found and the rule
+fixed for each). In short: duplicated recordings are the largest fault (46,867 later copies in 45
+roots; agibot g2-cohort-02 75 %), then stale states (RoboMIND ur5e-real 89 %), gripper channel
+faults (RealOmni 8.8 % of episodes), lost tracking and dead cameras.
+
+What the state cannot see: a gripper channel decoupled from its jaws but following its own
+command (realsource-world left), or a parked arm's channel reading closed while its jaws are open
+(robocoin lane104 8034): only the wrist view tells (`r4r.checks.gripper_view`).

@@ -967,11 +967,11 @@ class Fitter:
         precision = (d.clamp(max=cap) * visible).sum((1, 2)) / visible.sum((1, 2)).clamp(min=1)
         drawn = torch.where(visible[..., None], uv, torch.full_like(uv, 1e4))
         mask = pixels[None].expand(b, -1, -1, -1).nan_to_num(-1e4)
-        # The nearest drawn point of each mask pixel, found without gradients in float32 (the
-        # minimum's gradient is its argument's): a third of the fit's time before
+        # The nearest drawn point of each mask pixel, found without gradients (the minimum's
+        # gradient is its argument's): the distance search's backward was a third of the fit
         if which is None:
             with torch.no_grad():
-                which = torch.cdist(mask.float(), drawn.detach().float()).argmin(-1)
+                which = torch.cdist(mask, drawn.detach()).argmin(-1)
         nearest = torch.gather(drawn, 2, which[..., None].expand(-1, -1, -1, 2))
         near = (mask - nearest).norm(dim=-1)
         known = ~pixels[None, ..., 0].isnan()

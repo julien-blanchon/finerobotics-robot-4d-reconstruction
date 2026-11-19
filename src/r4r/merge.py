@@ -13,7 +13,9 @@ Every kinematic value is written by the published replayer (`r4r.replay`) from t
 inputs, after checking it against the reconstruction (`check_m` / `check_rad`), so the dataset
 replays exactly. Episodes the reconstruction covers in full are exported with every delivered
 episode (failed ones NaN); a sample is renumbered from 0 (`r4r/source_episode_index`). Videos are
-linked file by file.
+linked file by file. A dataset whose priors groups bring their own descriptions stays one
+dataset: one URDF per group (`robot.json` `groups`, `r4r/group` per episode). Joint features the
+delivery lacks (an `r4r ik` or upstream side table) are published as `observation.joints.*`.
 """
 
 from __future__ import annotations

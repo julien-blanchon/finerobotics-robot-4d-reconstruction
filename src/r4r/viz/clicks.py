@@ -241,24 +241,12 @@ def _targets(
     facing: bool = False,
     fast: bool = False,
     state: np.ndarray | None = None,
-    per_arm: bool = False,
 ) -> list[dict]:
     """At most `views` scene targets (distinct cameras) and one wrist target of the episode
     (cameras and arms rotate with `turn`); `facing`: scene moments where the fingertips face
     the camera (`_facing`). `state` (the episode's joint state by frame index): moments with a
     state of zeros (not recorded) and the episode's last frame are never picked."""
 
-    if per_arm:  # a scene target per arm (its own moment), and no wrist target
-        out = []
-        for arm in arms:
-            out += [
-                t
-                for t in _targets(
-                    episode, part, cams, [arm], opened, turn, views, facing, fast, state
-                )
-                if t["kind"] == "scene"
-            ]
-        return out
     frames = np.array(part.column("frame_index").to_pylist())
     live = _live(frames, state)
     points = {a: p for a in arms if (p := _arm_points(part, a, opened)) is not None}
@@ -430,9 +418,17 @@ def make(
         state = load_episode(root, episode, stride=1, decode=()).state.numpy()
         if cameras:  # only these cameras' targets (a camera calibrated by a new route)
             cams = {c: v for c, v in cams.items() if c in cameras}
-        found = _targets(
-            episode, part, cams, arms, opened, turn, views, facing, fast, state, per_arm
-        )
+        if per_arm:  # a scene target per arm (its own moment), no wrist target
+            found = [
+                t
+                for arm in arms
+                for t in _targets(
+                    episode, part, cams, [arm], opened, turn, views, facing, fast, state
+                )
+                if t["kind"] == "scene"
+            ]
+        else:
+            found = _targets(episode, part, cams, arms, opened, turn, views, facing, fast, state)
         targets += found
         print(episode, [t["key"] for t in found] or "no target")
     sheets.mkdir(parents=True, exist_ok=True)

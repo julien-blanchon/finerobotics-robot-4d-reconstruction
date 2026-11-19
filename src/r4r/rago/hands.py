@@ -32,8 +32,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import torch
 
 SIZE, BATCH, WORKERS = 336, 128, 32  # WORKERS: decode threads
 COLUMNS = ("episode", "frame", "u", "v", "area", "score", "x0", "y0", "x1", "y1")
@@ -49,6 +55,31 @@ def flatten(selection: dict) -> dict[int, list[int]]:
         else:
             out[int(key)] = list(value)
     return out
+
+
+def guarded[K](
+    decode: Callable[[K], torch.Tensor],
+    blank: Callable[[K], torch.Tensor],
+    failed: dict[K, str],
+    tries: int = 3,
+    wait: float = 1.0,
+) -> Callable[[K], torch.Tensor]:
+    """`decode` tried `tries` times; a key that still fails gets `blank(key)` (black frames,
+    so the stream's batches keep their shape) and its error in `failed`. One unreadable
+    episode (or a mount read error) then costs that episode, not the job's whole slice."""
+
+    def run(key: K) -> torch.Tensor:
+        for attempt in range(tries):
+            try:
+                return decode(key)
+            except Exception as error:  # any decoder or read error
+                if attempt == tries - 1:
+                    failed[key] = f"{type(error).__name__}: {error}"[:300]
+                else:
+                    time.sleep(wait * (1 + attempt))
+        return blank(key)
+
+    return run
 
 
 class _Gpu(threading.Thread):
@@ -87,7 +118,7 @@ def run(
     import pyarrow.parquet as pq
     import torch
 
-    from r4r.data.lerobot import keep_open, keyframes
+    from r4r.data.lerobot import _root, keep_open, keyframes
     from r4r.sam3_engine import Sam3Engine, defaults, stream
 
     began = time.perf_counter()
@@ -99,13 +130,24 @@ def run(
         keep_open(8)  # in each decode process: episodes of one file share its open container
         return keyframes(root, e, selection[e], [camera])[camera].permute(0, 2, 3, 1).contiguous()
 
+    feature = _root(root).tables.features[f"observation.images.{camera}"]
+    shape, names = feature.get("shape") or [0, 0, 0], feature.get("names") or []
+    height, width = (shape[0], shape[1]) if names[:1] != ["channels"] else (shape[1], shape[2])
+
+    def blank(e: int) -> torch.Tensor:
+        return torch.zeros((len(selection[e]), height, width, 3), dtype=torch.uint8)
+
+    # Episodes that could not be decoded: left out of `out` (no row, so a later run tries them)
+    failed: dict[int, str] = {}
     load = time.perf_counter() - began
     warm = engine.warmup() if options["compile"] else 0.0
     rows: dict[str, list] = {c: [] for c in COLUMNS}
     gpu = _Gpu()
     gpu.start()
     work = time.perf_counter()
-    for e, found in stream(engine, episodes, decode, workers=workers):
+    for e, found in stream(engine, episodes, guarded(decode, blank, failed), workers=workers):
+        if e in failed:
+            continue
         for f, instances in zip(selection[e], found[prompt].instances, strict=True):
             for i in instances:
                 values = (e, f, *i["c"], i["area"], i["score"], *i["bbox"])
@@ -129,6 +171,8 @@ def run(
     took = time.perf_counter() - work
     timings: dict[str, object] = {
         "episodes": len(episodes),
+        "failed": len(failed),
+        "failed_first": dict(list(failed.items())[:20]),
         "images": engine.frames,
         "work_s": round(took, 2),
         "load_s": round(load, 2),

@@ -539,6 +539,9 @@ class DatasetPriors:
     # Gripper channel faults to look for (`r4r.checks.gripper.GripperFaults`, raw fields; None:
     # off): a hand whose recorded opening is constant or only its rails is written NaN
     gripper_faults: JsonObject | None = None
+    # Integrity checks by design for this dataset (`r4r.checks.integrity`: `{"ignore": [check,
+    # ...], "notes": why}`; None: every check)
+    integrity: JsonObject | None = None
     # What the recorded gripper channel is (`docs/output-spec.md`, 'Gripper opening'):
     # "measured" (the jaws' position: during a grasp it stops at the object), "command" (a
     # commanded / leader value: during a grasp it reads closed while the jaws rest on the
@@ -959,6 +962,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         side_table=raw.get("side_table"),
         video_starts=raw.get("video_starts"),
         gripper_faults=raw.get("gripper_faults"),
+        integrity=raw.get("integrity"),
         gripper_source=_gripper_source(raw.get("gripper_source"), str(path)),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),

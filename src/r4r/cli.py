@@ -3341,6 +3341,7 @@ class FkCheck:
             Path(self.json).write_text(json.dumps(payload, indent=1))
 
 
+from r4r.checks.integrity import Integrity  # noqa: E402  # its own module
 from r4r.data.video_order import VideoOrder  # noqa: E402  # its own module
 from r4r.lines import Lines  # noqa: E402  # its own module; imports `dataset_root` lazily
 from r4r.produce import Produce  # noqa: E402  # its own module; imports `r4r.cli` lazily
@@ -3381,6 +3382,7 @@ type Command = (
     | Annotated[Correct, tyro.conf.subcommand("correct")]
     | Annotated[Lines, tyro.conf.subcommand("lines")]
     | Annotated[VideoOrder, tyro.conf.subcommand("video-order")]
+    | Annotated[Integrity, tyro.conf.subcommand("integrity")]
     | Annotated[Produce, tyro.conf.subcommand("produce")]
 )
 

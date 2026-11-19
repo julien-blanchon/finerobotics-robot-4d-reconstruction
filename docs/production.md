@@ -128,8 +128,11 @@ why, from the priors, the episodes tables and `priors/production.json` alone
 | kai0/task_a--dagger | top_head | 489 (14.1 %), 3.3 h | as task_a | as task_a |
 | kai0/task_b--base, task_c--base | top_head | 99.3 % / 99.0 %, 42 / 60 h | no setup stage: the arm model is off (36.7 / 60.8 px on fresh files whatever the camera), so a camera fit cannot be validated | NaN (needs the ARX X5 arm model first) |
 | robocoin/lane02-agilex-cobot-magic | cam_high_rgb | 3,922 (24.1 %), 26 h | setup too small 1,825 (294 setups under 13 episodes), start only 2,097 (27 setups with no fit and setups the stage has not reached) | NaN for the small setups |
-| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | written NaN by config: a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | NaN |
-| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | NaN |
+| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | per episode (`episode_mount`, 'Galbot G1 head camera per episode'): about 37 % kept, the rest NaN; **held** for the false-accept rate |
+| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | as lane04 |
+| robocoin/lane24-galbot-g1 | cam_front_head_rgb | 100 %, 2 h | as lane04 | NaN: the stage kept 0 of 16 fresh episodes |
+| robocoin/lane105-galbot-g1 | head pair | 50.9 px off with lane102's lens | another camera than lane102's (focal 165, k1 -0.05) | per episode as lane04; **held** with it |
+| robocoin/lane102-galbot-g1, lane22-galbot-g1 | head pair | held mount 31.6 px on fresh clicks | the head moves between episodes | per episode: 70 % kept, 12.5 px on 45 fresh clicks, but 4 of 27 accepted episodes over 30 px: **held** (the user's bar is 1 in 20), NaN |
 | robocoin/lane102-galbot-g1 | wrists | 0 | not a NaN: the QA verdict label | `unchecked` |
 | robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
 | full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
@@ -242,9 +245,11 @@ earlier number).
   camera moved within the day. Neither the member's verify loss (1.05-1.9, as the good ones) nor
   its check (5-25 px) separates them. Stricter gates offline (`pilot_log.py`: agree 10-15 px,
   check 20, verify 2; plus probes within 5 or 3 cm of their median): at best **1 of 25 over 30 px
-  (4 %) at 44 % of the kept clicks**; 2 % is not shown. **No-go**: the per-setup route stays off
-  (`production.json` keeps the per-episode route, also not run); what it would need is a
-  member-level detector of a moved camera.
+  (4 %) at 44 % of the kept clicks** (agree 10, check 20, verify 2, probes within 5 cm). That meets
+  the user's bar (at most 1 in 20 accepted over 30 px) only there and only on 25 clicks (one more
+  miss fails it), and the lane's 2 % target is not shown. **No-go for now**: the per-setup route
+  stays off (`production.json` keeps the per-episode route, also not run); what it needs is a
+  member-level detector of a moved camera, or that tightest setting validated on more clicks.
 
 - **DROID** (`droid/droid`). Seeds from the episode's *session*: DROID's calibration is shared by the
   episodes of a session, and the episodes that share this episode's record of the *other* exterior
@@ -280,6 +285,42 @@ earlier number).
 Costs on HF: SAM 3 masks at 1008 px on rtx-pro-6000 ($18 per 1M frames, 'SAM 3 engine'); CPU on
 cpu-upgrade ($0.03 per hour for 8 vCPU), measured per row on the pilots (`fit_s`, `check_s` in the
 stage's logs, one vCPU each). Pilot spend: **$0.66** (dual-franka $0.46, DROID $0.19, lane100 $0.01; cancelled runs $0).
+
+## Galbot G1 head camera per episode (2026-11-19)
+
+Branch `galhead`; records in `priors/onboarding/galbot__g1.md` ('Head camera per episode') and
+`experiments/galhead/`. The Galbot head camera rides on the head link, but the recorded head pitch does not
+follow the real head, so one dataset mount does not fit. The setup stage `episode_mount`
+(`src/r4r/setup_mount.py`) fits a link-frame rotation per episode:
+- from SAM 3 "robot arm" masks of 10 frames;
+- gated: loss <= 3.5, even-frame and odd-frame fits within 2.5 deg, correction <= 12 deg, `r4r check` motion
+  shift <= 15 px at 512;
+- an episode that fails a gate keeps its head NaN.
+
+Fresh checked clicks (gates fixed beforehand):
+
+| group | kept | clicks | median | false accepts |
+|---|---|---|---|---|
+| lane04 / 108 / 105 | 43 / 116 (37 %) | 38 | 12-13 px | 3 of 24 clicked kept episodes (12 %) |
+| lane102 / 22 | 66 / 94 (70 %) | 45 (30 on the gripper base) | 12.5 px | 4 of 27 (15 %) |
+| lane24 | 0 / 16 | — | — | — |
+
+The false accepts are real 30-50 px misses that the gates do not separate (overlays in
+`experiments/galhead/README.md`). The user's bar for publishing is at most 1 in 20 accepted episodes over
+30 px. No group meets it, so every Galbot head stage is `held`: the head camera stays NaN.
+
+**Cost (HF pilots, lane04):**
+
+| run | flavour | episodes | $ | $ per 1,000 episodes |
+|---|---|---|---|---|
+| one pass (masks + fit + reconstruction) | a10g-small | 100 | 0.446 | 4.46 |
+| one pass | rtx-pro-6000 | 200 | 0.558 | 2.79 |
+| masks only (`--masks-only`) | rtx-pro-6000 | 100 | 0.157 | 1.57 (27 % GPU use: an upper bound) |
+| fit from those masks (`--masks-from`) | cpu-upgrade | 100 | 0.020 | none: timed out at 40 min with no episode written (seconds per episode locally; the container reports 64 cores for 8 vCPUs, so thread oversubscription is the first suspect, not confirmed) |
+
+A first masks-only run failed on a missing folder ($0.07, fixed in `a0651db`). Pilot total: about $1.24 of the
+$2 cap ($1.25). For all 15,677 Galbot episodes, the measured one-pass route on rtx-pro-6000 projects to
+about $44; the split route would bring the GPU part to about $25 once its CPU pass works.
 
 ## Summary
 
@@ -1327,12 +1368,48 @@ per-episode columns but `meta/info.json` `r4r.gripper_view` (counts per verdict 
 cohorts with "OmniPicker open-end silhouette limit: mismatch overstated";
 `docs/output-spec.md`). `--sample-rate 1` is the full pass below (per-episode columns), kept
 for a later decision (fewer frames, fp8). The samples are written under their own run names;
-the table and sidecar go to a root's next export via `post PRODUCE GRIPPER_RUN`:
+`jupiter/hf/gripper_samples.json` maps a dataset to its sample run, and every `post` of that
+dataset adds the run to its source runs (`--no-gripper-sample` leaves it out), so a root's next
+export publishes the summary without a changed command. To add a root: run its sample, then
+add its line to the file.
 
 ```bash
 R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --run gs-<root> --max-sample 5000  # rtx-pro-6000
-$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor a10g-small   # samples under ~1,500
+$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor t4-small   # samples under ~1,500
 ```
+
+**Samples run (2026-11-19, bundle `d587d09f71`, 672 px, 8 frames):** 16 roots, one job each,
+all completed; **$3.21** (running seconds x price, `r4r_hf.py cost gs-*`). Rate 1 % (at least
+100, at most 5,000 episodes: molmobot 0.34 %). Counts per episode-arm; "limit": the summary
+carries a known check limit (mismatch crops judged by eye, `r4r.checks.gripper_sample` `LIMITS`).
+
+| root | episodes checked (of) | ok | mismatch | unreadable | limit | flavour, s |
+|---|---|---|---|---|---|---|
+| agibot-world/g2-cohort-03 | 100 (264) | 3 | 197 | 0 | OmniPicker open end | t4-small, 495 |
+| axis/sim-panda-cohort-01 | 4,622 (462,121) | 1,177 | 2,816 | 629 | fingertips at the lower edge | rtx-pro-6000, 604 |
+| dexmimicgen/transport | 100 (1,029) | 1 | 1 | 198 | — | l4x1, 283 |
+| interndata-a1-sim/agilex-split-aloha | 2,028 (202,745) | 480 | 380 | 3,196 | edges / claw fallback | rtx-pro-6000, 556 |
+| interndata-a1-sim/arx-lift-2 | 2,362 (236,191) | 614 | 500 | 3,610 | edges / claw fallback | rtx-pro-6000, 613 |
+| interndata-a1-sim/franka-b090d20bcf | 472 (47,177) | 99 | 63 | 310 | edges / claw fallback | t4-small, 910 |
+| interndata-a1-sim/genie-1 | 507 (50,638) | 629 | 324 | 61 | edges / claw fallback | l4x1, 1,137 |
+| interndata-m1/franka-panda | 180 (17,978) | 177 | 2 | 1 | — | l4x1, 267 |
+| interndata-m1/franka-robotiq | 2,292 (229,167) | 2,243 | 45 | 4 | — | rtx-pro-6000, 382 |
+| molmoact2-yam/bimanual-yam | 323 (32,246) | 298 | 5 | 343 | — | l4x1, 749 |
+| molmobot/franka-15.15 | 5,000 (1,473,065) | 2,722 | 1,951 | 327 | claw fallback, jaws offset | rtx-pro-6000, 636 |
+| nvidia-kitchen-demos/panda-omron-mobile | 574 (57,350) | 13 | 1 | 560 | — | l4x1, 692 |
+| robocoin/lane04-galbot-g1 | 100 (5,452) | 147 | 53 | 0 | — | t4-small, 464 |
+| robocoin/lane102-galbot-g1 | 100 (3,551) | 160 | 3 | 37 | — | t4-small, 480 |
+| robocoin/lane105-galbot-g1 | 100 (2,776) | 5 | 9 | 186 | — | t4-small, 483 |
+| robomind/agilex-real | 100 (9,899) | 107 | 5 | 88 | — | l4x1, 295 |
+
+- franka-b090d20bcf: its 32 mismatch crops (4 episodes) show the drawn jaws on the visible ones
+  at the image's lower edge and the "robotic claw" fallback taking the held object or the arm:
+  the interndata-a1-sim edge limit, added.
+- lane04: the mismatch episode-arms do not have constant channels (value range median 0.65,
+  none below 1e-3, of 30); they agree with the audit's "closed off" (right closed error 77 mm),
+  a description issue, published without a limit.
+- Not yet in any export: each root's next `post` adds its summary (`meta/info.json`
+  `r4r.gripper_view`). Tables: `runs/gs-<root>/out/` in the bucket.
 
 The full pass (first decision, superseded): every published episode of a root with a calibrated
 wrist view carrying `r4r/ee/<arm>/gripper_view` and `aperture_reliable`; route: one `gripper`

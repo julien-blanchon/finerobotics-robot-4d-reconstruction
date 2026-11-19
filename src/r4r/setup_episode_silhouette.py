@@ -1197,9 +1197,10 @@ class Fitter:
         t: torch.Tensor,
         cap: float,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Per start: precision + recall (module doc), precision, recall (px of the masks)."""
+        """Per start: precision + recall (module doc), precision, recall (px of the masks).
+        Called as `Fitter.loss_terms`: `setup_mount.MountFitter` borrows this method duck-typed."""
 
-        return self.loss_terms(points, distance, pixels, rot, t, cap)[:3]
+        return Fitter.loss_terms(self, points, distance, pixels, rot, t, cap)[:3]
 
     def loss_terms(
         self,

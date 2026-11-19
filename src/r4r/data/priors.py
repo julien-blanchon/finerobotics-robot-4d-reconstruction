@@ -531,6 +531,11 @@ class DatasetPriors:
     # Gripper channel faults to look for (`r4r.checks.gripper.GripperFaults`, raw fields; None:
     # off): a hand whose recorded opening is constant or only its rails is written NaN
     gripper_faults: JsonObject | None = None
+    # What the recorded gripper channel is (`docs/output-spec.md`, 'Gripper opening'):
+    # "measured" (the jaws' position: during a grasp it stops at the object), "command" (a
+    # commanded / leader value: during a grasp it reads closed while the jaws rest on the
+    # object), None: not known. Written to `meta/robot.json` effectors as `opening_source`
+    gripper_source: Literal["measured", "command"] | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -944,6 +949,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         side_table=raw.get("side_table"),
         video_starts=raw.get("video_starts"),
         gripper_faults=raw.get("gripper_faults"),
+        gripper_source=_gripper_source(raw.get("gripper_source"), str(path)),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         floating=tuple(
@@ -1060,6 +1066,12 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
         float(raw.get("time_offset", 0.0)),
         {str(k): float(v) for k, v in raw.get("joint_time_offsets", {}).items()},
     )
+
+
+def _gripper_source(raw: object, where: str) -> Literal["measured", "command"] | None:
+    if raw is None or raw in ("measured", "command"):
+        return raw  # type: ignore[return-value]
+    raise ValueError(f"{where}: gripper_source {raw!r}: 'measured', 'command' or absent")
 
 
 def _fit_check(raw: JsonObject | None, where: str) -> float | None:

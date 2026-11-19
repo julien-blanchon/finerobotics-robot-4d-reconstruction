@@ -316,7 +316,9 @@ r4r merge   <dataset> out/ dest/ --verify       # and replay every episode again
 `r4r merge` writes every delivered episode (failed ones with NaN r4r features) unless the
 reconstruction covers a sample, which is then renumbered from 0 (`r4r/source_episode_index`).
 Videos are linked, not copied (the files the episodes use). The merge needs every frame
-(`reconstruct --stride 1`).
+(`reconstruct --stride 1`). On the Hub, `LeRobotDataset(repo_id)` needs the codebase-version tag
+LeRobot's own `push_to_hub` sets: `hf upload <repo> <root> . --repo-type dataset`, then
+`hf repos tag create <repo> v3.0 --repo-type dataset`.
 
 ## Checked on (2026-11-19)
 

@@ -3814,3 +3814,17 @@ drawn), scored on the arm the identity pass saw. px at 512 (hiw-500: at 256 in b
   Dex1 and per-episode arm offsets'; `priors/onboarding/agilex__cobot_magic.md`, 'lane103 and
   lane104 fresh validation', 'Independent blind re-read'. Archive:
   `/e/project1/reformo/blanchon1/archives/rc-hiw-2026-11-19.tar`.
+
+## hiw-500 wrist cameras: fresh checked clicks (2026-11-20)
+
+The head passes (8.3 px, n 45); the wrists were published unvalidated. 170 fresh episodes through
+`r4r produce` (arm offsets applied), blind reads (`r4r.viz.reader` pass 1/2, check), jaw-line
+metric, px at 512, fit and held-out halves fixed before scoring:
+
+| camera | other arm: n, median (held-out) | own jaws: n, median | best per-dataset fix (held-out, other arm) | verdict |
+|---|---|---|---|---|
+| left_wrist | 39, 30.7 (40.2, n 19) | 9, 79.3 | 6-DoF mount 38.2 (unstable across halves) | NaN |
+| right_wrist | 25, 53.4 (51.3, n 9) | 12, 37.8 | 6-DoF mount 43.2 | NaN |
+
+Both wrists are written NaN (`nan_cameras`); record: `priors/onboarding/unitree__g1.md`, 'hiw-500
+wrist cameras'.

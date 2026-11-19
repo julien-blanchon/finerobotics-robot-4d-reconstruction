@@ -40,11 +40,19 @@ WORLD = "world"
 
 
 def _rpy(rotation: np.ndarray) -> tuple[float, float, float]:
-    """URDF roll, pitch, yaw of `R = Rz(yaw) Ry(pitch) Rx(roll)`."""
+    """URDF roll, pitch, yaw of `R = Rz(yaw) Ry(pitch) Rx(roll)`.
 
-    roll = math.atan2(rotation[2, 1], rotation[2, 2])
-    pitch = math.atan2(-rotation[2, 0], math.hypot(rotation[0, 0], rotation[1, 0]))
-    yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+    Yaw and pitch first, then roll from what they leave (`Ry(−pitch) Rz(−yaw) R = Rx(roll)`):
+    at pitch ±90° (gimbal lock, e.g. AgiBot G1's arm joint 3) yaw is set to 0 and roll takes
+    the whole turn, instead of two angles from rounding noise that disagree."""
+
+    from r4r.replay import rpy_matrix
+
+    cos_pitch = math.hypot(rotation[0, 0], rotation[1, 0])
+    pitch = math.atan2(-rotation[2, 0], cos_pitch)
+    yaw = math.atan2(rotation[1, 0], rotation[0, 0]) if cos_pitch > 1e-9 else 0.0
+    rest = rpy_matrix(0.0, pitch, yaw).T @ rotation
+    roll = math.atan2(rest[2, 1], rest[2, 2])
     return roll, pitch, yaw
 
 

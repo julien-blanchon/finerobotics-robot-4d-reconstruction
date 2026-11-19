@@ -219,6 +219,7 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
 
     work = context.target / f".setup-episode-mount-{o.camera}-{episodes[0]}"
     masks = work / "masks" if context.masks is None else context.masks / o.camera
+    work.mkdir(parents=True, exist_ok=True)  # the selection's folder, also with kept masks
     masks.mkdir(parents=True, exist_ok=True)
     chosen, errors = select(context.root, episodes, o.frames)
     selection = work / "selection.json"

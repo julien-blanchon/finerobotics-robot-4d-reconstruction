@@ -147,7 +147,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/camera/<cam>/qa_px` | float64 | mask QA distance (px at 512 wide) |
 | `r4r/camera/<cam>/risk` | float64 | probability of an error over 30 px at 512 (scene cameras) |
 | `r4r/camera/<cam>/error_px` | float64 | `r4r check`'s estimated camera error (px at 512) |
-| `r4r/ee/<arm>/gripper_view` | string | only when the wrist-view gripper check was run (`r4r.checks.gripper_view`): `ok`, `mismatch` (the published opening does not follow the jaws in the wrist view), `unreadable`, null for an arm without a calibrated wrist view (section 'Gripper opening') |
+| `r4r/ee/<arm>/gripper_view` | string | only when the wrist-view gripper check was run on every episode (`r4r.checks.gripper_view`; a sample is summarised in `meta/info.json` instead): `ok`, `mismatch` (the published opening does not follow the jaws in the wrist view), `unreadable`, null for an arm without a calibrated wrist view (section 'Gripper opening') |
 | `r4r/ee/<arm>/aperture_reliable` | bool | with `gripper_view`: false when the arm's channel is faulty (`gripper_fault`) or the wrist view says `mismatch`, true when `ok`, null otherwise |
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/integrity/severity` | string | the worst recording fault the integrity scan found (`docs/episode-integrity.md`): `invalid`, `nan`, `flag`; null: none, or not scanned |
@@ -194,6 +194,22 @@ provenance:
 `format` changes only when a published feature or column changes meaning; `commit` is the r4r
 checkout that wrote it (`+dirty` when it had changes); `priors_sha256` hashes the priors JSON and
 episodes table it used.
+
+When the wrist-view gripper check ran on a **sample** of the dataset's episodes (production's
+default, `r4r.checks.gripper_sample`), `r4r.gripper_view` summarises it, and there are no
+per-episode `gripper_view` / `aperture_reliable` columns:
+
+```json
+"gripper_view": {"n": 322, "episode_arms": 644, "ok": 300, "mismatch": 9, "unreadable": 335,
+                 "arms": {"left": {"ok": 150, "mismatch": 4, "unreadable": 168}, "right": {…}},
+                 "sample_rate": 0.01, "seed": 20261119, "episodes": 32246, "frames": 8,
+                 "size": 672}
+```
+
+`n`: sampled episodes with a checked arm (random, `seed`; `episodes` in the dataset); counts per
+episode-arm, verdicts as in the 'Per-episode check' below; `frames` per arm and episode (never the
+first or last), `size` the SAM 3 input. `limit` (when present) names a known limit of the check
+on this dataset, e.g. G2 cohorts: "OmniPicker open-end silhouette limit: mismatch overstated".
 
 ### `meta/robot.json` and `meta/robot/`
 
@@ -333,8 +349,9 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
 - **Which channel.** A dataset's priors may say `gripper_source` (`measured`: the jaws'
   position, which stops at the object; `command`), exported as `meta/robot.json` effectors'
   `opening_source` (null: not known).
-- **Per-episode check.** `r4r/ee/<arm>/gripper_view` (`r4r.checks.gripper_view`; production runs
-  it on every root with a calibrated wrist view, `docs/production.md`):
+- **Per-episode check.** `r4r/ee/<arm>/gripper_view` (`r4r.checks.gripper_view`, when run on
+  every episode; production runs it on a 1 % sample of every root with a calibrated wrist view,
+  published as `meta/info.json` `r4r.gripper_view` only, `docs/production.md`):
   `mismatch` when, on the wrist view, the published opening differs from the visible jaws by
   more than max(15 mm, 20 % of the stroke) on at least 3 frames and 40 % of the readable ones
   (a frozen or inverted channel, a commanded close the jaws cannot reach), `ok`, `unreadable`

@@ -2,10 +2,11 @@
 
 r4r calibrates robot datasets in the LeRobot format (robot description + joint states +
 videos). For every frame it outputs **camera poses, intrinsics and distortion in the robot
-base frame, in metres**, end-effector poses, gripper openings and fingertips, the base pose and
-the joint state in the description's convention, with corrected kinematics and timing
-([output spec](docs/output-spec.md)), merged into a LeRobot dataset. Dense depth and 3D tracks
-come later.
+base frame, in metres**, end-effector poses, gripper openings and fingertips and the base pose,
+with corrected kinematics and timing, published LeRobot-natively: new features in the data
+parquet, per-episode quality in `meta/episodes`, the corrected URDF and its joint map in
+`meta/robot.json`, and a numpy replayer that reproduces every pose from the state
+([output spec](docs/output-spec.md)). Dense depth and 3D tracks come later.
 
 <table>
 <tr>
@@ -153,7 +154,7 @@ Python 3.13. A dataset is named by its root: an absolute path, or a path relativ
 | `focal` | Draft a focal length with ARROW when none is recorded (GPU). |
 | `ik` | Joint states from recorded end-effector poses (priors `ik`), into a side table. |
 | `reconstruct` | Write every episode's per-frame output (sharded parquet); `--plan` costs it first. |
-| `merge` | Turn reconstruct shards into a LeRobot v3 dataset (twin or full copy). |
+| `merge` | Write the dataset with r4r's outputs as a LeRobot v3 dataset (features, `meta/episodes`, URDF, replayer); `--verify` replays it. |
 
 ```bash
 r4r inspect droid/datasets/droid --episode 0
@@ -164,7 +165,7 @@ r4r overlay sol.pt check.png                 # a grid; `episode.mp4 --episode 0`
 r4r rig     droid/datasets/droid --episodes 150 401 1000 300 --stride 2 --write  # once it looks right
 r4r reconstruct droid/datasets/droid --plan  # routes and CPU / GPU hours, nothing run
 r4r stations openneodata/datasets/arx5 third_view --write  # setups from thumbnails (CPU)
-r4r merge   syngrasp-1b/datasets/syngrasp-1b out/ dest/  # dest/syngrasp-1b--r4r (LeRobot v3)
+r4r merge   syngrasp-1b/datasets/syngrasp-1b out/ dest/ --verify  # dest/syngrasp-1b (LeRobot v3)
 ```
 
 ## Processing every episode: routes

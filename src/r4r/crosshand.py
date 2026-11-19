@@ -193,9 +193,10 @@ def similarity(
         a[:, 2] += (tx, ty)
         return a
 
-    def iou(a: np.ndarray) -> float:
-        warped = cv2.warpAffine(source, a, (w, h), flags=cv2.INTER_NEAREST) & inside
-        return int((warped & target).sum()) / max(int((warped | target).sum()), 1)
+    def iou(a: np.ndarray) -> float:  # counts by OpenCV: the same integers, faster
+        warped = cv2.bitwise_and(cv2.warpAffine(source, a, (w, h), flags=cv2.INTER_NEAREST), inside)
+        both = cv2.countNonZero(cv2.bitwise_and(warped, target))
+        return both / max(cv2.countNonZero(cv2.bitwise_or(warped, target)), 1)
 
     best = (iou(affine(0.0, 1.0, dx, dy)), 0.0, 1.0, float(dx), float(dy))
     for r in np.radians(np.arange(-24, 25, 6)):

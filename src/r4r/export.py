@@ -633,10 +633,29 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
 
 
 def _cast(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """`table` with `schema`'s columns and types, column by column: a column already of its
+    type is kept as is (pyarrow's table cast rebuilds a `list<null>` column with a child as long
+    as the rows, not the elements, and its own validation then fails: Galbot lanes,
+    2026-11-19); a `list<null>` column (no value in this fragment) cast to another list type is
+    rebuilt from its values."""
+
+    columns = []
     for field in schema:
         if field.name not in table.column_names:
-            table = table.append_column(field.name, pa.nulls(table.num_rows, field.type))
-    return table.select(schema.names).cast(schema)
+            columns.append(pa.nulls(table.num_rows, field.type))
+            continue
+        column = table[field.name]
+        if column.type == field.type:
+            columns.append(column)
+        elif _null_list(column.type):
+            columns.append(pa.array(column.to_pylist(), field.type))
+        else:
+            columns.append(column.cast(field.type))
+    return pa.Table.from_arrays(columns, schema=schema)
+
+
+def _null_list(kind: pa.DataType) -> bool:
+    return pa.types.is_list(kind) and pa.types.is_null(kind.value_type)
 
 
 class _Tally:

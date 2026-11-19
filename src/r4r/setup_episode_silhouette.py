@@ -138,7 +138,7 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     if o.copy_from:
         todo = copy_rows(context, o, todo)  # what is not mapped goes on alone
     if o.setup_key:
-        todo = run_setups(context, o, todo)  # what has no setup key goes on alone
+        todo = run_keyed(context, o, todo)  # what has no setup key goes on alone
     step = max(len(todo), 1) if context.masks_only else o.batch  # masks: one SAM 3 load
     for start in range(0, len(todo), step):
         rows = run_batch(context, o, todo[start : start + step])
@@ -222,7 +222,7 @@ def log_path(context: SetupContext, camera: str) -> Path:
     return context.target / f"setup-episode-silhouette-{camera}{suffix}.jsonl"
 
 
-def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
+def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
     """The per-setup route (module doc, 'Per setup') over `todo`'s keyed episodes, setup by
     setup; returns the episodes with no setup key (fitted alone by the caller)."""
 

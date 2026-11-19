@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 class WorldConfig:
     """`worlds` of a `crosshand` entry (`placement: "worlds"`)."""
 
-    # the point of the other gripper its yellow jaw pixels are taken to look at, in its lens frame (m)
+    # the point of the other gripper its yellow jaw pixels look at, in its lens frame (m)
     target: tuple[float, float, float] = (0.0, 0.03, 0.10)
     stride: int = 10
     knot: int = 30
@@ -121,7 +121,9 @@ class Bearings:
         if not parts:
             z = np.zeros((0, 3))
             return Bearings(np.zeros(0, int), np.zeros(0, int), z, z, np.zeros(0), z)
-        return Bearings(*(np.concatenate([getattr(p, k) for p in parts]) for k in Bearings.__slots__))  # type: ignore[attr-defined]
+        return Bearings(
+            *(np.concatenate([getattr(p, k) for p in parts]) for k in Bearings.__slots__)
+        )  # type: ignore[attr-defined]
 
 
 def _vectors(o: Bearings, r: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -159,7 +161,12 @@ def _kabsch(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def ransac(
-    o: Bearings, focal: float, config: WorldConfig, iters: int, seed: int = 0, threshold: float = 3.0
+    o: Bearings,
+    focal: float,
+    config: WorldConfig,
+    iters: int,
+    seed: int = 0,
+    threshold: float = 3.0,
 ) -> tuple[int, tuple[np.ndarray, np.ndarray] | None]:
     """One rigid world0_from_world1 from 3-observation samples (each point at the depth its
     yellow area gives), scored by the distinct (camera, timestep) under `threshold` degrees."""
@@ -276,7 +283,9 @@ def _inlier_steps(o: Bearings, errors: np.ndarray, threshold: float) -> int:
     return len(set(zip(o.hand[keep].tolist(), o.t[keep].tolist(), strict=True)))
 
 
-def place(o: Bearings, length: int, focal: float, config: WorldConfig) -> tuple[Curve | None, np.ndarray]:
+def place(
+    o: Bearings, length: int, focal: float, config: WorldConfig
+) -> tuple[Curve | None, np.ndarray]:
     """The episode's curve (module doc, 4-5) and the observations' errors (deg); None without
     a RANSAC solution."""
 
@@ -339,9 +348,14 @@ def _repair(
         return None
     trial = curve.copy()
     r, x = found
-    e_new = angles(o.take(bad), np.broadcast_to(r, (len(bad), 3, 3)), np.broadcast_to(x, (len(bad), 3)))
+    e_new = angles(
+        o.take(bad), np.broadcast_to(r, (len(bad), 3, 3)), np.broadcast_to(x, (len(bad), 3))
+    )
     span = o.t[bad][e_new < 3.0]
-    k0, k1 = int(span.min()) // curve.knot, min(curve.count - 1, int(np.ceil(span.max() / curve.knot)))
+    k0, k1 = (
+        int(span.min()) // curve.knot,
+        min(curve.count - 1, int(np.ceil(span.max() / curve.knot))),
+    )
     from_base = r @ curve.base.T
     import cv2
 
@@ -350,7 +364,9 @@ def _repair(
     trial_errors = errors
     for cut in config.cuts:
         trial_errors = fit(trial, o, config, cut)
-    if _inlier_steps(o, trial_errors, config.inlier_deg) > _inlier_steps(o, errors, config.inlier_deg):
+    if _inlier_steps(o, trial_errors, config.inlier_deg) > _inlier_steps(
+        o, errors, config.inlier_deg
+    ):
         return trial, trial_errors
     return None
 
@@ -393,7 +409,9 @@ def bearings(
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
         if count <= 1:
             continue
-        yellow = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_RGB2HSV), config.hsv_low, config.hsv_high) > 0
+        yellow = (
+            cv2.inRange(cv2.cvtColor(image, cv2.COLOR_RGB2HSV), config.hsv_low, config.hsv_high) > 0
+        )
         yellow &= ~own
         world_from_camera = np.linalg.inv(view.camera_from_world[t])
         point = lens_point(other, t, target)
@@ -403,7 +421,12 @@ def bearings(
             if area < 20 or area > 0.15 * h * w:
                 continue
             x0, y0, bw, bh = stats[j, :4]
-            y0, y1, x0, x1 = max(0, y0 - 3), min(h, y0 + bh + 3), max(0, x0 - 3), min(w, x0 + bw + 3)
+            y0, y1, x0, x1 = (
+                max(0, y0 - 3),
+                min(h, y0 + bh + 3),
+                max(0, x0 - 3),
+                min(w, x0 + bw + 3),
+            )
             component = labels[y0:y1, x0:x1] == j
             if (component & own[y0:y1, x0:x1]).sum() > 0.3 * area:  # the own gripper
                 continue
@@ -420,7 +443,15 @@ def bearings(
             ray /= np.linalg.norm(ray)
             if not np.isfinite(ray).all():
                 continue
-            rows.append((t, world_from_camera[:3, 3], world_from_camera[:3, :3] @ ray, float(len(xs)), point))
+            rows.append(
+                (
+                    t,
+                    world_from_camera[:3, 3],
+                    world_from_camera[:3, :3] @ ray,
+                    float(len(xs)),
+                    point,
+                )
+            )
     if not rows:
         return Bearings.join([])
     return Bearings(
@@ -436,7 +467,9 @@ def bearings(
 # Flags --------------------------------------------------------------------------------------
 
 
-def _tcp_pixels(scene: Scene, o: Bearings, curve: Curve, cameras: tuple[str, str], tcp: dict[int, np.ndarray]) -> np.ndarray:
+def _tcp_pixels(
+    scene: Scene, o: Bearings, curve: Curve, cameras: tuple[str, str], tcp: dict[int, np.ndarray]
+) -> np.ndarray:
     """The other gripper's TCP [N, 2] (px) drawn with `curve` at each observation."""
 
     from r4r.checks.render import project
@@ -520,7 +553,9 @@ def statistics(
     observed = len(set(zip(o.hand.tolist(), o.t.tolist(), strict=True)))
     share = inliers / max(observed, 1)
     cover = coverage(o, keep, length, config.gap)
-    split = split_px(scene, o, curve, config, cameras, tcp, keep) if curve is not None else float("nan")
+    split = (
+        split_px(scene, o, curve, config, cameras, tcp, keep) if curve is not None else float("nan")
+    )
     unexplained = _unexplained(o, errors, length, config)
     flagged = (
         curve is None
@@ -545,7 +580,9 @@ def statistics(
     }
     if curve is not None:
         steps = np.diff(curve.x, axis=0)
-        out["max_step_deg"] = round(float(np.degrees(np.linalg.norm(steps[:, :3], axis=1)).max()), 2)
+        out["max_step_deg"] = round(
+            float(np.degrees(np.linalg.norm(steps[:, :3], axis=1)).max()), 2
+        )
         out["max_step_cm"] = round(float(np.linalg.norm(steps[:, 3:], axis=1).max() * 100), 2)
     return out
 
@@ -553,7 +590,9 @@ def statistics(
 # Shard --------------------------------------------------------------------------------------
 
 
-def own_region(scene: Scene, camera: str, hand: str, t: int, shape: tuple[int, int], static: np.ndarray | None) -> np.ndarray:
+def own_region(
+    scene: Scene, camera: str, hand: str, t: int, shape: tuple[int, int], static: np.ndarray | None
+) -> np.ndarray:
     """The own gripper's pixels: the stored static mask (dilated) and the drawn own gripper."""
 
     import cv2
@@ -563,7 +602,9 @@ def own_region(scene: Scene, camera: str, hand: str, t: int, shape: tuple[int, i
     drawn = draw(scene, scene.views[camera], t, convex_parts(scene, hand, 12), 1.0, shape)
     own = cv2.dilate(drawn.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
     if static is not None:
-        resized = cv2.resize(static.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
+        resized = cv2.resize(
+            static.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST
+        )
         own |= cv2.dilate(resized, np.ones((11, 11), np.uint8)) > 0
     return own
 
@@ -591,7 +632,9 @@ def episode(
         if not steps:
             continue
         began = time.perf_counter()
-        frames = keyframes(root, scene.episode, [int(scene.frames[t]) for t in steps], [camera])[camera]
+        frames = keyframes(root, scene.episode, [int(scene.frames[t]) for t in steps], [camera])[
+            camera
+        ]
         frames = frames.permute(0, 2, 3, 1).numpy()
         clock["decode"] = clock.get("decode", 0.0) + time.perf_counter() - began
         began = time.perf_counter()
@@ -599,12 +642,18 @@ def episode(
         clock["segment"] = clock.get("segment", 0.0) + time.perf_counter() - began
         began = time.perf_counter()
         own = own_region(scene, camera, hands[i], steps[0], frames.shape[1:3], statics.get(camera))
-        parts.append(bearings(scene, camera, cameras[1 - i], i, steps, frames, probability, own, config))
+        parts.append(
+            bearings(scene, camera, cameras[1 - i], i, steps, frames, probability, own, config)
+        )
         clock["bearings"] = clock.get("bearings", 0.0) + time.perf_counter() - began
     o = Bearings.join(parts)
     began = time.perf_counter()
-    focal = float(np.nanmedian([scene.views[cameras[0]].intrinsics[t][0, 0] for t in range(min(length, 10))]))
-    curve, errors = place(o, length, focal, config) if len(o) >= 3 else (None, np.full(len(o), np.inf))
+    focal = float(
+        np.nanmedian([scene.views[cameras[0]].intrinsics[t][0, 0] for t in range(min(length, 10))])
+    )
+    curve, errors = (
+        place(o, length, focal, config) if len(o) >= 3 else (None, np.full(len(o), np.inf))
+    )
     names = list(scene.body_names)
     tcp = {i: scene.world_from_body[:, names.index(f"{h}_tcp"), :3, 3] for i, h in enumerate(hands)}
     stats = statistics(scene, o, curve, errors, config, cameras, tcp)
@@ -620,14 +669,20 @@ def apply(part: object, matrices: np.ndarray, hand: str, camera: str) -> object:
     from r4r.crosshand import _fixed, _poses, _rows
 
     columns: dict[str, np.ndarray] = {}
-    for name in (f"observation.camera.{camera}.pose", f"observation.ee.{hand}.pose", f"observation.base.{hand}.pose"):
+    for name in (
+        f"observation.camera.{camera}.pose",
+        f"observation.ee.{hand}.pose",
+        f"observation.base.{hand}.pose",
+    ):
         if name in part.column_names:  # type: ignore[attr-defined]
             columns[name] = _rows(matrices @ _poses(_column(part, name)))
     tips = f"observation.ee.{hand}.fingertips"
     if tips in part.column_names:  # type: ignore[attr-defined]
         flat = _column(part, tips)
         points = flat.reshape(len(flat), -1, 3)
-        columns[tips] = np.einsum("tij,tpj->tpi", matrices[:, :3, :3], points) + matrices[:, None, :3, 3]
+        columns[tips] = (
+            np.einsum("tij,tpj->tpi", matrices[:, :3, :3], points) + matrices[:, None, :3, 3]
+        )
     for name, values in columns.items():
         index = part.column_names.index(name)  # type: ignore[attr-defined]
         part = part.set_column(index, name, _fixed(values, part.schema.field(name).type))  # type: ignore[attr-defined]

@@ -708,7 +708,9 @@ def _own_masks(config: CrossConfig) -> dict[str, np.ndarray]:
 
     from r4r.data.priors import PRIORS
 
-    return {c: cv2.imread(str(PRIORS / rel), cv2.IMREAD_GRAYSCALE) > 0 for c, rel in config.own_masks}
+    return {
+        c: cv2.imread(str(PRIORS / rel), cv2.IMREAD_GRAYSCALE) > 0 for c, rel in config.own_masks
+    }
 
 
 def _place_worlds(
@@ -725,7 +727,8 @@ def _place_worlds(
     """One episode of `placement: "worlds"` (`r4r.crossworld`): the second hand's columns moved
     by the placement, the statistics recorded."""
 
-    from r4r.crossworld import WorldConfig, apply as move, episode
+    from r4r.crossworld import WorldConfig, episode
+    from r4r.crossworld import apply as move
 
     cameras = config.cameras or config.hands
     matrices, stats = episode(
@@ -798,7 +801,9 @@ def correct_shard(
             parts.append(part)
             continue
         if config.placement == "worlds":
-            part = _place_worlds(scene, part, root, segmenter, config, statics, clock, record, began)
+            part = _place_worlds(
+                scene, part, root, segmenter, config, statics, clock, record, began
+            )
             parts.append(part)
             continue
         scene = _with_meshes(scene, root, config)

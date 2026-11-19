@@ -204,6 +204,7 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
     name: str,
     source: Path,
     bases: dict[str, tuple[str, ...]],
+    assets: Assets | None = None,
 ) -> tuple[str, dict[Path, str]]:
     """The URDF of `robot` (module doc) and its meshes (source file → name under `assets/`).
 
@@ -212,7 +213,7 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
 
     from r4r.rago.robot import HINGE, compile_model
 
-    assets = Assets()
+    assets = assets or Assets()  # shared by the descriptions of one dataset
     if source.suffix.lower() == ".urdf":
         visuals = _urdf_visuals(source, assets)
     else:

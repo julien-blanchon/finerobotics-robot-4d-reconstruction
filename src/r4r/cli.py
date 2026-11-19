@@ -1529,7 +1529,12 @@ class Reconstruct:
         )
         values = replace(values, uncalibrated=uncalibrated)
         skip = {n for _, _, n, _ in layout.devices} | {str(layout.base_link)}
-        summary["replay"] = replay_record(rig.robot, loaded.priors, qpos, world.double(), skip)
+        replay = replay_record(rig.robot, loaded.priors, qpos, world.double(), skip)
+        solve = summary.get("solve") or {}
+        replay["time_offset_solve"] = float(solve.get("time_offset", 0.0))
+        for joint, value in solve.get("joint_offsets", {}).items():
+            replay["joint_offsets"][joint] = replay["joint_offsets"].get(joint, 0.0) + value
+        summary["replay"] = replay
         return frame_table(layout, values), summary, layout.to_json()
 
     def _solved(self, number: int, summary: dict[str, object]) -> _Routed:
@@ -1586,6 +1591,8 @@ class Reconstruct:
             "median_px": round(fit.median_error, 4),
             "inliers": round(fit.inlier_fraction, 4),
             "cameras": dict.fromkeys(rig.names, "full solve"),
+            # The bundle's own kinematics on top of the priors' (the published replay)
+            "solve": {"time_offset": float(fit.time_offset), "joint_offsets": offsets},
         }
         cpu = replace(rig, robot=robot)
         # One episode: its own intrinsics

@@ -26,7 +26,7 @@ Projection uses OpenCV (`cv2.projectPoints`, `cv2.fisheye.projectPoints`) on the
 
     python -m r4r.viz.clicks sample DATASET N SEED [--exclude 1,2,3]
     python -m r4r.viz.clicks make SHARD DATASET CLICKS.json SHEETS_DIR [--open 0.08] [--views 1]
-        [--no-sheets] [--facing | --fast] [--cameras a,b]
+        [--no-sheets] [--facing | --fast] [--cameras a,b] [--per-arm]
     python -m r4r.viz.clicks redraw SHARD CLICKS.json OUT.json [--open 0.08]
     python -m r4r.viz.clicks score CLICKS.json
 
@@ -406,6 +406,7 @@ def make(
     facing: bool = False,
     fast: bool = False,
     cameras: frozenset[str] = frozenset(),
+    per_arm: bool = False,
 ) -> None:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import keyframes, load_episode
@@ -417,7 +418,17 @@ def make(
         state = load_episode(root, episode, stride=1, decode=()).state.numpy()
         if cameras:  # only these cameras' targets (a camera calibrated by a new route)
             cams = {c: v for c, v in cams.items() if c in cameras}
-        found = _targets(episode, part, cams, arms, opened, turn, views, facing, fast, state)
+        if per_arm:  # a scene target per arm (its own moment), no wrist target
+            found = [
+                t
+                for arm in arms
+                for t in _targets(
+                    episode, part, cams, [arm], opened, turn, views, facing, fast, state
+                )
+                if t["kind"] == "scene"
+            ]
+        else:
+            found = _targets(episode, part, cams, arms, opened, turn, views, facing, fast, state)
         targets += found
         print(episode, [t["key"] for t in found] or "no target")
     sheets.mkdir(parents=True, exist_ok=True)
@@ -556,6 +567,7 @@ if __name__ == "__main__":
             "--facing" in args,
             "--fast" in args,
             frozenset(c for c in option("--cameras", "").split(",") if c),
+            "--per-arm" in args,
         )
     elif args[0] == "redraw":
         redraw(Path(args[1]), Path(args[2]), Path(args[3]), float(option("--open", "0.08")))

@@ -79,7 +79,7 @@ CHECKS: dict[str, tuple[str, str]] = {
     "tracking_lost": ("nan", "a tracked pose lost (invalid, zero or non-finite) on frames"),
     "tracking_lost_most": ("invalid", "a tracked pose lost on more than half the frames"),
     "pose_jump": ("nan", "a tracked pose jumps (non-physical speed)"),
-    "gravity": ("flag", "a hand's gravity direction off the dataset's"),
+    "gravity": ("flag", "a hand's gravity direction wanders in the record's world frame"),
     "sync": ("invalid", "r4r check: the state does not drive the video"),
     "frozen": ("invalid", "r4r check: the arm state never moves while the video does"),
 }
@@ -94,7 +94,7 @@ HELD_SECONDS = 2.0  # a run of exactly repeated state rows this long (real datas
 TIMESTAMP_SHARE = 0.01  # share of steps duplicated or gapped that flags
 POSE_SPEED = 4.0  # m/s of a tracked hand
 POSE_TURN = 6 * math.pi  # rad/s
-GRAVITY_DEG = 20.0
+GRAVITY_RESULTANT = 0.7  # length of the mean world-frame gravity direction under which it wanders
 LAG_SECONDS = 0.5  # lag search window
 LAGS = (-8, -6, -4, -3, -2, -1, 0, 1, 2, 3, 4, 6, 8)  # steps of the ~15 Hz series (`_action_metrics`)
 RAIL_TOLERANCE = 0.02  # share of the root's gripper range that still counts as on a rail
@@ -200,7 +200,13 @@ def _numeric(feature: JsonObject | None) -> bool:
     )
 
 
+# Simulated families whose delivery does not say so (`experiments/status/build.py`)
+SIM_FAMILIES = {"fetchman", "robocasa365", "robotwin-unified"}
+
+
 def _simulated(root: Path) -> bool:
+    if root.parent.parent.name in SIM_FAMILIES:
+        return True
     files = sorted((root / "meta" / "episodes").glob("*/*.parquet"))
     if files and "source/is_simulation" in pq.read_schema(files[0]).names:
         value = pq.read_table(files[0], columns=["source/is_simulation"])[0][0].as_py()
@@ -1043,13 +1049,6 @@ def baselines(raw: pa.Table) -> dict[str, float]:
             out[name] = float(np.nanmedian(values)) if np.isfinite(values).any() else float("nan")
         elif name.startswith("arm_spread/"):
             out[f"arm_constant_share/{name.split('/', 1)[1]}"] = float(np.mean(col(name) == 0))
-        elif name.startswith("gravity_x/"):
-            hand = name.split("/", 1)[1]
-            g = np.stack([col(f"gravity_{a}/{hand}") for a in "xyz"], 1)
-            g = g[np.linalg.norm(g, axis=1) > 0.5]
-            if len(g):
-                m = np.median(g, 0)
-                out |= {f"gravity_{a}/{hand}": float(v) for a, v in zip("xyz", m / np.linalg.norm(m), strict=True)}
     for name in ("action_corr", "action_lag", "action_slope", "action_error", "repeat_share", "repeat_run_s"):
         if name in names:
             values = col(name)
@@ -1199,18 +1198,18 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         hand = name.split("/", 1)[1]
         lost = col(name, 0)
         mark("tracking_lost_most", lost > 0.5, lambda i, v=lost: f"{hand}: {v[i]:.0%} of frames")
-        mark("tracking_lost", (lost > 0) & (lost <= 0.5), lambda i, v=lost: f"{hand}: {v[i]:.1%} of frames")
+        mark("tracking_lost", (lost > 0) & (lost <= 0.5), lambda i, v=lost: f"{hand}: {v[i]:.2%} of frames")
         jumps = col(f"pose_jumps/{hand}", 0)
         speed = col(f"pose_speed/{hand}", 0)
         mark("pose_jump", jumps > 0, lambda i, j=jumps, s=speed: f"{hand}: {int(j[i])} steps, up to {s[i]:.1f} m/s")
-        if f"gravity_x/{hand}" in base and f"gravity_x/{hand}" in names:
+        if f"gravity_x/{hand}" in names:
+            # the accelerometer's gravity turned into the record's world frame by the tracked
+            # orientation stays put when the orientation is right; the length of its mean unit
+            # vector over the episode drops when the orientation is wrong (or wanders)
             g = np.stack([col(f"gravity_{a}/{hand}") for a in "xyz"], 1)
-            ref = np.array([base[f"gravity_{a}/{hand}"] for a in "xyz"])
             norm = np.linalg.norm(g, axis=1)
-            with np.errstate(invalid="ignore"):
-                angle = np.degrees(np.arccos(np.clip((g @ ref) / np.maximum(norm, 1e-9), -1, 1)))
-            mark("gravity", (norm > 0.5) & (angle > GRAVITY_DEG),
-                 lambda i, a=angle: f"{hand}: {a[i]:.0f} deg off the dataset's")  # fmt: skip
+            mark("gravity", np.isfinite(norm) & (norm > 0) & (norm < GRAVITY_RESULTANT),
+                 lambda i, v=norm: f"{hand}: gravity in the world frame wanders (resultant {v[i]:.2f})")  # fmt: skip
     for check in ignore:
         if check in hits:
             hits[check][:] = False

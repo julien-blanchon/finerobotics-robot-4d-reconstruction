@@ -105,6 +105,11 @@ class Options:
     # <this root's name> and <the other's>, e.g. `robointer`, `droid`): a mapped episode takes
     # the other's outcome (pose or refusal) instead of being fitted; a mapped episode the other
     # has not tried yet is left for a later run; an unmapped one is fitted
+    # >0 (with `mates`): a fit is kept only when it lands within `mates_px` (px at 512, the
+    # robot drawn on the episode's frames) of one of its session's records, and that record is
+    # written instead of the fit (DROID: the per-episode fit alone passes its gates 16 % of the
+    # time more than 30 px off; docs/production.md)
+    mates_px: float = 0.0
     copy_from: str = ""
     copy_map: str = ""
     setup_key: str = ""
@@ -693,6 +698,14 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
             fitters[group] = Fitter.of(context.root, o, context.device, e)
         fit = fitters[group].fit(e, frames_masks)
         kept = fit["loss"] <= o.gate_loss
+        gate = f"loss <= {o.gate_loss}"
+        if o.mates_px > 0:
+            near = session_match(fitters[group], e, sorted(frames_masks), fit["pose"])
+            fit["mate_px"] = None if near is None else round(near[0], 2)
+            kept = kept and near is not None and near[0] <= o.mates_px
+            gate += f", a session record within {o.mates_px} px (written)"
+            if kept:
+                fit["pose"] = near[1]  # type: ignore[index]
         rows.append(
             {
                 "episode": e,
@@ -703,7 +716,8 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
                 "recall": round(fit["recall"], 4),
                 "pose": fit["pose"] if kept else None,
                 "rejected": None if kept else fit["pose"],
-                "gate": f"loss <= {o.gate_loss}",
+                "gate": gate,
+                **({"mate_px": fit["mate_px"]} if "mate_px" in fit else {}),
                 "fit_s": round(time.perf_counter() - began, 2),
                 "mask_s": round(mask_s, 2),
             }
@@ -1270,6 +1284,23 @@ def seed_of(pose: list[float]) -> tuple[np.ndarray, np.ndarray]:
 
     q = np.asarray(pose[3:], float)
     return _matrix(q / np.linalg.norm(q)), np.asarray(pose[:3], float)
+
+
+def session_match(
+    fitter: Fitter, episode: int, frames: list[int], pose: list[float]
+) -> tuple[float, list[float]] | None:
+    """The session record nearest a fitted `pose` (`Fitter.drawn_px`) and its distance; None
+    without a session record."""
+
+    mates = getattr(fitter, "mates", None)
+    found = mates(episode) if mates is not None else []
+    best = None
+    for r, t in found:
+        record = pose_of(r, t)
+        px = fitter.drawn_px(episode, frames, pose, record)
+        if np.isfinite(px) and (best is None or px < best[0]):
+            best = (px, record)
+    return best
 
 
 def session_poses(root: Path, camera: str, mates: str):  # noqa: ANN201

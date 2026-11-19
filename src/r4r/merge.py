@@ -30,6 +30,7 @@ import datetime
 import functools
 import hashlib
 import json
+import re
 import logging
 import math
 import os
@@ -83,6 +84,7 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     from r4r.describe import Assets
 
     parts = [_Part(g, shards, *_summaries(shards)) for g, shards in _parts(root, reconstruction)]
+    parts = _split_parts(root, parts)
     records = {e: r for p in parts for e, r in p.records.items()}
     part_of = {e: p for p in parts for e in p.records}
     info = json.loads((root / "meta" / "info.json").read_text())
@@ -104,10 +106,10 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     checks: dict[int, JsonObject] = {}
     verdicts: dict[int, JsonObject] = {}
     views: dict[int, dict[str, str]] | None = None
-    for part in parts:
-        checks |= _checks(part.shards[0].parent)
-        verdicts |= _verdicts(part.shards[0].parent)
-        found = _gripper_views(part.shards[0].parent)
+    for directory in dict.fromkeys(part.shards[0].parent for part in parts):
+        checks |= _checks(directory)
+        verdicts |= _verdicts(directory)
+        found = _gripper_views(directory)
         if found is not None:
             views = (views or {}) | found
     episodes, sample, checked = _write_data(
@@ -161,6 +163,80 @@ def _parts(root: Path, reconstruction: Path) -> list[tuple[str | None, list[Path
     return found
 
 
+def group_mapping(root: Path, layout: JsonObject, group: str | None) -> list[JsonObject]:
+    """The layout's `state_mapping` (its joints, in its order) with the joint maps of priors
+    group `group` (None: the dataset level): columns, signs, ranges, clips and offsets."""
+
+    from r4r.data.lerobot import _episode_priors, _joints, _root
+    from r4r.output import state_mapping
+
+    priors = _episode_priors(root, group, None)
+    joints = priors.joint_map(_joints(_root(root).robot, priors.replaced))
+    names = tuple(m["joint"] for m in layout["state_mapping"])
+    offsets = {} if priors.kinematics is None else dict(priors.kinematics.offsets)
+    return json.loads(json.dumps(list(state_mapping(names, joints, offsets))))
+
+
+def mapping_groups(
+    root: Path, layout: JsonObject, episodes: list[int]
+) -> list[tuple[str | None, JsonObject, list[int]]] | None:
+    """A part without a description of its own split by the joint maps of its episodes' priors
+    groups, when they differ: (group, layout with that group's `state_mapping`, episodes) per
+    group whose map is not the dataset level's, the dataset level's map under None. None when
+    every episode shares one map (the part stays whole, its layout as written).
+
+    A shard's layout is that of its last episode, so one written `state_mapping` cannot hold
+    for episodes of groups that map the state differently (robomind agilex-real
+    `gripper-small-units`: the gripper column in other units); each such group is then
+    published as a `robot.json` group of its own, chosen by `r4r/group`."""
+
+    from r4r.data.lerobot import episode_group
+
+    by_group: dict[str | None, list[int]] = {}
+    for episode in episodes:
+        by_group.setdefault(episode_group(root, episode), []).append(episode)
+    if len(by_group) == 1:  # every shard's layout is this group's
+        return None
+    # The published map leaves the offsets out (per episode, `r4r/joint_offsets`)
+    try:
+        level = _published_map(group_mapping(root, layout, None))
+        maps = {g: group_mapping(root, layout, g) for g in by_group}
+    except KeyError as error:  # a group without one of the layout's joints: left whole
+        log.warning("%s: joint maps by group not compared (%s)", root.name, error)
+        return None
+    if len({json.dumps(_published_map(m)) for m in maps.values()}) == 1:
+        return None
+    same = {g: _published_map(m) == level for g, m in maps.items()}
+    out: dict[str | None, list[int]] = {}
+    for group, members in by_group.items():
+        out.setdefault(None if same[group] else group, []).extend(members)
+    return [
+        (g, layout | {"state_mapping": group_mapping(root, layout, g)}, sorted(members))
+        for g, members in sorted(out.items(), key=lambda kv: (kv[0] is not None, kv[0] or ""))
+    ]
+
+
+def _published_map(mapping: list[JsonObject]) -> list[JsonObject]:
+    return [{k: v for k, v in m.items() if k != "offset"} for m in mapping]
+
+
+def _split_parts(root: Path, parts: list[_Part]) -> list[_Part]:
+    """`parts` with the part of no own description split by joint map (`mapping_groups`)."""
+
+    out = []
+    for part in parts:
+        episodes = list(part.records)
+        split = None if part.group is not None else mapping_groups(root, part.layout, episodes)
+        if split is None:
+            out.append(part)
+            continue
+        out += [
+            _Part(g, part.shards, layout, {e: part.records[e] for e in members})
+            for g, layout, members in split
+        ]
+    return out
+
+
 def _summaries(shards: list[Path]) -> tuple[JsonObject, dict[int, JsonObject]]:
     """The dataset's layout and each episode's record (the last shard holding it wins)."""
 
@@ -195,14 +271,17 @@ def with_integrity(checks: dict[int, JsonObject], table_rows: list[dict]) -> Non
     """Add each episode's integrity result (`r4r.checks.integrity`, `integrity.parquet` rows)
     to its checks as `integrity`: severity, reasons, per-check flags, gripper faults."""
 
-    from r4r.checks.integrity import CHECKS
+    from r4r.checks.integrity import CHECKS, severity
 
     for row in table_rows:
         episode = int(row["episode"])
+        flags = {c: row.get(c) for c in CHECKS}
         checks.setdefault(episode, {})["integrity"] = {
-            "severity": row.get("severity"),
+            # from the flags with the current severities (a scan table written before a
+            # severity changed, e.g. duplicate_copy invalid -> flag, follows the current one)
+            "severity": severity({c: bool(v) for c, v in flags.items()}),
             "reasons": list(row.get("reasons") or []),
-            "checks": {c: row.get(c) for c in CHECKS},
+            "checks": flags,
             "gripper_faults": dict(
                 f.split("=", 1) for f in (row.get("gripper_faults") or []) if "=" in f
             ),
@@ -875,7 +954,8 @@ def _write_data(
 
     main = _main_episodes(root, selection)
     features = {n: f for n, f in layout["features"].items() if n not in INTERNAL}
-    ours = {e: rows for p in parts for e, rows in _r4r_rows(p.shards)}
+    shards = list(dict.fromkeys(s for p in parts for s in p.shards))  # parts may share shards
+    ours = dict(_r4r_rows(shards))
     limit = float(info.get("data_files_size_in_mb", 100)) * 2**20
     writer, size, chunk, file, total = None, 0.0, 0, 0, 0
     meta: list[dict[str, object]] = []
@@ -948,7 +1028,12 @@ def _write_data(
                 "r4r/group": group,
             }
             | _quality(
-                record, source, checks.get(source), verdicts.get(source), model, gripper_check,
+                record,
+                source,
+                checks.get(source),
+                verdicts.get(source),
+                model,
+                gripper_check,
                 None if views is None else views.get(source, {}),
             )  # fmt: skip
             | params
@@ -1108,7 +1193,9 @@ def _quality(
         out |= {f"r4r/ee/{arm}/gripper_view": gripper_view.get(arm) for arm in model.effectors}
         faults = record.get("gripper_faults") or {}
         out |= {
-            f"r4r/ee/{arm}/aperture_reliable": aperture_reliable(gripper_view.get(arm), faults.get(arm))
+            f"r4r/ee/{arm}/aperture_reliable": aperture_reliable(
+                gripper_view.get(arm), faults.get(arm)
+            )
             for arm in model.effectors
         }
     return out | _integrity_columns(None if checks is None else checks.get("integrity"))
@@ -1122,10 +1209,23 @@ def _integrity_columns(found: JsonObject | None) -> JsonObject:
 
     found = found or {}
     flags = found.get("checks") or {}
+    reasons = list(found.get("reasons") or [])
     return {
         "r4r/integrity/severity": found.get("severity"),
-        "r4r/integrity/reasons": list(found.get("reasons") or []),
+        "r4r/integrity/reasons": reasons,
+        "r4r/integrity/duplicate_of": duplicate_of(reasons),
     } | {f"r4r/integrity/{c}": flags.get(c) for c in CHECKS}
+
+
+def duplicate_of(reasons: list[str]) -> int | None:
+    """The episode a later copy duplicates (the integrity reason `duplicate_copy: copy of episode
+    N`), None when the episode is not a copy."""
+
+    for reason in reasons:
+        found = re.fullmatch(r"duplicate_copy: copy of episode (\d+)", reason.strip())
+        if found:
+            return int(found.group(1))
+    return None
 
 
 def aperture_reliable(view: str | None, fault: str | None) -> bool | None:

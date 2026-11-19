@@ -128,7 +128,19 @@ class LeRobotTables:
         return self.renamed.get(name, name)
 
     def files(self, episode: int) -> EpisodeFiles:
-        """The data and video files of `episode`, from its row of `meta/episodes`."""
+        """The data and video files of `episode` to read: `source_files`, each replaced by its
+        local copy when one was fetched (`r4r.data.prefetch`)."""
+
+        from .prefetch import folder, local
+
+        found = self.source_files(episode)
+        if folder() is None:
+            return found
+        videos = {k: (local(p, self.root), start) for k, (p, start) in found.videos.items()}
+        return EpisodeFiles(local(found.data, self.root), videos, found.rates)
+
+    def source_files(self, episode: int) -> EpisodeFiles:
+        """The data and video files of `episode` in the root, from its row of `meta/episodes`."""
 
         row = self._episode_row(episode)
         data = self.info["data_path"].format(

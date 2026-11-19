@@ -329,6 +329,11 @@ class Produce:
     # Steps left out of this run (e.g. `check frozen` to re-score clicks on the cameras alone);
     # a later run without them adds them (resumable)
     skip: tuple[str, ...] = ()
+    # Every step of one shard before the next shard (default: each step over all of this
+    # process's shards): a shard is finished, and logged, as soon as its steps are; shards
+    # already logged finished are skipped; with `R4R_PREFETCH`, each shard's files are copied
+    # locally first, the next shard's while this one runs (`r4r.data.prefetch`)
+    by_shard: bool = False
     # Run the setup stages only (a calibration pass over files or setups), then stop: no
     # reconstruction, no checks; the stages' priors and records are written as usual
     setup_only: bool = False
@@ -392,6 +397,8 @@ class Produce:
                 args += ["--episodes", *map(str, self.episodes)]
             if self.skip:
                 args += ["--skip", *self.skip]
+            if self.by_shard:
+                args.append("--by-shard")
             if self.setup_only:
                 args.append("--setup-only")
             if self.masks is not None:
@@ -413,28 +420,80 @@ class Produce:
         out: Path,
         selection: list[int],
     ) -> None:
-        """This process's shards of one output part (`output_parts`): every step."""
+        """This process's shards of one output part (`output_parts`): every step, step by step
+        over all of them, or shard by shard (`by_shard`)."""
 
-        from r4r.cli import Reconstruct
-        from r4r.data.lerobot import simulated
-        from r4r.reconstruction import shard_path, shards
+        from r4r.reconstruction import shards
 
         _limit_threads(self.threads)
         target = _target(out, root)
         target.mkdir(parents=True, exist_ok=True)
         mine = shards(selection, self.shard_size, worker, workers)
-        # Checked unless the dataset says it is simulated (unsaid: checked)
-        real = simulated(root) is not True
-        clocks = {s: _Clock() for s in STEPS}
         print(f"{name}: {len(selection)} episodes, shards {mine} of worker {worker}/{workers}")
         print(json.dumps(_steps_json(steps)))
         unknown = set(self.skip) - set(STEPS)
         if unknown:
             raise SystemExit(f"--skip {sorted(unknown)}: steps are {STEPS}")
+        if not self.by_shard or self.setup_only:
+            self._steps(
+                root, name, steps, (worker, workers), (worker, workers), out, selection, mine
+            )
+            return
+        from r4r.data.prefetch import VARIABLE, Prefetcher
+
+        if os.environ.get(VARIABLE):  # this worker's own copies: the others evict theirs
+            os.environ[VARIABLE] = str(Path(os.environ[VARIABLE]) / f"worker-{worker}")
+        count = -(-len(selection) // self.shard_size)
+        size = self.shard_size
+        todo = [k for k in mine if k not in finished_shards(target)]
+        if len(todo) < len(mine):
+            print(f"shards {sorted(set(mine) - set(todo))}: finished, skipped")
+        fetch = Prefetcher(root)
+        for i, k in enumerate(todo):
+            began, fetched = time.perf_counter(), fetch.bytes
+            fetch.start(k, selection[k * size : (k + 1) * size])
+            fetch.wait(k)
+            waited = time.perf_counter() - began
+            if i + 1 < len(todo):  # the next shard's files while this one runs
+                nxt = todo[i + 1]
+                fetch.start(nxt, selection[nxt * size : (nxt + 1) * size])
+            extra = {
+                "prefetch_wait_s": round(waited, 2),
+                "prefetch_mb": round((fetch.bytes - fetched) / 2**20, 1),
+            }
+            self._steps(
+                root, name, steps, (k, count), (worker, workers), out, selection, [k], extra
+            )
+            fetch.done(k)
+
+    def _steps(
+        self,
+        root: Path,
+        name: str,
+        steps: Steps,
+        part: tuple[int, int],
+        logged: tuple[int, int],
+        out: Path,
+        selection: list[int],
+        mine: list[int],
+        extra: dict[str, object] | None = None,
+    ) -> None:
+        """Every step on the shards `mine`, which are those k of the selection's shards with
+        k mod n = i for `part` (i, n); then their record in the log of worker `logged`."""
+
+        from r4r.cli import Reconstruct
+        from r4r.data.lerobot import simulated
+        from r4r.reconstruction import shard_path
+
+        worker, workers = part
+        target = _target(out, root)
+        # Checked unless the dataset says it is simulated (unsaid: checked)
+        real = simulated(root) is not True
+        clocks = {s: _Clock() for s in STEPS}
         if "setup" not in self.skip:
             self._setup(root, steps, target, mine, selection, clocks["setup"])
         if self.setup_only:
-            self._log(name, steps, worker, workers, target, mine, [], clocks)
+            self._log(name, steps, *logged, target, mine, [], clocks)
             return
         with _timed(clocks["reconstruct"]):
             Reconstruct(
@@ -478,7 +537,8 @@ class Produce:
             with _timed(clocks["qa"]):
                 for path in paths:
                     self._qa(path, qa, clocks["qa"])
-        self._log(name, steps, worker, workers, target, mine, paths, clocks)
+        clocks["setup"].extra |= extra or {}
+        self._log(name, steps, *logged, target, mine, paths, clocks)
 
     def _log(
         self,
@@ -698,6 +758,25 @@ class Produce:
             )
         else:
             clock.gpu_wall += took
+
+
+def finished_shards(target: Path) -> set[int]:
+    """The shards under `target` whose every step is done: listed by a record of a worker's
+    log (`produce-<i>-of-<n>.json`, written once a worker's steps on its shards are done),
+    their shard file present."""
+
+    from r4r.reconstruction import shard_path
+
+    done: set[int] = set()
+    for log in target.glob("produce-*-of-*.json"):
+        try:
+            records = json.loads(log.read_text())
+        except (OSError, ValueError):
+            continue
+        for record in records:
+            if not record.get("setup_only"):
+                done.update(int(k) for k in record.get("shards", []))
+    return {k for k in done if shard_path(target, k).exists()}
 
 
 def _limit_threads(threads: int) -> None:

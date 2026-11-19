@@ -10,7 +10,10 @@ and its kinematics), and `meta/stats.json` covers every new feature. There is no
 From the published dataset alone (`observation.state`, the episodes table, `meta/robot.json`, the
 URDF) anyone can replay r4r's forward kinematics exactly: `meta/robot/replay.py` (numpy only, a
 copy of `src/r4r/replay.py`) reproduces every camera, end-effector, fingertip and gripper value
-to float32 rounding (≤ 1e-6 m, ≤ 1e-6 rad).
+to float32 rounding: within max(1e-6, 2.4e-7 × |x|) of each stored value x (m or the value's
+unit; a position by its norm, so ≤ 1e-6 m within ~4 m of the origin, a couple of float32 ULPs
+beyond) and ≤ 1e-6 rad. The export replays every written file within that and refuses (NaN,
+reason in `r4r/error`) an episode that does not.
 
 Code: `src/r4r/output.py` (columns), `src/r4r/effectors.py` (end effectors),
 `src/r4r/merge.py` (`r4r merge`: the export), `src/r4r/describe.py` (URDF),
@@ -149,6 +152,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/integrity/severity` | string | the worst recording fault the integrity scan found (`docs/episode-integrity.md`): `invalid`, `nan`, `flag`; null: none, or not scanned |
 | `r4r/integrity/reasons` | list<string> | the faults found, `check: detail` |
+| `r4r/integrity/duplicate_of` | int | for a later copy of a recording (`duplicate_copy`: the whole joint state identical to an earlier episode's), the episode index of the original (the lowest index of its group); null otherwise. Copies are flagged, not invalid: `r4r/valid` stays as the other checks say (user decision 2026-11-19); nothing is removed |
 | `r4r/integrity/<check>` | bool | one per check of `docs/episode-integrity.md` (`gripper_binary`, `arm_stale`, `video_order`, ...): true when it fired, null when it did not run |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 

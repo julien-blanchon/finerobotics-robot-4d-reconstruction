@@ -358,10 +358,15 @@ def _decode(
 
 
 def keyframes(
-    root: Path, episode: int, frames: Sequence[int], cameras: Sequence[str]
+    root: Path,
+    episode: int,
+    frames: Sequence[int],
+    cameras: Sequence[str],
+    gap: float | None = 1.0,
 ) -> dict[str, Tensor[[int, *RGB, int, int]]]:
     """uint8 frames of `cameras` at the episode's frame indices `frames` only, each decoded from
-    the nearest key frame before it: a few frames cost a few GOPs, not the whole video."""
+    the nearest key frame before it: a few frames cost a few GOPs, not the whole video. `gap`:
+    as `seek_frames` (None: seek past any key frame)."""
 
     opened = _root(root)
     tables = opened.tables
@@ -374,7 +379,7 @@ def keyframes(
         tolerance = 0.5 * files.rates.get(key, 1.0) / tables.fps
         # A camera's crop and size are dataset-level (not per group or station)
         view = opened.priors.cameras.get(name)
-        out[name] = seek_frames(files.videos[key][0], times, tolerance, view=view)
+        out[name] = seek_frames(files.videos[key][0], times, tolerance, gap, view=view)
     return out
 
 
@@ -438,12 +443,16 @@ def seek_frames(
     path: Path,
     times: Sequence[float],
     tolerance: float,
-    gap: float = 1.0,
+    gap: float | None = 1.0,
     view: CameraPrior | None = None,
 ) -> Tensor[[int, *RGB, int, int]]:
     """uint8 RGB frames of a video file at increasing `times` (seconds): the first frame at or
     after `time − tolerance` for each. Decoding seeks to the key frame before a time, then runs
     forward; a time less than `gap` seconds ahead is reached by decoding on, without a seek.
+    `gap` None: a seek whenever a key frame lies before the time (the smallest spacing of the
+    key frames seen so far, 1 s until two are seen): sparse frames of a video with short GOPs
+    (RealOmni: a key frame every 8 frames, frames 16 apart) decode a part of a GOP each, not
+    every frame between them. The frames are the same either way (a seek lands on a key frame).
     `view`: a camera prior whose `crop` and `size` apply to every frame as it is decoded."""
 
     import numpy as np
@@ -456,14 +465,20 @@ def seek_frames(
             stream.thread_type = "AUTO"  # large (4K) videos: decode on several threads
         base = float(stream.time_base or 1.0)
         decoded = None  # the open decoder and the time of its last frame
+        keys: list[float] = []  # key frame times seen (`gap` None)
+        spacing = 1.0 if gap is None else gap
         for time in times:
-            if decoded is None or not decoded[1] < time - tolerance < decoded[1] + gap:
+            if decoded is None or not decoded[1] < time - tolerance < decoded[1] + spacing:
                 container.seek(int(max(time - tolerance, 0.0) / base), stream=stream)
                 decoded = (container.decode(stream), -math.inf)
             image = None
             for frame in decoded[0]:
                 image = frame
                 decoded = (decoded[0], frame.pts * base if frame.pts is not None else decoded[1])
+                if gap is None and frame.key_frame and frame.pts is not None:
+                    if keys and decoded[1] > keys[-1]:
+                        spacing = min(spacing, decoded[1] - keys[-1])
+                    keys.append(decoded[1])
                 if decoded[1] >= time - tolerance:
                     break
             if image is None:

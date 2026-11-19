@@ -120,12 +120,14 @@ class Options:
     # frames (`judge_joint`); the loss gate applies to the joint fit
     joint: bool = False
     loo_px: float = 0.0
+    # `per_setup`: only these setups (a validation sample; empty: every setup)
+    only: tuple[str, ...] = ()
     note: str = ""  # documentation only
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
         values = dict(raw)
-        for key in ("wide", "lookat"):
+        for key in ("wide", "lookat", "only"):
             if key in values:
                 values[key] = tuple(values[key])  # type: ignore[arg-type]
         if "moving" in values:
@@ -209,6 +211,8 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> None:
     One log row per setup."""
 
     picks = setup_picks(context.root, todo, episode_lengths(context.root), o.tries)
+    if o.only:
+        picks = {s: v for s, v in picks.items() if s in set(o.only)}
     names = sorted(picks, key=lambda s: (-len(picks[s][0]), s))[: o.limit or None]
     print(f"setup episode_silhouette {o.camera}: {len(names)} setups to fit (per setup)")
     fitters: dict[str | None, Fitter] = {}
@@ -755,8 +759,11 @@ class Fitter:
             seeds = seeds + jittered(seeds, int(count), rng, float(metres), float(degrees))
         if self.o.lookat:  # no calibrated pose needed: aim at the robot's moving end
             count, near, far = self.o.lookat
+            aim = pixels.cpu().numpy()
+            if self.o.moving_recall and np.isfinite(aim[:, aim.shape[1] // 2 :]).any():
+                aim = aim[:, aim.shape[1] // 2 :]  # the mask's moving part: the gripper, not the base
             seeds = seeds + lookat_seeds(
-                points.cpu().numpy(), pixels.cpu().numpy() * self.reduce, self.size, self.focal,
+                points.cpu().numpy(), aim * self.reduce, self.size, self.focal,
                 int(count), (float(near), float(far)), rng,
             )  # fmt: skip
         if self.o.screen and len(seeds) > self.o.screen:

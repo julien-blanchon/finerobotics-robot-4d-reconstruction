@@ -130,8 +130,9 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     print(f"setup episode_silhouette {o.camera}: {len(todo)} episodes to fit")
     if o.setup_key:
         todo = run_setups(context, o, todo)  # what has no setup key goes on alone
-    for start in range(0, len(todo), o.batch):
-        rows = run_batch(context, o, todo[start : start + o.batch])
+    step = max(len(todo), 1) if context.masks_only else o.batch  # masks: one SAM 3 load
+    for start in range(0, len(todo), step):
+        rows = run_batch(context, o, todo[start : start + step])
         record(context, o, rows)
         kept = sum(r.get("pose") is not None for r in rows)
         print(f"episode_silhouette {start + len(rows)}/{len(todo)}: {kept} of {len(rows)} kept")
@@ -168,6 +169,9 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
         if e in pool:
             members.setdefault(keys[e][0], []).append(e)
     loose = [e for e in todo if e not in keys]
+    if context.masks_only:  # one SAM 3 pass over every setup's probes and members
+        mask_setups(context, o, members, wanted, tried)
+        return loose
     for name in sorted(members):
         everyone = members[name]
         if not wanted & set(everyone):
@@ -201,6 +205,41 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
                 rows += run_batch(context, o, refused)
             record(context, o, rows)
     return loose
+
+
+def mask_setups(
+    context: SetupContext, o: Options, members: dict[str, list[int]], wanted: set[int],
+    tried: dict[int, list[float] | None],
+) -> None:  # fmt: skip
+    """`--masks-only`: the masks the per-setup route will read, in one `r4r segment` call:
+    every untried probe's `frames`, every other wanted member's `verify_frames`."""
+
+    from r4r.data.lerobot import load_episode
+
+    chosen: dict[str, dict[str, list[int]]] = {}
+    for name in sorted(members):
+        everyone = members[name]
+        if not wanted & set(everyone):
+            continue
+        probes = spread(everyone, o.probes)
+        for e in everyone:
+            if e in tried or (e not in probes and e not in wanted):
+                continue
+            try:
+                state = load_episode(context.root, e, decode=()).state.numpy()
+            except (FileNotFoundError, OSError, RuntimeError):
+                continue
+            frames = pick_frames(state, o.frames, o.moving, o.moving_deg)
+            if e in probes and frames:
+                chosen[f"e{e}"] = {str(e): frames}
+            elif frames:
+                chosen[f"v{e}"] = {str(e): spread(frames, o.verify_frames)}
+    work = context.target / f".setup-episode-silhouette-{o.camera}-masks"
+    masks = work / "masks" if context.masks is None else context.masks / o.camera
+    masks.mkdir(parents=True, exist_ok=True)
+    segment_masks(context, o, chosen, masks, work)
+    print(f"episode_silhouette {o.camera}: {len(chosen)} episodes masked for the setups")
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def segment_masks(

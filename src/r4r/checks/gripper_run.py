@@ -4,8 +4,8 @@ soon as it is written (one model load, batches across episodes), `decide` on eve
 masks are there; disk use bounded (chunks deleted once decided).
 
     python -m r4r.checks.gripper_run run ROOT FOLDER --episodes-from FILE \\
-        [--sizes 336] [--workers 4] [--chunk 16] [--python $R4R_SAM3_PYTHON]
-    python -m r4r.checks.gripper_run stream FOLDER --sizes 336     # the SAM 3 side (run starts it)
+        [--sizes 672] [--workers 4] [--chunk 16] [--python $R4R_SAM3_PYTHON]
+    python -m r4r.checks.gripper_run stream FOLDER --sizes 672     # the SAM 3 side (run starts it)
 
 `run` writes `FOLDER/gripper_view.<size>.parquet` per SAM 3 input size (one row per episode and
 checked arm, `decide`'s columns) and `FOLDER/run.json` (seconds per stage, episodes, failures);
@@ -29,7 +29,7 @@ from r4r.checks.gripper_view import PROMPTS, ViewConfig, crops, decide, masks_of
 
 log = logging.getLogger(__name__)
 
-SIZE = 336  # SAM 3 input side: the crops are 192 px (`docs/production.md`, the gripper check)
+SIZE = 672  # SAM 3 input for the 192 px crops: at 336 jaws are lost (`docs/production.md`)
 COLUMNS = {
     "episode": "int64", "arm": "string", "verdict": "string", "frames": "int64",
     "readable": "int64", "disagree": "int64", "median_error_m": "double",
@@ -83,17 +83,25 @@ def masks_path(folder: Path, size: int, chunk: Path) -> Path:
     return folder / f"masks-{size}-{chunk.stem.split('-')[-1]}.npz"
 
 
+def batch_at(batch: int, size: int) -> int:
+    """Crops per forward at `size` for `batch` at 336 px: the same activation memory (a T4 holds
+    128 at 336, not at 672)."""
+
+    return max(1, round(batch * (336 / size) ** 2))
+
+
 def stream(folder: Path, sizes: list[int], batch: int = 128) -> None:
     """SAM 3 side (SAM 3 environment): every `crops-*.npz` written into `folder`, masked at each
     size into `masks-<size>-*.npz`, until `crops.done` exists and no chunk is left; seconds in
-    `segment.json`."""
+    `segment.json`. `batch`: crops per forward at 336 px (`batch_at`)."""
 
     from r4r.sam3_engine import Sam3Engine, defaults
 
     began = time.time()
     options = defaults() | {"compile": os.environ.get("R4R_SAM3_COMPILE", "0") not in ("0", "")}
     engines = {
-        s: Sam3Engine(list(PROMPTS), size=s, want="masks", batch=batch, **options) for s in sizes
+        s: Sam3Engine(list(PROMPTS), size=s, want="masks", batch=batch_at(batch, s), **options)
+        for s in sizes
     }
     record: dict = {"load_s": round(time.time() - began, 1), "chunks": 0, "crops": 0, "idle_s": 0.0}
     seconds = dict.fromkeys(sizes, 0.0)
@@ -192,6 +200,9 @@ def run(
                     decide_s += time.time() - t
                     written.discard(k)
                     finished += 1
+                    log.info(
+                        "%d / %d chunks decided, %.0f s", finished, len(chunks), time.time() - began
+                    )
             if queued == len(chunks) and not futures:
                 (folder / "crops.done").touch()
             if engine.poll():

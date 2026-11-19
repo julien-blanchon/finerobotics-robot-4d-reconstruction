@@ -863,7 +863,7 @@ def _integrity_counts(target: Path) -> dict[str, int] | None:
     path = target / "integrity.parquet"
     if not path.exists():
         return None
-    return _count(str(v) for v in pq.read_table(path, columns=["severity"])["severity"].to_pylist())
+    return _count(str(v or "ok") for v in pq.read_table(path, columns=["severity"])["severity"].to_pylist())
 
 
 def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:

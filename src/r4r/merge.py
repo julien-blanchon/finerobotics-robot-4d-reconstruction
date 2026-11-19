@@ -782,6 +782,21 @@ def _published(
         mount, spread[arm] = _mount(poses[e["link"]], pose)
         params[f"r4r/ee/{arm}/link_from_ee"] = replay.pose_vector(mount).tolist()
         params[f"r4r/ee/{arm}/shift"] = shifts[arm].tolist()
+    # A hand whose recorded jaw opening is a fault (`r4r.checks.gripper`): its finger joints are
+    # unknown, so its gripper, aperture and fingertips are NaN, in the replay as in the record
+    faults = gripper_faults(root, robot_json, layout, columns)
+    if faults:
+        record["gripper_faults"] = {arm: kind for arm, (kind, _) in faults.items()}
+        offsets = list(params["r4r/joint_offsets"])
+        for _, joints in faults.values():
+            for k in joints:
+                offsets[k] = math.nan
+        params["r4r/joint_offsets"] = offsets
+        for arm in faults:
+            for name in ("gripper", "aperture", "fingertips"):
+                key = f"observation.ee.{arm}.{name}"
+                if key in stored:
+                    stored[key] = np.full_like(stored[key], np.nan)
     values = replay.episode_values(robot_json, params | {"length": count}, columns, urdf)
     worst = replay.errors(values, stored)
     check = (
@@ -823,6 +838,7 @@ def _write_data(
     every = max(1, sum(main[e]["length"] for e in selection) // STATS_ROWS)
     worst = (0.0, 0.0)
     default = next(iter(models.values()))
+    gripper_check = gripper_checked(root)
     for new, source in enumerate(selection):
         row = main[source]
         base = _main_rows(root, info, row)
@@ -885,7 +901,9 @@ def _write_data(
                 "data/file_index": file,
                 "r4r/group": group,
             }
-            | _quality(record, source, checks.get(source), verdicts.get(source), model)
+            | _quality(
+                record, source, checks.get(source), verdicts.get(source), model, gripper_check
+            )
             | params
         )
         total += count
@@ -948,14 +966,46 @@ def _write_episodes(target: Path, rows: list[dict[str, object]], limit: float) -
     return pa.concat_tables([t.select(keep) for t in tables], promote_options="permissive")
 
 
+def gripper_checked(root: Path) -> bool:
+    """Whether the dataset's priors ask for the gripper channel check (`r4r.checks.gripper`)."""
+
+    from r4r.data.lerobot import _root
+
+    return _root(root).priors.gripper_faults is not None
+
+
+def gripper_faults(
+    root: Path, robot_json: JsonObject, layout: JsonObject, columns: dict[str, np.ndarray]
+) -> dict[str, tuple[str, list[int]]]:
+    """Per arm with a faulty recorded jaw opening (`r4r.checks.gripper`): the fault and the
+    indices in `robot_json["joints"]` of its finger joints; empty unless the priors ask."""
+
+    from r4r.checks.gripper import GripperFaults, channels, episode_faults
+    from r4r.data.lerobot import _root
+
+    raw = _root(root).priors.gripper_faults
+    if raw is None:
+        return {}
+    own = {
+        name.split(".")[2]: list((f.get("info") or {}).get("ee.state_names", []))
+        for name, f in layout["features"].items()
+        if name.startswith("observation.ee.") and name.endswith(".pose")
+    }
+    found = channels(robot_json, own)
+    kinds = episode_faults(GripperFaults.parse(raw), found, columns)
+    return {arm: (kind, found[arm]["joints"]) for arm, kind in kinds.items()}
+
+
 def _quality(
     record: JsonObject,
     source: int,
     checks: JsonObject | None,
     verdicts: JsonObject | None,
     model: _Model,
+    gripper_check: bool = False,
 ) -> JsonObject:
-    """The episode's `r4r/*` quality columns (spec 'Per-episode columns')."""
+    """The episode's `r4r/*` quality columns (spec 'Per-episode columns'); `gripper_check`: the
+    dataset's priors ask for the gripper channel check (`r4r/ee/<arm>/gripper_fault`)."""
 
     px = next(
         (record[k] for k in ("median_px", "light_px", "check_after_px", "check_px") if k in record),
@@ -984,6 +1034,9 @@ def _quality(
             f"r4r/camera/{cam}/risk": _float(verdict.get("risk")),
             f"r4r/camera/{cam}/error_px": _float(camera_checks.get("error_px")),
         }
+    if gripper_check:
+        faults = record.get("gripper_faults") or {}
+        out |= {f"r4r/ee/{arm}/gripper_fault": faults.get(arm) for arm in model.effectors}
     return out
 
 

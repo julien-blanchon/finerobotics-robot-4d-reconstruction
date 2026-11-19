@@ -528,6 +528,9 @@ class DatasetPriors:
     light_bursts: int | None = None
     # The fit check's confirmation (pixels; `LightConfig.confirm`; None: off)
     fit_check: float | None = None
+    # Gripper channel faults to look for (`r4r.checks.gripper.GripperFaults`, raw fields; None:
+    # off): a hand whose recorded opening is constant or only its rails is written NaN
+    gripper_faults: JsonObject | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -940,6 +943,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         state_feature=_feature(raw.get("state_feature")),
         side_table=raw.get("side_table"),
         video_starts=raw.get("video_starts"),
+        gripper_faults=raw.get("gripper_faults"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         floating=tuple(

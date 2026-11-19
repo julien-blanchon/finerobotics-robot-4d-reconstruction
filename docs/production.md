@@ -128,8 +128,11 @@ why, from the priors, the episodes tables and `priors/production.json` alone
 | kai0/task_a--dagger | top_head | 489 (14.1 %), 3.3 h | as task_a | as task_a |
 | kai0/task_b--base, task_c--base | top_head | 99.3 % / 99.0 %, 42 / 60 h | no setup stage: the arm model is off (36.7 / 60.8 px on fresh files whatever the camera), so a camera fit cannot be validated | NaN (needs the ARX X5 arm model first) |
 | robocoin/lane02-agilex-cobot-magic | cam_high_rgb | 3,922 (24.1 %), 26 h | setup too small 1,825 (294 setups under 13 episodes), start only 2,097 (27 setups with no fit and setups the stage has not reached) | NaN for the small setups |
-| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | written NaN by config: a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | NaN |
-| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | NaN |
+| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | per episode (`episode_mount`, 'Galbot G1 head camera per episode'): about 37 % kept, the rest NaN; **held** for the false-accept rate |
+| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | as lane04 |
+| robocoin/lane24-galbot-g1 | cam_front_head_rgb | 100 %, 2 h | as lane04 | NaN: the stage kept 0 of 16 fresh episodes |
+| robocoin/lane105-galbot-g1 | head pair | 50.9 px off with lane102's lens | another camera than lane102's (focal 165, k1 -0.05) | per episode as lane04; **held** with it |
+| robocoin/lane102-galbot-g1, lane22-galbot-g1 | head pair | held mount 31.6 px on fresh clicks | the head moves between episodes | per episode: 67 % kept (8.2 px, n 15 fresh), the rest NaN |
 | robocoin/lane102-galbot-g1 | wrists | 0 | not a NaN: the QA verdict label | `unchecked` |
 | robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
 | full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
@@ -212,6 +215,40 @@ camera-episodes, each tried once: dual-franka 92,000 -> **~$66**, DROID 17,700 a
 17,600 -> **~$25** (robointer could take DROID's fits through its episode map: ~$12 less); lane100
 walking: `arm_offsets` 11.4 CPU-s per episode, 1,912 episodes -> 6 CPU-h, **~$0.04**. Halving the fit's
 steps (150 -> 75) would roughly halve the CPU part; not measured for accuracy.
+
+## Galbot G1 head camera per episode (2026-11-19)
+
+Branch `galhead`; records in `priors/onboarding/galbot__g1.md` ('Head camera per episode') and
+`experiments/galhead/`. The Galbot head camera rides on the head link, but the recorded head pitch does not
+follow the real head, so one dataset mount does not fit. The setup stage `episode_mount`
+(`src/r4r/setup_mount.py`) fits a link-frame rotation per episode:
+- from SAM 3 "robot arm" masks of 10 frames;
+- gated: loss <= 3.5, even-frame and odd-frame fits within 2.5 deg, correction <= 12 deg, `r4r check` motion
+  shift <= 15 px at 512;
+- an episode that fails a gate keeps its head NaN.
+
+Fresh checked clicks (gates fixed beforehand):
+
+| group | kept | clicks | median | false accepts |
+|---|---|---|---|---|
+| lane04 / 108 / 105 | 43 / 116 (37 %) | 38 | 12-13 px | 3 of 24 clicked kept episodes (12 %) |
+| lane102 / 22 | 36 / 54 (67 %) | 15 | 8.2 px | 1 of 12 |
+| lane24 | 0 / 16 | — | — | — |
+
+The false accepts are real 30-50 px misses that the gates do not separate (overlays in
+`experiments/galhead/README.md`).
+
+**Cost (HF pilots, lane04):**
+
+| run | flavour | episodes | $ | $ per 1,000 episodes |
+|---|---|---|---|---|
+| one pass (masks + fit + reconstruction) | a10g-small | 100 | 0.446 | 4.46 |
+| one pass | rtx-pro-6000 | 200 | 0.558 | 2.79 |
+| masks only (`--masks-only`) | rtx-pro-6000 | 100 | 0.157 | 1.57 (27 % GPU use: an upper bound) |
+| fit from those masks (`--masks-from`) | cpu-upgrade | 100 | see the README | — |
+
+A first masks-only run failed on a missing folder ($0.07, fixed in `a0651db`). Pilot total: about $1.24 of the
+$2 cap. For all 15,677 Galbot episodes, the split route projects to about $25 of GPU plus the CPU pass.
 
 ## Summary
 

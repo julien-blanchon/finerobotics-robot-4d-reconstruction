@@ -82,7 +82,6 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
         root, info, shards, records, selection, layout, model, robot_json, partial,
         _checks(directory), _verdicts(directory), config,
     )  # fmt: skip
-    pq.write_table(episodes, partial / "meta" / "episodes" / "chunk-000" / "file-000.parquet")
     features = _features(info, layout)
     failed = sum(1 for e in selection if "error" in records.get(e, {"error": 1}))
     provenance = _provenance(root, len(selection), failed, checked)
@@ -619,8 +618,6 @@ def _write_data(
                 "dataset_to_index": total + count,
                 "data/chunk_index": chunk,
                 "data/file_index": file,
-                "meta/episodes/chunk_index": 0,
-                "meta/episodes/file_index": 0,
             }
             | _quality(record, source, checks.get(source), verdicts.get(source), model)
             | params
@@ -628,8 +625,36 @@ def _write_data(
         total += count
     assert writer is not None
     writer.close()
-    (target / "meta" / "episodes" / "chunk-000").mkdir(parents=True, exist_ok=True)
-    return pa.Table.from_pylist(meta), samples, worst
+    return _write_episodes(target, meta, limit), samples, worst
+
+
+def _write_episodes(target: Path, rows: list[dict[str, object]], limit: float) -> pa.Table:
+    """`meta/episodes/chunk-*/file-*.parquet` in files of about `limit` bytes (LeRobot's
+    chunked layout), every file in one schema; returns the episode index columns."""
+
+    files: list[list[dict[str, object]]] = [[]]
+    size = 0.0
+    for row in rows:
+        if files[-1] and size >= limit:
+            files.append([])
+            size = 0.0
+        files[-1].append(row)
+        size += len(json.dumps(row, default=str)) / 4  # parquet compresses rows ~4× vs JSON
+    tables = []
+    for k, part in enumerate(files):
+        chunk, file = divmod(k, CHUNKS_SIZE)
+        for row in part:
+            row |= {"meta/episodes/chunk_index": chunk, "meta/episodes/file_index": file}
+        tables.append(pa.Table.from_pylist(part))
+    schema = pa.unify_schemas([t.schema for t in tables], promote_options="permissive")
+    for k, table in enumerate(tables):
+        chunk, file = divmod(k, CHUNKS_SIZE)
+        path = target / "meta" / "episodes" / f"chunk-{chunk:03d}" / f"file-{file:03d}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        table = table.select(schema.names)
+        pq.write_table(table if table.schema.equals(schema) else table.cast(schema), path)
+    keep = ["episode_index", "length", *[n for n in schema.names if n.startswith("videos/")]]
+    return pa.concat_tables([t.select(keep) for t in tables], promote_options="permissive")
 
 
 def _quality(

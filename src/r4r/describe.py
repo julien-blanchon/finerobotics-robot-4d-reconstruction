@@ -122,23 +122,35 @@ def _mesh_path(raw: str, directory: Path) -> Path | None:
 
 def _urdf_visuals(source: Path, assets: Assets) -> dict[str, list[ET.Element]]:
     """Per link, a source URDF's `<visual>` elements with their meshes moved under `assets/`
-    (a visual whose mesh is missing is left out)."""
+    (a visual whose mesh is missing is left out; a link left with none shows its collision
+    geometry, e.g. OBJ conversions of COLLADA visuals)."""
 
     root = ET.parse(source).getroot()
     out: dict[str, list[ET.Element]] = {}
     for link in root.iter("link"):
-        visuals = []
-        for visual in link.findall("visual"):
-            visual = copy.deepcopy(visual)
-            mesh = visual.find("geometry/mesh")
-            if mesh is not None:
-                found = _mesh_path(mesh.get("filename", ""), source.parent)
-                if found is None:
-                    continue
-                mesh.set("filename", assets.add(found))
-            visuals.append(visual)
+        visuals = _copied(link.findall("visual"), source, assets)
+        if not visuals:
+            visuals = _copied(link.findall("collision"), source, assets)
+            for visual in visuals:
+                visual.tag = "visual"
         out[link.get("name", "")] = visuals
     return out
+
+
+def _copied(elements: list[ET.Element], source: Path, assets: Assets) -> list[ET.Element]:
+    """Copies of `elements` with their meshes moved under `assets/` (missing meshes dropped)."""
+
+    visuals = []
+    for element in elements:
+        visual = copy.deepcopy(element)
+        mesh = visual.find("geometry/mesh")
+        if mesh is not None:
+            found = _mesh_path(mesh.get("filename", ""), source.parent)
+            if found is None:
+                continue
+            mesh.set("filename", assets.add(found))
+        visuals.append(visual)
+    return visuals
 
 
 def _mjcf_visuals(

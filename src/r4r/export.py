@@ -17,7 +17,9 @@ video references (`videos/*` of `meta/episodes`) are untouched.
    `.json` of its counts and checks). Each episode's values come from the published replayer
    and must be within 1e-4 m / rad of the reconstruction (`r4r.merge`); then the written file
    and rows are read back and replayed (`r4r.replay`, as `meta/robot/replay.py` does), which
-   must give every value back within 1e-6 (`REPLAY_TOLERANCE`). Either failure stops the export.
+   must give every value back within max(1e-6, 2.4e-7 × |value|) (`replay_excess`: float32
+   rounding of values far from the origin). An episode failing either is refused: written NaN,
+   its reason in `r4r/error`; the file is still exported.
    Done files are skipped (resumable).
 3. `assemble`: every delivered episode present; `meta/episodes` in the delivered files (one
    schema), `meta/info.json`, `meta/stats.json` (delivered entries; r4r's features aggregated
@@ -80,6 +82,10 @@ if TYPE_CHECKING:
     from r4r.merge import _Model
 
 REPLAY_TOLERANCE = 1e-6
+# The written-file replay of a value of magnitude |x| holds within max(1e-6, this × |x|): a
+# couple of float32 ULPs (2^-23 ≈ 1.2e-7 relative) of the stored value; a position several
+# metres from the origin rounds by more than 1e-6 (GR00T r1-pro--39bd0a191b52dd3c: 1.04e-6)
+REPLAY_RELATIVE = 2.4e-7
 CONTEXT = "export-context.json"
 INDEX = "export-index.parquet"
 PARTS = ".parts"
@@ -296,8 +302,17 @@ def part_name(chunk: int, file: int) -> str:
     return f"episodes-{chunk:03d}-{file:03d}"
 
 
-def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path) -> JsonObject:
-    """One delivered data file with r4r's columns, its episodes' rows, both replayed back."""
+def export_file(
+    state: State,
+    chunk: int,
+    file: int,
+    meta: pa.Table,
+    dest: Path,
+    refuse: dict[int, str] | None = None,
+) -> JsonObject:
+    """One delivered data file with r4r's columns, its episodes' rows, both replayed back. An
+    episode the written file does not replay within tolerance (`replay_excess`) is refused
+    (written NaN with the reason) and the file written again; `refuse`: those episodes."""
 
     root, info, config = state.root, state.info, MergeConfig()
     relative = info["data_path"].format(chunk_index=chunk, file_index=file)
@@ -338,8 +353,8 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
         named = group if group in state.robot_json["groups"] else None
         robot = replay.description(state.robot_json, named)
         values: dict[str, np.ndarray] = {}
-        refused = None
-        if "error" not in record and ours is not None:
+        refused = None if refuse is None else refuse.get(number)
+        if refused is None and "error" not in record and ours is not None:
             try:
                 frames = ours["frame_index"].to_numpy()
                 if not np.array_equal(frames, np.arange(count)):
@@ -399,9 +414,14 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
     parts.mkdir(parents=True, exist_ok=True)
     name = part_name(chunk, file)
     pq.write_table(rows_table, parts / f".{name}.parquet.partial")
-    replayed = _replay_back(state, partial, parts / f".{name}.parquet.partial")
-    if replayed[0] > REPLAY_TOLERANCE or replayed[1] > REPLAY_TOLERANCE:
-        raise ValueError(f"{relative}: the written file replays within {replayed}, not 1e-6")
+    replayed, bad, excess = _replay_back(state, partial, parts / f".{name}.parquet.partial")
+    if bad:  # those episodes only: NaN with the reason, the file written again
+        if refuse and set(bad) <= set(refuse):
+            raise ValueError(f"{relative}: refused episodes {sorted(bad)} still replay off")
+        reasons = {
+            e: f"export refused: written file replays off: {why}"[:300] for e, why in bad.items()
+        }
+        return export_file(state, chunk, file, meta, dest, (refuse or {}) | reasons)
     partial.rename(out)
     (parts / f".{name}.parquet.partial").rename(parts / f"{name}.parquet")
     summary = counts | {
@@ -410,14 +430,51 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
         "check_rad": worst[1],
         "replay_m": replayed[0],
         "replay_rad": replayed[1],
+        "replay_excess": excess,
     }
     (parts / f"{name}.json").write_text(json.dumps(summary) + "\n")
     return summary
 
 
-def _replay_back(state: State, data: Path, rows: Path) -> tuple[float, float]:
+def replay_excess(
+    computed: dict[str, np.ndarray], stored: dict[str, np.ndarray]
+) -> tuple[float, float, float]:
+    """The largest replay difference (m or unit, rad) of one episode and its largest ratio to
+    the tolerance: max(`REPLAY_TOLERANCE`, `REPLAY_RELATIVE` × |stored|) per value (a pose's
+    position by its norm per frame), `REPLAY_TOLERANCE` for rotations. Over 1: refused."""
+
+    worst, excess = (0.0, 0.0), 0.0
+    for name, value in computed.items():
+        other = np.asarray(stored[name], np.float64).reshape(value.shape)
+        if (np.isnan(value) != np.isnan(other)).any():
+            return (math.inf, math.inf, math.inf)
+        if name.endswith(".pose"):
+            finite = np.isfinite(value).all(-1)
+            a, b = value[finite], other[finite]
+            dot = np.abs((a[:, 3:] * b[:, 3:]).sum(-1) / np.linalg.norm(b[:, 3:], axis=-1))
+            angle = 2 * np.arccos(np.clip(dot, -1, 1))
+            position = np.linalg.norm(a[:, :3] - b[:, :3], axis=-1)
+            scale = np.maximum(
+                REPLAY_TOLERANCE, REPLAY_RELATIVE * np.linalg.norm(b[:, :3], axis=-1)
+            )
+            d, r = float(position.max(initial=0)), float(angle.max(initial=0))
+            excess = max(excess, float((position / scale).max(initial=0)), r / REPLAY_TOLERANCE)
+        else:
+            diff = np.abs(value - other)
+            scale = np.maximum(REPLAY_TOLERANCE, REPLAY_RELATIVE * np.abs(other))
+            d, r = float(np.nanmax(diff, initial=0)), 0.0
+            excess = max(excess, float(np.nanmax(diff / scale, initial=0)))
+        worst = (max(worst[0], d), max(worst[1], r))
+    return (*worst, excess)
+
+
+def _replay_back(
+    state: State, data: Path, rows: Path
+) -> tuple[tuple[float, float], dict[int, str], float]:
     """The written data file and `meta/episodes` rows replayed (`r4r.replay`, as
-    `meta/robot/replay.py` reads them): the largest difference to the written values."""
+    `meta/robot/replay.py` reads them): the largest difference to the written values, and the
+    episodes outside the tolerance (`replay_excess`) with their differences, and the largest
+    ratio to the tolerance of the others (at most 1)."""
 
     table = pq.read_table(data)
     order = table["episode_index"].to_numpy()
@@ -426,20 +483,24 @@ def _replay_back(state: State, data: Path, rows: Path) -> tuple[float, float]:
         int(order[a]): (a, b)
         for a, b in zip([0, *cuts.tolist()], [*cuts.tolist(), len(order)], strict=True)
     }
-    worst = (0.0, 0.0)
+    worst, bad, most = (0.0, 0.0), {}, 0.0
     for row in pq.read_table(rows).to_pylist():
         if row["r4r/route"] == "failed":
             continue
         robot = replay.description(state.robot_json, row.get("r4r/group"))
         urdf = state.urdf(robot["urdf"])
-        a, b = spans[int(row["episode_index"])]
+        number = int(row["episode_index"])
+        a, b = spans[number]
         mine = table.slice(a, b - a)
         columns = {n: _array(mine[n], mine.num_rows) for n in replay.inputs(robot)}
         values = replay.episode_values(robot, row, columns, urdf)
         stored = {n: _array(mine[n], mine.num_rows) for n in values}
-        for d, r in replay.errors(values, stored).values():
-            worst = (max(worst[0], d), max(worst[1], r))
-    return worst
+        d, r, excess = replay_excess(values, stored)
+        if excess > 1.0:
+            bad[number] = f"{d:.3g} m / {r:.3g} rad"
+        else:
+            worst, most = (max(worst[0], d), max(worst[1], r)), max(most, excess)
+    return worst, bad, most
 
 
 _STATE: tuple[State, _Meta] | None = None
@@ -610,6 +671,8 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     provenance["replay"] = {
         "m": max(s["replay_m"] for s in summaries),
         "rad": max(s["replay_rad"] for s in summaries),
+        # largest ratio to the float32-aware tolerance (`replay_excess`): at most 1
+        "excess": max(s.get("replay_excess", 0.0) for s in summaries),
     }
     info = {k: v for k, v in state.info.items() if k != "features"}
     info |= {"features": features, "r4r": provenance}

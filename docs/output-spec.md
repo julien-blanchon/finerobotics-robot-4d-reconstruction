@@ -10,7 +10,10 @@ and its kinematics), and `meta/stats.json` covers every new feature. There is no
 From the published dataset alone (`observation.state`, the episodes table, `meta/robot.json`, the
 URDF) anyone can replay r4r's forward kinematics exactly: `meta/robot/replay.py` (numpy only, a
 copy of `src/r4r/replay.py`) reproduces every camera, end-effector, fingertip and gripper value
-to float32 rounding (≤ 1e-6 m, ≤ 1e-6 rad).
+to float32 rounding: within max(1e-6, 2.4e-7 × |x|) of each stored value x (m or the value's
+unit; a position by its norm, so ≤ 1e-6 m within ~4 m of the origin, a couple of float32 ULPs
+beyond) and ≤ 1e-6 rad. The export replays every written file within that and refuses (NaN,
+reason in `r4r/error`) an episode that does not.
 
 Code: `src/r4r/output.py` (columns), `src/r4r/effectors.py` (end effectors),
 `src/r4r/merge.py` (`r4r merge`: the export), `src/r4r/describe.py` (URDF),

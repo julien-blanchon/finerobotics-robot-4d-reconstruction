@@ -327,15 +327,15 @@ Videos are linked, not copied (the files the episodes use). The merge needs ever
 replayer from the written files; reconstruction: the published values against r4r's own
 shards (float32 rounding of the shards, nothing else).
 
-| dataset | case | episodes | replay max (m / rad) | vs reconstruction (m / rad) |
+| dataset | case | episodes | replay (m or rad) | vs reconstruction (m / rad) |
 |---|---|---|---|---|
-| abc-130k/abc-640x480 | static bimanual arm, per-station top camera, one light-route episode (top solved per episode), per-station joint offsets, right base origin per episode | 0, 21, 30000 | 3.7e-8 / 1.1e-7 | 4.6e-8 / 1.3e-7 |
-| hy-embodied | handheld UMI (two floating devices, no joints), cam_high rotation recorded per episode | 1214, 5100, 11597 | 3.7e-8 / 8.9e-8 | 6.2e-8 / 1.4e-7 |
-| realomni-10kh | handheld UMI, two devices, cross-hand fit moving robot1 per frame (up to 9 cm, 21°) | 100, 5145, 14118 | 3.0e-8 / 8.9e-8 | 7.5e-8 / 2.8e-7 |
-| airoa-moma-5k | mobile HSR (base from its odometry record), head mount per unit | 0, 5332, 6687 | 4.3e-8 / 8.4e-8 | 5.8e-8 / 1.5e-7 |
-| robocoin/lane01-leju-kuavo | humanoid, per-episode arm joint offsets, hand joints on their own clock | 1, 1173, 1174 | 3.5e-8 / 9.4e-8 | — / — (passes the 1e-4 gate) |
-| molmobot/rby1-pick-10 | simulation, mobile, per-episode camera mounts and focals | 0, 100, 20000; and 0-299 | 8.2e-8 / 9.4e-8 | passes the 1e-4 gate |
-| abc-130k/abc-848x480 (Hub trial, private `finerobotics/r4r-trial-abc-848x480`) | as abc-640, read back from the Hub | 0-4 | 3.3e-8 / 9.4e-8 | 4.9e-8 / 1.2e-7 |
+| abc-130k/abc-640x480 | static bimanual arm, per-station top camera, one light-route episode (top solved per episode), per-station joint offsets, right base origin per episode | 0, 21, 30000 | max 1.1e-7 | 4.7e-8 / 1.3e-7 |
+| hy-embodied | handheld UMI (two floating devices, no joints), cam_high rotation recorded per episode | 1214, 5100, 11597 | max 8.9e-8 | 6.2e-8 / 1.4e-7 |
+| realomni-10kh | handheld UMI, two devices, cross-hand fit moving robot1 per frame (up to 9 cm, 21°) | 100, 5145, 14118 | max 8.9e-8 | 8.1e-8 / 2.8e-7 |
+| airoa-moma-5k | mobile HSR (base from its odometry record), head mount per unit | 0, 5332, 6687 | max 8.4e-8 | 5.8e-8 / 1.5e-7 |
+| robocoin/lane01-leju-kuavo | humanoid, per-episode arm joint offsets, hand joints on their own clock | 1, 1173, 1174 | max 9.4e-8 | 4.4e-8 / 1.4e-7 |
+| molmobot/rby1-pick-10 | simulation, mobile, per-episode camera mounts and focals | 0, 100, 20000; and 0-299 | max 9.4e-8 | 1.7e-7 / 2.2e-7 |
+| abc-130k/abc-848x480 (Hub trial, private `finerobotics/r4r-trial-abc-848x480`) | as abc-640, read back from the Hub | 0-4 | max 9.4e-8 | 4.9e-8 / 1.2e-7 |
 
 **Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300

@@ -22,10 +22,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from r4r.checks.gripper_view import PROMPTS, ViewConfig, crops, decide, masks_of
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +142,23 @@ def stream(folder: Path, sizes: list[int], batch: int = 128) -> None:
     (folder / "segment.json").write_text(json.dumps(record))
 
 
+def decide_chunk(path: Path, masks: list[Path]) -> tuple[list[list[dict]], float]:
+    """`decide` of a chunk's crops for each size's masks, its files then deleted: (rows per
+    size, CPU seconds)."""
+
+    began = time.process_time()
+    found = [decide(path, m) for m in masks]
+    for m in [*masks, path]:
+        m.unlink()
+    return found, time.process_time() - began
+
+
+def _finished(futures: dict[int, Future]) -> list[tuple[int, Any]]:
+    """The finished futures' (key, result), taken out of `futures`."""
+
+    return [(k, futures.pop(k).result()) for k in [k for k, f in futures.items() if f.done()]]
+
+
 def run(
     root: Path,
     numbers: list[int],
@@ -170,17 +191,19 @@ def run(
         "cpu_s": 0.0,
     }
     decide_s, queued, written, finished = 0.0, 0, set(), 0
-    futures: dict = {}
-    # at most `2 · workers` chunks cropped ahead of the masks: the disk holds only those
+    cropping: dict = {}
+    deciding: dict = {}
+    # at most `2 · workers` chunks between crops and decided: the disk holds only those
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(workers, mp_context=context, initializer=_quiet) as pool:
         while finished < len(chunks):
-            while queued < len(chunks) and len(futures) + len(written) < 2 * workers:
+            while (
+                queued < len(chunks) and len(cropping) + len(written) + len(deciding) < 2 * workers
+            ):
                 path = folder / f"crops-{queued:05d}.npz"
-                futures[queued] = pool.submit(crop_chunk, root, chunks[queued], path, frames)
+                cropping[queued] = pool.submit(crop_chunk, root, chunks[queued], path, frames)
                 queued += 1
-            for k in [k for k, f in futures.items() if f.done()]:
-                count, failed, cpu = futures.pop(k).result()
+            for k, (count, failed, cpu) in _finished(cropping):
                 record["failed"] += failed
                 record["crops"] += count
                 record["cpu_s"] += cpu
@@ -192,31 +215,35 @@ def run(
                 path = folder / f"crops-{k:05d}.npz"
                 masks = [masks_path(folder, s, path) for s in sizes]
                 if all(m.exists() for m in masks):
-                    t = time.time()
-                    for size, m in zip(sizes, masks, strict=True):
-                        rows[size] += decide(path, m)
-                        m.unlink()
-                    path.unlink()
-                    decide_s += time.time() - t
+                    deciding[k] = pool.submit(decide_chunk, path, masks)
                     written.discard(k)
-                    finished += 1
-                    log.info(
-                        "%d / %d chunks decided, %.0f s", finished, len(chunks), time.time() - began
-                    )
-            if queued == len(chunks) and not futures:
+            for _, (found, seconds) in _finished(deciding):
+                for size, part in zip(sizes, found, strict=True):
+                    rows[size] += part
+                decide_s += seconds
+                finished += 1
+                log.info(
+                    "%d / %d chunks decided, %.0f s", finished, len(chunks), time.time() - began
+                )
+            if queued == len(chunks) and not cropping:
                 (folder / "crops.done").touch()
             if engine.poll():
                 raise SystemExit(f"SAM 3 stream failed ({engine.returncode})")
             time.sleep(0.1)
     (folder / "crops.done").touch()
+    record |= {"cpu_s": round(record["cpu_s"], 1), "decide_s": round(decide_s, 1)}
+    _close(engine, folder, record, began)
+    return rows
+
+
+def _close(engine: subprocess.Popen, folder: Path, record: dict, began: float) -> None:
+    """Wait for the SAM 3 side, then `run.json` with its seconds."""
+
     if engine.wait():
         raise SystemExit(f"SAM 3 stream failed ({engine.returncode})")
-    record |= {"cpu_s": round(record["cpu_s"], 1), "decide_s": round(decide_s, 1)}
     record["wall_s"] = round(time.time() - began, 1)
-    if (folder / "segment.json").exists():
-        record["segment"] = json.loads((folder / "segment.json").read_text())
+    record["segment"] = json.loads((folder / "segment.json").read_text())
     (folder / "run.json").write_text(json.dumps(record))
-    return rows
 
 
 def write_rows(rows: list[dict], path: Path) -> None:

@@ -115,7 +115,7 @@ than 0.05 rad (or m) in the episode, on a ~15 Hz series, with lags of ±8 steps:
 
 | check | rule | severity |
 |---|---|---|
-| `action_sign` | a joint with r < −0.5 at lag 0, in a root whose median r > 0.8 | flag |
+| `action_sign` | a joint with r < −0.5 at lag 0 while the episode's median r over joints is > 0.5, in a root whose median r > 0.8 | flag |
 | `action_lag` | the median best lag over joints more than 5 frames from the root's median | flag |
 | `action_scale` | the median slope of state on action off the root's by more than ×2 | flag |
 | `action_mismatch` | the median \|state − action\| over joints above max(5 × the root's 90th percentile, 0.05) | flag |
@@ -152,6 +152,7 @@ span, order), up to 3 cameras each.
 |---|---|---|
 | `data_unreadable` | the episode's data file cannot be read | invalid |
 | `duplicate_data` | the episode's whole state (float32 bytes) identical to another episode's, a state that moves | flag |
+| `duplicate_copy` | of a group of `duplicate_data` episodes, every one but the lowest index (verified as identical videos too on agibot g2-cohort-02, daimon ugripper-left, DROID) | invalid |
 | `duplicate_video` | two episodes name the same video segment (file and start) of a camera | flag |
 | root: `meta_episode_index` | `meta/episodes` rows ≠ `total_episodes`, repeated or non-contiguous episode indices | in `integrity.json` |
 | root: unreadable meta | `meta/info.json` or `meta/episodes` unreadable: the scan stops, the root is listed with the error | in the scan log |

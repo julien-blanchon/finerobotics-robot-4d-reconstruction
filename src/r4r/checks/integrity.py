@@ -63,6 +63,7 @@ CHECKS: dict[str, tuple[str, str]] = {
     "video_frozen": ("invalid", "sampled frames of a camera are identical while the state moves"),
     "video_order": ("invalid", "the video segment belongs to another episode (state continuity)"),
     "duplicate_data": ("flag", "the joint state is identical to another episode's"),
+    "duplicate_copy": ("invalid", "a later copy of an episode with the identical state (its hours count twice)"),
     "duplicate_video": ("flag", "a video segment is the same as another episode's"),
     "nonfinite": ("nan", "NaN or inf in the state"),
     "state_frozen": ("invalid", "the whole state is exactly constant"),
@@ -1243,7 +1244,9 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         typical = base["action_corr"]
         joints = col("action_joints", 0)
         if typical > 0.8:
-            mark("action_sign", col("action_negative", 0) > 0,
+            # one joint inverted in an episode whose other joints follow (a still robot's small
+            # commands correlate by chance)
+            mark("action_sign", (col("action_negative", 0) > 0) & (corr > 0.5),
                  lambda i: f"{int(col('action_negative')[i])} joints r < -0.5")  # fmt: skip
             usual = base.get("action_lag", 0.0)
             mark("action_lag", (np.abs(lag - usual) > 5) & (joints > 0),
@@ -1328,7 +1331,7 @@ def finalize(
     info = _info(root)
     fps = float(info["fps"])
     lay = lay or layout(root)
-    summary: dict = {"root": f"{root.parent.parent.name}/{root.name}", "real": lay.real,
+    summary: dict = {"root": f"{root.parent.parent.name}/{root.name}", "real": lay.real, "fps": fps,
                      "layout_notes": lay.notes, "scan_errors": scan_errors[:20]}  # fmt: skip
     meta = episodes_meta(root)
     md = meta.to_pydict()
@@ -1498,10 +1501,14 @@ def finalize(
                 by_hash[hashes[take[i]]].append(i)
         for group in by_hash.values():
             if len(group) > 1:
+                group = sorted(group, key=lambda j: int(episodes[j]))
                 for i in group:
                     other = [int(episodes[j]) for j in group if j != i][:3]
                     flags["duplicate_data"][i] = True
                     details["duplicate_data"][i] = f"same state as episode {', '.join(map(str, other))}"
+                for i in group[1:]:  # the lowest index is the original
+                    flags["duplicate_copy"][i] = True
+                    details["duplicate_copy"][i] = f"copy of episode {int(episodes[group[0]])}"
     # video order (state continuity, confirmed by scene cuts)
     if "first_state" in raw.column_names and keys:
         ends = {int(e): (fs, ls) for e, fs, ls in zip(raw["episode"].to_pylist(), raw["first_state"].to_pylist(), raw["last_state"].to_pylist(), strict=True)}  # fmt: skip

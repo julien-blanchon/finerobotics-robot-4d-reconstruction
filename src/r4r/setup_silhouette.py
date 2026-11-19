@@ -122,10 +122,26 @@ class Options:
         return cls(gate=gate, **raw)  # type: ignore[arg-type]
 
 
+def at_video_resolution(o: Options, root: Path) -> Options:
+    """The options' pixel values (`focal`, the gate's `pass_scatter_px` and `agree_px`), given
+    at the priors' `resolution` of the camera, at the root's video resolution (a 512 px copy of
+    a 640 px dataset: 0.8 times)."""
+
+    from r4r.data.priors import pixel_scales
+
+    scale = pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
+    if scale == 1.0:
+        return o
+    gate = dataclasses.replace(
+        o.gate, pass_scatter_px=o.gate.pass_scatter_px * scale, agree_px=o.gate.agree_px * scale
+    )
+    return dataclasses.replace(o, focal=o.focal * scale, gate=gate)
+
+
 def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     """`r4r produce`'s entry (`SETUP_STAGES["silhouette"]`)."""
 
-    o = Options.parse(options)
+    o = at_video_resolution(Options.parse(options), context.root)
     lock = context.target / f".setup-silhouette-{o.camera}.lock"
     if o.scope == "selection":
         with _locked(lock):

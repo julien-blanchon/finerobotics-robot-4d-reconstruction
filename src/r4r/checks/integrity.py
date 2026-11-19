@@ -120,7 +120,7 @@ FROZEN_GREY = 0.5  # mean absolute grey change between sampled frames of a froze
 ACTION_MOVE = 0.05  # rad (or m): a joint whose action spreads less is left out of the action stats
 # raw metrics copied into the output (`metric/<name>`), for audits
 METRICS = ("repeat_run_s", "jump_ratio", "action_corr", "action_lag", "action_slope", "action_error")
-MAX_RUNS = 8  # video files with more runs of consecutive episodes are not reordered (`_video_order`)
+MAX_STATES = 20000  # video files whose merge search has more states are not reordered (`_video_order`)
 SAMPLE_CAMERAS = 3
 SAMPLE_FRAMES = 6
 
@@ -1029,10 +1029,11 @@ def _video_order(root: Path, info: JsonObject, meta: pa.Table, raw: dict[int, tu
             files[(int(c), int(f))].append(Segment(int(e), float(a), float(b) - float(a)))
         for file, segments in files.items():
             segments.sort(key=lambda s: s.start)
-            found_runs = len(runs(segments))
-            if found_runs == 1:
+            found_runs = runs(segments)
+            if len(found_runs) == 1:
                 continue
-            if found_runs > MAX_RUNS:  # the merge search grows combinatorially: not tried
+            states = math.prod(len(r) + 1 for r in found_runs)
+            if states > MAX_STATES:  # the merge search grows combinatorially: not tried
                 summary["files_too_many_runs"] = summary.get("files_too_many_runs", 0) + 1
                 continue
             if not all(s.episode in raw for s in segments):

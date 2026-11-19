@@ -19,8 +19,21 @@ from pathlib import Path
 
 VERDICTS = ("ok", "mismatch", "unreadable")
 # Known limits of the check by dataset (prefix of `family/name`), published with the summary
+# (mismatch crops judged by eye, 2026-11-19: `docs/production.md`, the gripper check)
+EDGE = (
+    "jaws at the wrist image's edges, 'robotic claw' fallback segments the gripper body or the"
+    " held object: mismatch overstated"
+)
 LIMITS = {
     "agibot-world/g2-cohort-": "OmniPicker open-end silhouette limit: mismatch overstated",
+    "axis/sim-panda-cohort-01": "fingertips only at the wrist image's lower edge, 'robotic claw'"
+    " fallback segments the held object: mismatch overstated",
+    "molmobot/franka-15.15": "'robotic claw' fallback segments the whole gripper, drawn jaws"
+    " offset from the visible ones (wrist mount or jaw model): mismatch overstated",
+    "interndata-a1-sim/arx-lift-2": EDGE,
+    "interndata-a1-sim/agilex-split-aloha": EDGE,
+    "interndata-a1-sim/genie-1": EDGE,
+    "interndata-a1-sim/franka-b090d20bcf": EDGE,
 }
 
 

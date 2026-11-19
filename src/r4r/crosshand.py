@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
     from r4r.checks.scene import Scene, View
+    from r4r.crossworld import WorldConfig
 
 WIDTH = 512  # pixel figures (gates, residuals) are at this image width
 
@@ -83,14 +84,27 @@ class CrossConfig:
     min_coverage: float = 0.3
     min_observations: int = 20
     mode: str = "flag"  # flagged episodes: keep the correction ("flag") or write none ("skip")
+    # "local": the windowed correction above (one tracking world); "worlds": each hand in its own
+    # world, placed over time from bearings of the other gripper's jaws (`r4r.crossworld`)
+    placement: str = "local"
+    worlds: WorldConfig | None = None
+    # Wrist camera per hand when the camera is not named as its hand ("worlds")
+    cameras: tuple[str, ...] = ()
+    # Static own-gripper masks per camera (PNG, priors-relative; "worlds")
+    own_masks: tuple[tuple[str, str], ...] = ()
     note: str = ""
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> CrossConfig:
         fields = dict(raw)
-        if "meshes" in fields:
-            fields["meshes"] = tuple(sorted(dict(fields["meshes"]).items()))  # type: ignore[arg-type]
-        for key in ("hands", "sigma"):
+        for key in ("meshes", "own_masks"):
+            if key in fields:
+                fields[key] = tuple(sorted(dict(fields[key]).items()))  # type: ignore[arg-type]
+        if "worlds" in fields:
+            from r4r.crossworld import WorldConfig
+
+            fields["worlds"] = WorldConfig.parse(dict(fields["worlds"]))  # type: ignore[arg-type]
+        for key in ("hands", "sigma", "cameras"):
             if key in fields:
                 fields[key] = tuple(fields[key])  # type: ignore[arg-type]
         return cls(**fields)  # type: ignore[arg-type]
@@ -689,6 +703,50 @@ def apply(part: pa.Table, theta: np.ndarray, hand: str) -> pa.Table:
     return part
 
 
+def _own_masks(config: CrossConfig) -> dict[str, np.ndarray]:
+    import cv2
+
+    from r4r.data.priors import PRIORS
+
+    return {c: cv2.imread(str(PRIORS / rel), cv2.IMREAD_GRAYSCALE) > 0 for c, rel in config.own_masks}
+
+
+def _place_worlds(
+    scene: Scene,
+    part: pa.Table,
+    root: Path,
+    segmenter: Segmenter,
+    config: CrossConfig,
+    statics: dict[str, np.ndarray],
+    clock: dict[str, float],
+    record: dict[str, object],
+    began: float,
+) -> pa.Table:
+    """One episode of `placement: "worlds"` (`r4r.crossworld`): the second hand's columns moved
+    by the placement, the statistics recorded."""
+
+    from r4r.crossworld import WorldConfig, apply as move, episode
+
+    cameras = config.cameras or config.hands
+    matrices, stats = episode(
+        scene,
+        root,
+        segmenter,
+        (cameras[0], cameras[1]),
+        (config.hands[0], config.hands[1]),
+        config.worlds or WorldConfig(),
+        statics,
+        clock,
+    )
+    apply_it = matrices is not None and not (stats["flagged"] and config.mode == "skip")
+    if apply_it:
+        part = move(part, matrices, config.hands[1], cameras[1])  # type: ignore[assignment]
+    stats["applied"] = bool(apply_it)
+    stats["seconds"] = round(time.perf_counter() - began, 2)
+    record["crosshand"] = stats
+    return part
+
+
 def correct_shard(
     dataset: str, root: Path, path: Path, config: CrossConfig, threads: int = 1
 ) -> dict[str, float]:
@@ -707,6 +765,7 @@ def correct_shard(
     if records and all("crosshand" in r for r in records):
         return {}
     segmenter = Segmenter(PRIORS / config.model, threads)
+    statics = _own_masks(config)
     table = pq.read_table(path)
     layout_json = json.loads((pq.read_schema(path).metadata or {})[LAYOUT_KEY])
     index = np.array(table.column("episode_index").to_pylist())
@@ -734,8 +793,12 @@ def correct_shard(
             record["crosshand"] = {"skipped": f"no scene: {error}"[:200]}
             parts.append(part)
             continue
-        if first not in scene.views or second not in scene.views:
+        if not all(c in scene.views for c in config.cameras or (first, second)):
             record["crosshand"] = {"skipped": "a wrist camera is not calibrated"}
+            parts.append(part)
+            continue
+        if config.placement == "worlds":
+            part = _place_worlds(scene, part, root, segmenter, config, statics, clock, record, began)
             parts.append(part)
             continue
         scene = _with_meshes(scene, root, config)

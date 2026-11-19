@@ -62,12 +62,13 @@ class WorldConfig:
     min_yellow: int = 6
     jaw_area: float = 0.0030  # m², the visible jaw plates (depth of the RANSAC samples)
     jump: float = 1e9  # knot steps past this many sigmas of the walk are down-weighted (Huber)
-    repair: int = 0  # rounds of re-initialising windows the curve leaves unexplained
+    repair: int = 3  # rounds of re-initialising windows the curve leaves unexplained
     gap: int = 90
     flag_split_px: float = 20.0
     min_coverage: float = 0.5
     min_inlier_share: float = 0.5
     min_observations: int = 15
+    max_unexplained: float = 0.5
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> WorldConfig:
@@ -473,6 +474,21 @@ def split_px(
     return float(np.nanmedian(d) * 512 / width) if np.isfinite(d).any() else float("nan")
 
 
+def _unexplained(o: Bearings, errors: np.ndarray, length: int, config: WorldConfig) -> float:
+    """The largest share of observed timesteps the curve leaves unexplained in any window
+    (windows with fewer than 5 such timesteps count 0)."""
+
+    half = config.window // 2
+    worst = 0.0
+    for s in range(0, max(1, length - half), half):
+        sel = (o.t >= s) & (o.t < s + config.window)
+        steps = len(set(zip(o.hand[sel].tolist(), o.t[sel].tolist(), strict=True)))
+        good = _inlier_steps(o.take(np.flatnonzero(sel)), errors[sel], config.inlier_deg)
+        if steps - good >= 5:
+            worst = max(worst, (steps - good) / steps)
+    return worst
+
+
 def coverage(o: Bearings, keep: np.ndarray, length: int, gap: int) -> float:
     steps = np.unique(o.t[keep])
     if not len(steps):
@@ -499,8 +515,10 @@ def statistics(
     share = inliers / max(observed, 1)
     cover = coverage(o, keep, length, config.gap)
     split = split_px(scene, o, curve, config, cameras, tcp, keep) if curve is not None else float("nan")
+    unexplained = _unexplained(o, errors, length, config)
     flagged = (
         curve is None
+        or unexplained > config.max_unexplained
         or inliers < config.min_observations
         or not np.isfinite(split)
         or split > config.flag_split_px
@@ -516,6 +534,7 @@ def statistics(
         "res_deg": round(float(np.median(errors[keep])), 2) if keep.any() else None,
         "coverage": round(cover, 3),
         "split_px": round(split, 2) if np.isfinite(split) else None,
+        "unexplained": round(unexplained, 3),
         "flagged": bool(flagged),
     }
     if curve is not None:
@@ -523,3 +542,87 @@ def statistics(
         out["max_step_deg"] = round(float(np.degrees(np.linalg.norm(steps[:, :3], axis=1)).max()), 2)
         out["max_step_cm"] = round(float(np.linalg.norm(steps[:, 3:], axis=1).max() * 100), 2)
     return out
+
+
+# Shard --------------------------------------------------------------------------------------
+
+
+def own_region(scene: Scene, camera: str, hand: str, t: int, shape: tuple[int, int], static: np.ndarray | None) -> np.ndarray:
+    """The own gripper's pixels: the stored static mask (dilated) and the drawn own gripper."""
+
+    import cv2
+
+    from r4r.crosshand import convex_parts, draw
+
+    drawn = draw(scene, scene.views[camera], t, convex_parts(scene, hand, 12), 1.0, shape)
+    own = cv2.dilate(drawn.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    if static is not None:
+        resized = cv2.resize(static.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
+        own |= cv2.dilate(resized, np.ones((11, 11), np.uint8)) > 0
+    return own
+
+
+def episode(
+    scene: Scene,
+    root: object,
+    segmenter: object,
+    cameras: tuple[str, str],
+    hands: tuple[str, str],
+    config: WorldConfig,
+    statics: dict[str, np.ndarray],
+    clock: dict[str, float],
+) -> tuple[np.ndarray | None, dict[str, object]]:
+    """world0_from_world1 [T, 4, 4] for one episode (None when nothing was placed) and its
+    statistics (module doc)."""
+
+    from r4r.data.lerobot import keyframes
+
+    length = len(scene.frames)
+    parts = []
+    for i, camera in enumerate(cameras):
+        view = scene.views[camera]
+        steps = [t for t in range(config.stride, length - 1, config.stride) if view.calibrated(t)]
+        if not steps:
+            continue
+        began = time.perf_counter()
+        frames = keyframes(root, scene.episode, [int(scene.frames[t]) for t in steps], [camera])[camera]
+        frames = frames.permute(0, 2, 3, 1).numpy()
+        clock["decode"] = clock.get("decode", 0.0) + time.perf_counter() - began
+        began = time.perf_counter()
+        probability = segmenter(frames)  # type: ignore[operator]
+        clock["segment"] = clock.get("segment", 0.0) + time.perf_counter() - began
+        began = time.perf_counter()
+        own = own_region(scene, camera, hands[i], steps[0], frames.shape[1:3], statics.get(camera))
+        parts.append(bearings(scene, camera, cameras[1 - i], i, steps, frames, probability, own, config))
+        clock["bearings"] = clock.get("bearings", 0.0) + time.perf_counter() - began
+    o = Bearings.join(parts)
+    began = time.perf_counter()
+    focal = float(np.nanmedian([scene.views[cameras[0]].intrinsics[t][0, 0] for t in range(min(length, 10))]))
+    curve, errors = place(o, length, focal, config) if len(o) >= 3 else (None, np.full(len(o), np.inf))
+    names = list(scene.body_names)
+    tcp = {i: scene.world_from_body[:, names.index(f"{h}_tcp"), :3, 3] for i, h in enumerate(hands)}
+    stats = statistics(scene, o, curve, errors, config, cameras, tcp)
+    clock["place"] = clock.get("place", 0.0) + time.perf_counter() - began
+    return (None if curve is None else curve.matrices()), stats
+
+
+def apply(part: object, matrices: np.ndarray, hand: str, camera: str) -> object:
+    """The episode's rows with the second hand's camera, `ee` and base poses and fingertips moved
+    by world0_from_world1 `matrices` [T, 4, 4]."""
+
+    from r4r.checks.scene import _column
+    from r4r.crosshand import _fixed, _poses, _rows
+
+    columns: dict[str, np.ndarray] = {}
+    for name in (f"observation.camera.{camera}.pose", f"observation.ee.{hand}.pose", f"observation.base.{hand}.pose"):
+        if name in part.column_names:  # type: ignore[attr-defined]
+            columns[name] = _rows(matrices @ _poses(_column(part, name)))
+    tips = f"observation.ee.{hand}.fingertips"
+    if tips in part.column_names:  # type: ignore[attr-defined]
+        flat = _column(part, tips)
+        points = flat.reshape(len(flat), -1, 3)
+        columns[tips] = np.einsum("tij,tpj->tpi", matrices[:, :3, :3], points) + matrices[:, None, :3, 3]
+    for name, values in columns.items():
+        index = part.column_names.index(name)  # type: ignore[attr-defined]
+        part = part.set_column(index, name, _fixed(values, part.schema.field(name).type))  # type: ignore[attr-defined]
+    return part

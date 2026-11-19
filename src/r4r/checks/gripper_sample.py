@@ -33,6 +33,7 @@ LIMITS = {
     "interndata-a1-sim/arx-lift-2": EDGE,
     "interndata-a1-sim/agilex-split-aloha": EDGE,
     "interndata-a1-sim/genie-1": EDGE,
+    "interndata-a1-sim/franka-b090d20bcf": EDGE,
 }
 
 

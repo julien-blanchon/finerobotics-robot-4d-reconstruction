@@ -1259,12 +1259,48 @@ per-episode columns but `meta/info.json` `r4r.gripper_view` (counts per verdict 
 cohorts with "OmniPicker open-end silhouette limit: mismatch overstated";
 `docs/output-spec.md`). `--sample-rate 1` is the full pass below (per-episode columns), kept
 for a later decision (fewer frames, fp8). The samples are written under their own run names;
-the table and sidecar go to a root's next export via `post PRODUCE GRIPPER_RUN`:
+`jupiter/hf/gripper_samples.json` maps a dataset to its sample run, and every `post` of that
+dataset adds the run to its source runs (`--no-gripper-sample` leaves it out), so a root's next
+export publishes the summary without a changed command. To add a root: run its sample, then
+add its line to the file.
 
 ```bash
 R4R_SAM3_COMPILE=1 $H gripper PRODUCE_RUN --bundle ID --run gs-<root> --max-sample 5000  # rtx-pro-6000
-$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor a10g-small   # samples under ~1,500
+$H gripper PRODUCE_RUN --bundle ID --run gs-<root> --flavor t4-small   # samples under ~1,500
 ```
+
+**Samples run (2026-11-19, bundle `d587d09f71`, 672 px, 8 frames):** 16 roots, one job each,
+all completed; **$3.21** (running seconds x price, `r4r_hf.py cost gs-*`). Rate 1 % (at least
+100, at most 5,000 episodes: molmobot 0.34 %). Counts per episode-arm; "limit": the summary
+carries a known check limit (mismatch crops judged by eye, `r4r.checks.gripper_sample` `LIMITS`).
+
+| root | episodes checked (of) | ok | mismatch | unreadable | limit | flavour, s |
+|---|---|---|---|---|---|---|
+| agibot-world/g2-cohort-03 | 100 (264) | 3 | 197 | 0 | OmniPicker open end | t4-small, 495 |
+| axis/sim-panda-cohort-01 | 4,622 (462,121) | 1,177 | 2,816 | 629 | fingertips at the lower edge | rtx-pro-6000, 604 |
+| dexmimicgen/transport | 100 (1,029) | 1 | 1 | 198 | — | l4x1, 283 |
+| interndata-a1-sim/agilex-split-aloha | 2,028 (202,745) | 480 | 380 | 3,196 | edges / claw fallback | rtx-pro-6000, 556 |
+| interndata-a1-sim/arx-lift-2 | 2,362 (236,191) | 614 | 500 | 3,610 | edges / claw fallback | rtx-pro-6000, 613 |
+| interndata-a1-sim/franka-b090d20bcf | 472 (47,177) | 99 | 63 | 310 | edges / claw fallback | t4-small, 910 |
+| interndata-a1-sim/genie-1 | 507 (50,638) | 629 | 324 | 61 | edges / claw fallback | l4x1, 1,137 |
+| interndata-m1/franka-panda | 180 (17,978) | 177 | 2 | 1 | — | l4x1, 267 |
+| interndata-m1/franka-robotiq | 2,292 (229,167) | 2,243 | 45 | 4 | — | rtx-pro-6000, 382 |
+| molmoact2-yam/bimanual-yam | 323 (32,246) | 298 | 5 | 343 | — | l4x1, 749 |
+| molmobot/franka-15.15 | 5,000 (1,473,065) | 2,722 | 1,951 | 327 | claw fallback, jaws offset | rtx-pro-6000, 636 |
+| nvidia-kitchen-demos/panda-omron-mobile | 574 (57,350) | 13 | 1 | 560 | — | l4x1, 692 |
+| robocoin/lane04-galbot-g1 | 100 (5,452) | 147 | 53 | 0 | — | t4-small, 464 |
+| robocoin/lane102-galbot-g1 | 100 (3,551) | 160 | 3 | 37 | — | t4-small, 480 |
+| robocoin/lane105-galbot-g1 | 100 (2,776) | 5 | 9 | 186 | — | t4-small, 483 |
+| robomind/agilex-real | 100 (9,899) | 107 | 5 | 88 | — | l4x1, 295 |
+
+- franka-b090d20bcf: its 32 mismatch crops (4 episodes) show the drawn jaws on the visible ones
+  at the image's lower edge and the "robotic claw" fallback taking the held object or the arm:
+  the interndata-a1-sim edge limit, added.
+- lane04: the mismatch episode-arms do not have constant channels (value range median 0.65,
+  none below 1e-3, of 30); they agree with the audit's "closed off" (right closed error 77 mm),
+  a description issue, published without a limit.
+- Not yet in any export: each root's next `post` adds its summary (`meta/info.json`
+  `r4r.gripper_view`). Tables: `runs/gs-<root>/out/` in the bucket.
 
 The full pass (first decision, superseded): every published episode of a root with a calibrated
 wrist view carrying `r4r/ee/<arm>/gripper_view` and `aperture_reliable`; route: one `gripper`

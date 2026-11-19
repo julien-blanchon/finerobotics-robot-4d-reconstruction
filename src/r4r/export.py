@@ -45,6 +45,7 @@ import pyarrow.compute  # noqa: F401  (pa.compute)
 import pyarrow.parquet as pq
 
 from r4r import replay
+from r4r.checks.gripper_view import views_of
 from r4r.merge import (
     INTERNAL,
     QUANTILES,
@@ -188,10 +189,16 @@ class State:
                 table = table.filter(pa.compute.is_in(column, value_set=wanted))
             return table.to_pylist()
 
+        # The wrist-view gripper check (`r4r.checks.gripper_view`), when it was run: its column
+        # exists for every episode (null where not checked), in every worker alike
+        self.gripper_views: dict[int, dict[str, str]] | None = None
         for p in self.context["parts"]:
             directory = reconstruction / p["directory"]
             self.checks |= checks_of(rows(directory / "checks.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
+            if (directory / "gripper_view.parquet").exists():
+                found = views_of(rows(directory / "gripper_view.parquet"))
+                self.gripper_views = (self.gripper_views or {}) | found
         index = pq.read_table(reconstruction / INDEX)
         if wanted is not None:
             index = index.filter(
@@ -368,6 +375,7 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
                 state.verdicts.get(number),
                 model,
                 gripper_checked(root),
+                None if state.gripper_views is None else state.gripper_views.get(number, {}),
             )
             | params
         )

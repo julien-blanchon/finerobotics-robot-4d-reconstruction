@@ -295,7 +295,7 @@ Projected cost of every passing or close dataset, all episodes: **6,886 CPU-h, 3
 | interndata-a1-sim/franka-5c46641bda | passing, 527 | every camera recorded per episode or held at the simulator's placement; joints from the record | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.1 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
 | molmobot/rby1-door-opening | passing, 426 | every camera recorded per episode or held at the simulator's placement; joints from the record | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.1 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
 | robocasa365/datasets--composite | passing, 383 | every camera recorded per episode or held at the simulator's placement; joints from the record; joints from nvidia-kitchen's side table, **in scratch** | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.1 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
-| groot-x-embodiment-sim/panda-omron-base | passing, 273 | every camera recorded per episode or held at the simulator's placement; joints from the record; side cameras from upstream `cam_configs` per episode (66,854 of 70,469); the other 3,615 light (~35 CPU-s each) | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 12.9 / 0.00 | 253 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 5 fast/5 light, 10 fallback key; vs main: identical (float32 rounding) | **automatic** |
+| groot-x-embodiment-sim/panda-omron-base | passing, 273 | every camera recorded per episode or held at the simulator's placement; joints from the record; side cameras solved light per episode (~35 CPU-s each; the upstream `cam_configs` table was removed 2026-11-19: GR00T re-rendered with its own camera randomisation) | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 12.9 / 0.00 | 253 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 5 fast/5 light, 10 fallback key; vs main: identical (float32 rounding) | **automatic** |
 | groot-x-embodiment-sim/r1-pro--88b805276a6ee956 | passing, 254 | every camera recorded per episode or held at the simulator's placement; joints from the record | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.8 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
 | molmobot/rby1-open | passing, 189 | every camera recorded per episode or held at the simulator's placement; joints from the record | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.1 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
 | interndata-a1-sim/genie-1 | passing, 174 | every camera recorded per episode or held at the simulator's placement; joints from the record | none needed (per-episode records, or one setup) | reconstruct only (fast route; no check on simulated data) | 0.1 / 0.00 | 1 / 0.0 | none needed (simulation ground truth) | none | 10 eps, 10 fast; vs main: identical (float32 rounding) | **automatic** |
@@ -1133,3 +1133,82 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 - **Per-dataset keying tools in scratch** (fineart background assignment, dual-franka keys,
   language-table labels, LingYu head fits, Kuavo offsets): the delivered episodes are all keyed;
   new episodes would need them ported.
+
+## Gripper opening audit (2026-11-19)
+
+Every passing or close root with a calibrated wrist view, ~10 episodes × ~20 frames (closed, open,
+grasp) and 4 dense windows (lag): the published opening against the jaws SAM 3 finds in the wrist
+view, as the description's opening at the best-matching drawn jaws (`experiments/gripper/`).
+Method, caveats (the visual metric is model-based: ±15 mm where the jaw silhouette or the wrist
+mount is off), the grasp convention and the per-episode flag's precision:
+[`experiments/gripper-audit/README.md`](../experiments/gripper-audit/README.md); per arm with
+correlation, lag and readability: [`table.md`](../experiments/gripper-audit/table.md); roots to
+re-export: [`CHANGED.md`](../experiments/gripper-audit/CHANGED.md). Rows by hours (the ledger's or
+status'; 0 when neither lists the root). Spec: vendor maximum opening (sources in
+`experiments/gripper/table.py`). "published open / closed": the published opening at the state's
+open / closed plateau; "err": median |published − observed| at the closed / mid / open level.
+"grasp channel": `command` when at the closed plateau the jaws are seen ≥ 15 mm open in a quarter
+of the frames (the channel reads closed on an object). Verdict before the fixes; `fixed` rows give
+the held-out numbers after.
+
+| root | h | gripper | spec mm | arms: published open/closed mm | arms: err closed/mid/open mm | grasp channel | verdict |
+|---|---|---|---|---|---|---|---|
+| agibot-world/g1-cohort-04 | 2,620 | omnipicker | 120 | left 128 / 0; right 129 / 3 | left 4 / 34 / 21; right 3 / 20 / 18 | measured/empty | ok |
+| fetchman/fetchman-data | 1,445 | dex1 | 90 | arm 94 / 10 | arm 7 / 10 / 2 | measured/empty | ok |
+| agibot-world/g2-cohort-02 | 198 | omnipicker_g2 | 120 | left 129 / 0; right 129 / 0 | left 1 / 14 / 22; right 3 / 7 / 22 | measured/empty | ok |
+| full-folding/full_folding | 131 | openarm_left_ee_base_link | 88 | left 1 / 1; right 0 / 0 (before the fix) | left 133 / 19 / 294; right 0 / 24 / 46 | — | right fixed (value was 0 in every frame); left flagged: the left wrist view's drawn jaws do not overlap the real ones (mount / jaw model) |
+| kai0/task_c--base | 61 | arx_x5 | — | left 88 / 1; right 67 / 0 | left 1 / 22 / 32; right 1 / 40 / 41 | — | unreadable (jaws mostly out of view or not segmented) |
+| robotwin-unified/robotwin_unified | 56 | arx_x5 | — | left 89 / 0; right 89 / 0 | left 6 / 62 / 4; right 6 / 64 / 3 | — | unreadable (jaws mostly out of view or not segmented) |
+| robocoin/lane04-galbot-g1 | 48 | left_gripper_base_link | — | left 112 / 13; right 112 / 15 | left 18 / — / 7; right 77 / — / 7 | command, measured/empty | flagged: closed off |
+| rw-rl/r1lite-spray-bottle-head-install | 44 | galaxea_r1_lite | 100 | left 100 / 11; right 100 / 6 | left 4 / 3 / 2; right 4 / 4 / 19 | command, measured/empty | ok |
+| kai0/task_b--base | 42 | piper | 70 | left 76 / 4; right 94 / 3 | left 3 / 16 / 61; right 3 / — / 13 | — | unreadable (jaws mostly out of view or not segmented) |
+| rw-rl/r1lite-shelf-restock-from-cart | 33 | galaxea_r1_lite | 100 | left 99 / 3; right 100 / 18 | left 35 / 2 / 18; right 1 / 4 / 18 | measured/empty | flagged: closed off |
+| rw-rl/r1lite-tissue-box-replace | 33 | galaxea_r1_lite | 100 | left 100 / 3; right 100 / 4 | left 9 / 8 / 15; right 9 / 9 / 17 | measured/empty | ok |
+| kai0/task_a--advantage | 31 | piper | 70 | left —; right 1 / 1 | left 13 / 14 / 13; right 1 / 17 / 13 | — | ok |
+| kai0/task_a--base | 31 | piper | 70 | left —; right 1 / 1 | left 13 / 14 / 13; right 1 / 17 / 13 | — | ok |
+| rw-rl/r1lite-scan-item-to-bag | 30 | galaxea_r1_lite | 100 | left 102 / 4; right 100 / 4 | left 9 / — / 16; right 37 / 3 / 6 | measured/empty | flagged: closed off |
+| rw-rl/r1lite-plug-charger-to-power-strip | 25 | galaxea_r1_lite | 100 | left 100 / 36; right 100 / 4 | left 42 / 5 / 18; right 11 / 5 / 18 | measured/empty | flagged: closed off |
+| kai0/task_a--dagger | 22 | piper | 70 | left 76 / 76; right 66 / 1 | left 5 / 13 / 11; right 3 / 6 / 6 | measured/empty | ok |
+| robocoin/lane22-galbot-g1 | 19 | left_gripper_base_link | — | left 125 / 0; right 125 / 0 | left 0 / 13 / 6; right 0 / 25 / 13 | measured/empty | ok |
+| kai0/task_b--dagger | 13 | piper | 70 | left 66 / 1; right 66 / 1 | left 1 / 3 / 5; right 1 / 7 / 10 | command, measured/empty | ok |
+| kai0/task_c--dagger | 12 | arx_x5 | — | left 86 / 86; right 87 / 0 | left — / 8 / 20; right 0 / — / 19 | — | unreadable (jaws mostly out of view or not segmented) |
+| dexmimicgen/transport | 6 | franka_hand | 80 | left 80 / 80; right 80 / 80 | left — / — / 12; right — / — / 6 | — | flagged: low corr |
+| agibot-world/g2-cohort-03 | 6 | omnipicker_g2 | 120 | left 129 / 0; right 129 / 0 | left 123 / 60 / 146; right 129 / 62 / 146 | command | fixed (after: corr 0.96, err 13.0/12.4/22.3 mm); before: inverted, lag 30, closed off |
+| robocoin/lane24-galbot-g1 | 2 | left_gripper_base_link | — | left 119 / 0; right 119 / 119 | left 0 / — / 6; right 119 / — / 2 | command, measured/empty | flagged: low corr, lag -9 |
+| abc-130k/abc-640x480 | 0 | yam | 95 | left 78 / 1; right 0 / 0 | left 2 / 24 / 17; right 1 / 27 / 22 | measured/empty | flagged: open 78 vs spec 95 |
+| abc-130k/abc-848x480 | 0 | yam | 95 | left 78 / 0; right 78 / 0 | left 3 / 19 / 32; right 4 / 12 / 25 | measured/empty | flagged: open 78 vs spec 95 |
+| agibot-world/g2-cohort-01 | 0 | omnipicker_g2 | 120 | left 129 / 0; right 129 / 0 | left 1 / 57 / 22; right 0 / 13 / 22 | measured/empty | ok |
+| airoa-moma-5k/airoa-moma-5k | 0 | hsr | 125 | arm — | arm 0 / 23 / 6 | — | unreadable (jaws mostly out of view or not segmented) |
+| daimon-infinity/dual-ugripper | 0 | left_tcp | — | left —; right 75 / 18 | left 10 / 14 / 103; right 28 / 32 / 122 | measured/empty | flagged: low corr, lag 30, closed off |
+| daimon-infinity/ugripper-left | 0 | tcp | — | arm 1 / 1 | arm 35 / — / — | — | unreadable (jaws mostly out of view or not segmented) |
+| daimon-infinity/ugripper-right | 0 | tcp | — | arm 83 / 32 | arm 39 / 32 / — | measured/empty | flagged: low corr, closed off |
+| fineart/fineart | 0 | trossen_wxai | 80 | left —; right 46 / 46 | left —; right — / — / 0 | — | unreadable |
+| lingyu/fold_airplane_box | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 6 / 25 / 8; right 15 / 23 / 13 | command, measured/empty | flagged: closed off |
+| lingyu/fold_socks | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 6 / 31 / 13; right 11 / 18 / 2 | command, measured/empty | flagged: closed off |
+| lingyu/fold_towel_into_box | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 6 / 20 / 3; right 11 / 23 / 7 | measured/empty | flagged: closed off |
+| lingyu/insert_shape_blocks | 0 | lg_base_link | — | left 80 / 12; right 87 / 8 | left 3 / 9 / 8; right 22 / 9 / 5 | measured/empty | flagged: closed off |
+| lingyu/place_apple_on_plate | 0 | lg_base_link | — | left 87 / 62; right 87 / 57 | left — / 4 / 2; right — / 18 / 1 | measured/empty | flagged: low corr, lag -30 |
+| lingyu/place_fruits_on_plates | 0 | lg_base_link | — | left 86 / 28; right 87 / 27 | left — / 2 / 5; right 30 / 23 / 7 | measured/empty | flagged: closed off |
+| lingyu/place_medal_in_box | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 6 / 2 / 3; right 11 / 23 / 6 | command, measured/empty | flagged: closed off |
+| lingyu/put_tennis_ball_in_bucket | 0 | lg_base_link | — | left 87 / 62; right 87 / 0 | left — / 10 / 7; right 10 / 7 / 24 | measured/empty | ok |
+| lingyu/sort_blocks_by_print | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 5 / 15 / 2; right 15 / 20 / 3 | command, measured/empty | flagged: closed off |
+| lingyu/sort_desk_items | 0 | lg_base_link | — | left 87 / 0; right 87 / 0 | left 6 / 14 / 12; right 15 / 19 / 7 | command, measured/empty | flagged: closed off |
+| lingyu/stack_jenga_tower_7layers | 0 | lg_base_link | — | left 87 / 46; right 87 / 45 | left — / 16 / 15; right — / 10 / 26 | measured/empty | ok |
+| lingyu/stack_jenga_tower_9layers | 0 | lg_base_link | — | left 87 / 0; right 0 / 0 | left 6 / 7 / 1; right 46 / 24 / 2 | measured/empty | flagged: closed off |
+| molmoact2-yam/bimanual-yam | 0 | yam | 95 | left 94 / 4; right 94 / 1 | left 5 / 2 / 3; right 4 / 6 / 5 | command, measured/empty | ok |
+| openneodata/arx5 | 0 | arx_x5 | — | left 74 / 0; right 0 / 0 | left 5 / 21 / 12; right 6 / 16 / 55 | measured/empty | ok |
+| primebot-challenge/official_data--robot_data--fold_cloth_batch2_train | 0 | left_wrist_pitch_link | — | left 40 / 0; right 40 / 0 | left 0 / 14 / 4; right 3 / 4 / 6 | measured/empty | ok |
+| primebot-challenge/official_data--robot_data--full_task_batch1_train | 0 | left_wrist_pitch_link | — | left 40 / 0; right 40 / 0 | left 1 / 8 / 1; right 0 / 5 / 2 | command, measured/empty | ok |
+| primebot-challenge/official_data--robot_data--partial_task_batch3_train | 0 | left_wrist_pitch_link | — | left 40 / 0; right 40 / 0 | left 2 / 2 / 5; right 6 / 4 / 8 | measured/empty | ok |
+| primebot-challenge/official_data--robot_data--partial_task_batch4_train | 0 | left_wrist_pitch_link | — | left 40 / 0; right 40 / 0 | left 3 / 21 / 4; right 6 / 2 / 8 | measured/empty | ok |
+| realsource-world/realsource-world | 0 | rs02_tool | — | left 103 / 0; right 103 / 0 | left 77 / 10 / 33; right 8 / 16 / 6 | measured/empty | flagged: inverted, closed off |
+| robocoin/lane02-agilex-cobot-magic | 0 | piper | 70 | left 76 / 76; right 84 / 0 | left — / 10 / 8; right 2 / 4 / 3 | measured/empty | flagged: open 84 vs spec 70 |
+| robocoin/lane102-galbot-g1 | 0 | left_gripper_base_link | — | left 125 / 0; right 125 / 0 | left 0 / 23 / 5; right 0 / 13 / 5 | measured/empty | ok |
+| robocoin/lane103-aloha | 0 | piper | 70 | left 69 / 69; right 0 / 0 | left 0 / 5 / 20; right 0 / — / 20 | — | unreadable (jaws mostly out of view or not segmented) |
+| robocoin/lane104-agilex-cobot-magic | 0 | piper | 70 | left 70 / 0; right 70 / 0 | left 36 / 16 / 14; right — / 15 / 20 | command | flagged: low corr |
+| robocoin/lane105-galbot-g1 | 0 | left_gripper_base_link | — | left 125 / 125; right 125 / 1 | left 60 / — / 5; right 2 / — / 19 | — | unreadable (jaws mostly out of view or not segmented) |
+| robocoin/lane108-galbot-g1 | 0 | left_gripper_base_link | — | left 119 / 0; right 119 / 0 | left 1 / — / 4; right 6 / — / 4 | command, measured/empty | fixed (after: corr 0.91, err 1.3/None/2.6 mm); before: low corr, lag -16 |
+| robomind2/agilex-5b28c0d50bec | 0 | piper | 70 | left 67 / 16; right 64 / 20 | left 4 / 4 / 38; right 0 / 14 / 12 | command, measured/empty | ok |
+| robomind2/dual-franka-real-all-tasks | 0 | robotiq_2f85 | 85 | left 9 / 9; right — | left — / 3 / —; right — | — | unreadable (jaws mostly out of view or not segmented) |
+| robomind/agilex-real | 0 | arx_x5 | — | left 77 / 0; right 0 / 0 | left 2 / 29 / 29; right 3 / 29 / 18 | measured/empty | ok |
+| xvla-soft-fold/xvla-soft-fold | 0 | piper | 70 | left —; right 56 / 56 | left 1 / 2 / 2; right 1 / 2 / 1 | — | unreadable (jaws mostly out of view or not segmented) |

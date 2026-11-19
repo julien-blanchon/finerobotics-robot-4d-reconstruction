@@ -102,12 +102,16 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     layout = _union(parts, models)
     checks: dict[int, JsonObject] = {}
     verdicts: dict[int, JsonObject] = {}
+    views: dict[int, dict[str, str]] | None = None
     for part in parts:
         checks |= _checks(part.shards[0].parent)
         verdicts |= _verdicts(part.shards[0].parent)
+        found = _gripper_views(part.shards[0].parent)
+        if found is not None:
+            views = (views or {}) | found
     episodes, sample, checked = _write_data(
         root, info, parts, part_of, selection, layout, models, robot_json, partial,
-        checks, verdicts, config,
+        checks, verdicts, config, views,
     )  # fmt: skip
     features = _features(info, layout)
     failed = sum(1 for e in selection if "error" in records.get(e, {"error": 1}))
@@ -220,6 +224,18 @@ def _verdicts(directory: Path) -> dict[int, JsonObject]:
     if not path.exists():
         return {}
     return verdicts_of(pq.read_table(path).to_pylist())
+
+
+def _gripper_views(directory: Path) -> dict[int, dict[str, str]] | None:
+    """Per source episode, per arm, the wrist-view gripper check's verdict
+    (`directory/gripper_view.parquet`, `r4r.checks.gripper_view`); None without the file."""
+
+    from r4r.checks.gripper_view import views_of
+
+    path = directory / "gripper_view.parquet"
+    if not path.exists():
+        return None
+    return views_of(pq.read_table(path).to_pylist())
 
 
 def verdicts_of(table_rows: list[dict]) -> dict[int, JsonObject]:
@@ -457,6 +473,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             "aperture": "gripper"
             if parallel
             else ("thumb-index" if {"thumb", "index"} <= set(tips) else None),
+            "opening_source": priors.gripper_source if parallel else None,
             "actuation": None
             if e.actuation is None
             else {"feature": tables.resolve(e.actuation.feature), "index": e.actuation.index},
@@ -824,6 +841,7 @@ def _write_data(
     checks: dict[int, JsonObject],
     verdicts: dict[int, JsonObject],
     config: MergeConfig,
+    views: dict[int, dict[str, str]] | None = None,
 ) -> tuple[pa.Table, dict[str, list[np.ndarray]], tuple[float, float]]:
     """Data files and `meta/episodes` (module doc); also a sample of r4r's values for the
     statistics and the largest replay-vs-reconstruction difference (m, rad)."""
@@ -902,8 +920,9 @@ def _write_data(
                 "r4r/group": group,
             }
             | _quality(
-                record, source, checks.get(source), verdicts.get(source), model, gripper_check
-            )
+                record, source, checks.get(source), verdicts.get(source), model, gripper_check,
+                None if views is None else views.get(source, {}),
+            )  # fmt: skip
             | params
         )
         total += count
@@ -1003,9 +1022,12 @@ def _quality(
     verdicts: JsonObject | None,
     model: _Model,
     gripper_check: bool = False,
+    gripper_view: dict[str, str] | None = None,
 ) -> JsonObject:
     """The episode's `r4r/*` quality columns (spec 'Per-episode columns'); `gripper_check`: the
-    dataset's priors ask for the gripper channel check (`r4r/ee/<arm>/gripper_fault`)."""
+    dataset's priors ask for the gripper channel check (`r4r/ee/<arm>/gripper_fault`);
+    `gripper_view`: the wrist-view gripper check's verdict per arm (`r4r.checks.gripper_view`,
+    `r4r/ee/<arm>/gripper_view`), None when the reconstruction has none."""
 
     px = next(
         (record[k] for k in ("median_px", "light_px", "check_after_px", "check_px") if k in record),
@@ -1037,7 +1059,23 @@ def _quality(
     if gripper_check:
         faults = record.get("gripper_faults") or {}
         out |= {f"r4r/ee/{arm}/gripper_fault": faults.get(arm) for arm in model.effectors}
+    if gripper_view is not None:
+        out |= {f"r4r/ee/{arm}/gripper_view": gripper_view.get(arm) for arm in model.effectors}
+        faults = record.get("gripper_faults") or {}
+        out |= {
+            f"r4r/ee/{arm}/aperture_reliable": aperture_reliable(gripper_view.get(arm), faults.get(arm))
+            for arm in model.effectors
+        }
     return out
+
+
+def aperture_reliable(view: str | None, fault: str | None) -> bool | None:
+    """Whether an episode's published opening follows the visible jaws: False with a channel
+    fault or a wrist-view `mismatch`, True when the wrist view agrees (`ok`), None unknown."""
+
+    if fault is not None or view == "mismatch":
+        return False
+    return True if view == "ok" else None
 
 
 def _float(value: object) -> float | None:

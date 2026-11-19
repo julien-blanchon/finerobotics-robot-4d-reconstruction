@@ -103,6 +103,9 @@ class Options:
     check: str = "camera"
     batch: int = 50
     limit: int = 0
+    # A route waiting for a decision: the stage does nothing (the camera stays as the priors
+    # leave it); the Galbot lane04/108/105 heads (`priors/onboarding/galbot__g1.md`)
+    held: bool = False
     note: str = ""
 
     @classmethod
@@ -132,6 +135,9 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     from r4r.produce import _locked
 
     o = Options.parse(options)
+    if o.held:
+        print(f"setup episode_mount {o.camera}: held (`held` in the stage options), nothing done")
+        return
     todo = sil.untried(context.root, o.camera, context.episodes)[: o.limit or None]
     print(f"setup episode_mount {o.camera}: {len(todo)} episodes to fit")
     for start in range(0, len(todo), o.batch):

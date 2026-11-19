@@ -145,7 +145,8 @@ def _pairs(tiles: list[np.ndarray], out: Path, prefix: str) -> None:
 
 
 def _what(t: dict) -> str:
-    return f"{t['key']}: {t['camera']}, {t['arm']} arm tip"
+    # `what`: the target's point when it is not the fingertip (e.g. `gripper base`)
+    return f"{t['key']}: {t['camera']}, {t['arm']} arm {t.get('what', 'tip')}"
 
 
 def pass1(targets: list[dict], dataset: str, out: Path) -> None:

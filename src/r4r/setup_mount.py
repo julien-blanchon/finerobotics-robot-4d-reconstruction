@@ -225,7 +225,9 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
     selection.write_text(json.dumps(chosen))
     began = time.perf_counter()
     sam3 = os.environ.get("R4R_SAM3_PYTHON", "")
-    if chosen:
+    # Masks a GPU pass already wrote (`r4r produce --masks DIR`) are read, not computed again:
+    # a CPU machine without the SAM 3 environment then only fits
+    if any(not (masks / f"{key}.npz").exists() for key in chosen):
         context.gpu(
             ["segment", context.dataset, o.camera, str(selection), str(masks)]
             + ["--prompt", o.prompt]

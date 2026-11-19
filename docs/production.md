@@ -724,6 +724,33 @@ which compiles: see 'SAM 3 engine' below).
   job's `result.json`, `util.jsonl`, `rows.parquet`; the local benchmarks):
   `archives/hands-cost-2026-11-18.tar`.
 
+**Full pass (2026-11-19).** rtx-pro-6000, `R4R_SAM3_FP8=1`, 336 px, batch 128, bundle from main
+b5d40aa + `--mirror` (bucket `finerobotics/r4r-prod`, run `hyhands-full-a720`). Pilots on
+3,000 contiguous episodes per job (seconds of the SAM 3 pass, after install, load and compile):
+
+| decode | threads | frames/s | decode wait s | GPU util | $ / 1k episodes (the pass, download included) |
+|---|---|---|---|---|---|
+| mount | 192 | 100 | 188 | 21 % | 0.061 |
+| mount | 92 (the default, `4 × cores`) | 116 | 156 | 23 % | 0.053 |
+| mount | 32 | 166 | 94 | 34 % | 0.037 |
+| mount | 16 | 229 | 54 | 45 % | 0.027 |
+| mount | 8 | 217 | 60 | 41 % | 0.028 |
+| **`--mirror`** (4.2 GB in 15 s), 16 threads | 16 | **470** | 1 | 94 % | **0.017** |
+
+- Seeking through the mount is latency-bound and gets *slower* with more threads (more opens of
+  the same files): the 358 frames/s measured on 600 episodes was not reached on 3,000. `--mirror`
+  (`job.py` `mirror`: the slice's cam_high videos and data files downloaded whole, ~390 MB/s,
+  then read locally) makes the pass GPU-bound; rows identical to the mount's (6,000 episodes:
+  same verdicts, same pairs, rotations equal).
+- **Full run:** 250,533 episodes, 6 jobs (41,756 each: mirror 65 GB in 170 s, SAM 3 708 s of
+  which 6 s waiting, solve 16 s on 23 cores), ~1,045 s each, launch to last job done ~19 min:
+  **1.74 machine-h, $4.78** ($0.019 per 1k episodes, $2.39 per 1M frames with the downloads and
+  installs). Pilots $1.70 (7 jobs). Every episode has a row: **234,253 pass** the gate (93.5 %,
+  89 to 94 % per tenth of the index), 16,280 keep cam_high NaN (9,269 with < 12 matched hands,
+  7,011 over the 14 px residual). Against the 85 earlier rows: 84 of 85 verdicts agree,
+  rotations 0.36 deg apart (median; p90 0.83, max 2.0: the 336 px fp8 engine against the 1,008 px
+  pipeline), episode 55461 now fails (2 matched hands).
+
 ### SAM 3 engine: frames per dollar (`r4r.sam3_engine`, 2026-11-18)
 
 One SAM 3 batch engine for every stage that segments frames by a text prompt:

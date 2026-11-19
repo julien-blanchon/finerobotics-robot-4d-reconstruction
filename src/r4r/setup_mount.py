@@ -68,11 +68,11 @@ class Options:
     bodies: str = r"^(left|right)_(arm|gripper|wrist)"
     prompt: str = "robot arm"
     frames: int = 10
-    starts: int = 16
+    starts: int = 6
     jitter_deg: float = 4.0
-    steps: int = 120
+    steps: int = 60
     translation: float = 0.0  # prior std of the shift (m); 0: rotation only
-    points: int = 1600
+    points: int = 1000
     samples: int = 150
     # Mask parts farther than this (px at 512 wide) from the robot drawn at the start are left
     # out (other robots in the view); 0: every part kept

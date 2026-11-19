@@ -86,13 +86,18 @@ class Options:
     # (metres, degrees, count): `count` candidates jittered that far around the seeds, added to
     # them before `screen` (a setup unlike every calibrated one: a camera much nearer the arm)
     wide: tuple[float, float, int] = ()  # type: ignore[assignment]
+    # (count, nearest m, farthest m): `count` look-at candidates around the robot's moving end
+    # (`lookat_seeds`), added to the seeds before `screen`; with `seeds` empty, the only ones
+    lookat: tuple[int, float, float] = ()  # type: ignore[assignment]
+    focal: float = 0.0  # >0: the focal held (px at the video size) instead of the priors'
     note: str = ""  # documentation only
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
         values = dict(raw)
-        if "wide" in values:
-            values["wide"] = tuple(values["wide"])  # type: ignore[arg-type]
+        for key in ("wide", "lookat"):
+            if key in values:
+                values[key] = tuple(values[key])  # type: ignore[arg-type]
         if "moving" in values:
             values["moving"] = tuple(int(v) for v in values["moving"])  # type: ignore[union-attr]
         return cls(**values)  # type: ignore[arg-type]
@@ -397,9 +402,9 @@ class Fitter:
         self.joints = first.joints
         self.robot = load_robot(first.robot).to("cpu", torch.float64)
         prior = next(c.prior for c in first.cameras if c.name == o.camera)
-        if prior.focal is None:
+        if prior.focal is None and o.focal <= 0:
             raise ValueError(f"episode_silhouette: {o.camera} needs a focal in the priors")
-        self.focal = float(prior.focal)
+        self.focal = float(o.focal if o.focal > 0 else prior.focal)  # type: ignore[arg-type]
         self.k = tuple(prior.distortion or ()) + (0.0,) * (4 - len(prior.distortion or ()))
         self.fisheye = prior.lens == "fisheye"
         height, width = next(c.size for c in first.cameras if c.name == o.camera)
@@ -410,12 +415,14 @@ class Fitter:
         self.samples = surface_samples(model, surfaces(model, None), o.points)
         if o.seeds == "stations":
             self.seeds = calibrated_poses(root, o.camera, o.seed_cap)
-        else:
+        elif o.seeds:
             self.seeds = [
                 (np.array(r, float), np.array(t, float))
                 for r, t in json.loads((PRIORS / o.seeds).read_text())
             ]
-        if not self.seeds:
+        else:
+            self.seeds = []
+        if not self.seeds and not o.lookat:
             raise ValueError(f"episode_silhouette: no seed for {o.camera}")
 
     @classmethod
@@ -457,9 +464,15 @@ class Fitter:
         distance, pixels = distance.to(self.device), pixels.to(self.device)
         rng = np.random.default_rng(episode)
         seeds = self.seeds
-        if self.o.wide:  # a wide search first: candidates far around the seeds, screened
+        if self.o.wide and seeds:  # a wide search first: candidates far around the seeds, screened
             metres, degrees, count = self.o.wide
             seeds = seeds + jittered(seeds, int(count), rng, float(metres), float(degrees))
+        if self.o.lookat:  # no calibrated pose needed: aim at the robot's moving end
+            count, near, far = self.o.lookat
+            seeds = seeds + lookat_seeds(
+                points.cpu().numpy(), pixels.cpu().numpy() * self.reduce, self.size, self.focal,
+                int(count), (float(near), float(far)), rng,
+            )  # fmt: skip
         if self.o.screen and len(seeds) > self.o.screen:
             seeds = self.screened(points, distance, pixels, seeds, self.o.screen)
         starts = jittered(seeds, self.o.starts, rng)
@@ -744,6 +757,66 @@ def jittered(
         turn = np.eye(3) + math.sin(th) * skew + (1 - math.cos(th)) * skew @ skew
         out.append((r @ turn, t + rng.normal(size=3) * metres))
     return out
+
+
+def lookat_seeds(
+    points: np.ndarray,
+    pixels: np.ndarray,
+    size: tuple[int, int],
+    focal: float,
+    count: int,
+    distance: tuple[float, float],
+    rng: np.random.Generator,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """`count` camera poses (camera-to-base, OpenCV axes) that see the robot's moving end where
+    the masks are: a target point T (the mean of the surface points that move most over the
+    frames `points [F, P, 3]`), positions T + d·u (d log-uniform in `distance`, u at an elevation
+    of -15° to 80° above the base's xy plane), the optical axis turned so that T falls on the
+    masks' mean pixel (`pixels [F, n, 2]`, video px, NaN for an empty mask) and the image's up
+    near the base's +z (roll ~10°)."""
+
+    spread = points.std(0).sum(-1)  # [P]
+    target = points[:, spread >= 0.5 * spread.max()].reshape(-1, 3).mean(0)
+    h, w = size
+    centre = np.nanmean(pixels.reshape(-1, 2), 0) if np.isfinite(pixels).any() else None
+    if centre is None:
+        centre = np.array([(w - 1) / 2, (h - 1) / 2])
+    ray = np.array([(centre[0] - (w - 1) / 2) / focal, (centre[1] - (h - 1) / 2) / focal, 1.0])
+    ray /= np.linalg.norm(ray)
+    turn = _aligning(ray, np.array([0.0, 0.0, 1.0]))  # takes the centroid's ray to the axis
+    up = np.array([0.0, 0.0, 1.0])
+    out = []
+    near, far = distance
+    for _ in range(count):
+        azimuth = rng.uniform(0, 2 * math.pi)
+        elevation = math.radians(rng.uniform(-15, 80))
+        u = np.array([
+            math.cos(elevation) * math.cos(azimuth), math.cos(elevation) * math.sin(azimuth),
+            math.sin(elevation),
+        ])  # fmt: skip
+        position = target + u * math.exp(rng.uniform(math.log(near), math.log(far)))
+        z = (target - position) / np.linalg.norm(target - position)
+        down = -(up - (up @ z) * z)
+        if np.linalg.norm(down) < 1e-6:
+            down = np.cross(z, np.array([1.0, 0.0, 0.0]))
+        y = down / np.linalg.norm(down)
+        x = np.cross(y, z)
+        roll = rng.normal() * math.radians(10)
+        c, s = math.cos(roll), math.sin(roll)
+        spin = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+        out.append((np.stack([x, y, z], 1) @ spin @ turn, position))
+    return out
+
+
+def _aligning(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The rotation taking unit vector `a` to unit vector `b` (shortest arc)."""
+
+    v = np.cross(a, b)
+    c = float(a @ b)
+    if np.linalg.norm(v) < 1e-12:
+        return np.eye(3)
+    skew = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + skew + skew @ skew / (1 + c)
 
 
 def pose_of(r: np.ndarray, t: np.ndarray) -> list[float]:

@@ -436,8 +436,10 @@ class Produce:
                 root, name, steps, (worker, workers), (worker, workers), out, selection, mine
             )
             return
-        from r4r.data.prefetch import Prefetcher
+        from r4r.data.prefetch import VARIABLE, Prefetcher
 
+        if os.environ.get(VARIABLE):  # this worker's own copies: the others evict theirs
+            os.environ[VARIABLE] = str(Path(os.environ[VARIABLE]) / f"worker-{worker}")
         count = -(-len(selection) // self.shard_size)
         size = self.shard_size
         todo = [k for k in mine if k not in finished_shards(target)]

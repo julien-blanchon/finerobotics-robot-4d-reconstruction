@@ -153,7 +153,7 @@ click against the nearest drawn jaw tip of either arm, px at 512).
 | dual-franka, both | | | | **7.1 px median, p90 20.6, > 30 px 6 % (n 33, 21 episodes)** |
 | droid exterior_1 / exterior_2 (no record) | 24 recorded episodes, own record left out of 328 seeds: 2.6-13 px from the record at loss <= 1.4, but 26-32 px on two: the loss alone does not separate (records themselves are cm off) | 59 / 154 camera-episodes (38 %); the check gate refused 57 that passed the loss gate (estimates 23-240 px) | exterior_1 10.3 % -> ~6 %, exterior_2 8.2 % -> ~5 % | **12.7 px median, p90 34.2, > 30 px 11 % (n 35, 25 episodes)**; the recorded exteriors: 6.5 px |
 | robointer-droid | same videos and route as DROID (its own table) | not piloted separately | as DROID | as DROID |
-| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7): a near-constant 25-30 px offset; the focal is held at 362 px but uncertain (±30 % in the priors), which a per-episode fit with the focal held cannot absorb |
+| openneodata ur5e third_view (piloted, **not written**) | 2 calibrated setups only | 10 / 30 | — | 26.8 px median, 43 % > 30 px (n 7). Then per setup with look-at starts and the scene focal (490 px): 5 of 40 setups kept, 29.3 px median, 43 % > 30 px (n 21): not the focal (below) |
 
 Before the wide search (`wide`: 3,000 candidates up to ~0.5 m and 30° around the seeds, screened),
 camera_right kept 11 of 40: half the uncovered setups put the camera much nearer the arm than any
@@ -162,9 +162,18 @@ calibrated station, out of reach of starts jittered by 5 cm and 5°.
 **Not closed, and why.**
 - **openneodata ur5e / flexiv third_view (1,100 h):** no calibrated pose near most setups (2 and 1
   calibrated setups) and the views are close-ups of the gripper alone; the per-setup silhouette
-  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). A per-episode fit has even
-  less to pin it. Not attempted here; needs fingertip keypoints over many frames (the record's
-  suggestion) or a calibrated wrist camera.
+  passed 0-1 of 30 setups under four gripper models (`ur__ur5e.md`). **Second attempt
+  (2026-11-19, oneo3v), not written:** the camera model is named nowhere (card, paper, upstream
+  meta, repos); scene vanishing points give one focal for ur5e, flexiv and arx5, **~490 px at
+  512** (ur5e 490, 90 % interval 490-500; the priors held 362 and 662). The focal is not the
+  failure: silhouette losses are flat in it. A per-setup route that needs no calibrated seed
+  (`episode_silhouette` with `per_setup`, `lookat` starts, two of up to three episodes agreeing
+  within 8 px, loss and `r4r check` gates) keeps 5 of 40 fresh ur5e setups and 2 of 40 flexiv, and
+  fresh checked clicks on agreeing setups are **29.3 px median, 43 % over 30 px (n 21)**, with
+  false accepts the gates miss (auto-31954: agreement 4.5 px, check 5.8 px, clicks 48-70 px).
+  Both episodes of a setup show the same gripper-only view, so they agree on the same wrong
+  camera. Needs a third-view-accurate gripper outline or fingertip keypoints (`ur__ur5e.md`,
+  'Third view: camera, focal and a per-setup route without seeds').
 - **openneodata arx5 third_view:** the per-setup stage is configured and runs in production; its
   right arm base is placed per setup (`free_body`), which `episode_silhouette` does not fit. Left
   as is.

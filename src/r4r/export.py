@@ -581,6 +581,7 @@ class _Tally:
         self.verdicts = {c: {} for c in cameras}
         self.reasons: dict[str, int] = {}
         self.risk = {c: [0] * (len(self.BINS) - 1) for c in cameras}
+        self.uncalibrated = dict.fromkeys(cameras, 0)  # written NaN (`not calibrated`)
 
     def add(self, table: pa.Table) -> None:
         names = table.column_names
@@ -596,6 +597,8 @@ class _Tally:
             key = f"r4r/camera/{cam}/verdict"
             if key not in names:
                 continue
+            sources = table[f"r4r/camera/{cam}/source"].to_pylist()
+            self.uncalibrated[cam] += sum(v == "not calibrated" for v in sources)
             verdicts = table[key].to_pylist()
             for v in verdicts:
                 self.verdicts[cam][str(v)] = self.verdicts[cam].get(str(v), 0) + 1
@@ -620,6 +623,7 @@ class _Tally:
             "routes": self.routes,
             "episodes_with_flagged_camera_share": round(self.flagged_episodes / n, 4),
             "verdicts": self.verdicts,
+            "uncalibrated": self.uncalibrated,
             "reasons": self.reasons,
             "risk_bins": list(self.BINS),
             "risk": self.risk,

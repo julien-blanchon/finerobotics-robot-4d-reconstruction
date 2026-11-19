@@ -323,9 +323,21 @@ class MountFitter:
             else:
                 raise ValueError(f"episode_mount: {name} has no start mount (options or priors)")
 
-    # The fitter projects through `setup_episode_silhouette.Fitter`'s lens and loss
-    project = sil.Fitter.project
-    loss = sil.Fitter.loss
+    # `setup_episode_silhouette.Fitter`'s lens and loss, on the same attributes (focal, k,
+    # fisheye, size, reduce)
+    def project(self, local: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return sil.Fitter.project(self, local)  # type: ignore[bad-argument-type]  # duck-typed
+
+    def loss(
+        self,
+        points: torch.Tensor,
+        distance: torch.Tensor,
+        pixels: torch.Tensor,
+        rot: torch.Tensor,
+        t: torch.Tensor,
+        cap: float,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return sil.Fitter.loss(self, points, distance, pixels, rot, t, cap)  # type: ignore[bad-argument-type]  # duck-typed
 
     def link_points(self, episode: int, frames: list[int]) -> torch.Tensor:
         """`[F, P, 3]` surface points of the fitted bodies in the camera link's frame."""

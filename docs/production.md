@@ -85,6 +85,57 @@ episodes the table keys and what the others get (`experiments/production/audit.p
 episode is left in a state that needs a person: it is keyed, falls back to the dataset values
 (flagged), is NaN, or fails with the reason.
 
+## Why some cameras are uncalibrated (2026-11-19)
+
+A camera is written NaN in an episode when nothing calibrates it there: blank rather than drawn
+wrong. Asked from the unseen-episode report (`archives/report-2026-11-19-unseen/`), per camera of
+the roots it named: the share of episodes (and hours) written NaN on main before this change, and
+why, from the priors, the episodes tables and `priors/production.json` alone
+(`experiments/production/nan_reasons.py`, no video read; the first reason that applies):
+
+- **no setup key**: the camera is calibrated per setup, and the episode's setup was never
+  identified (the keying tool left it unlabelled);
+- **never fitted**: the episode's setup is keyed, but no station block calibrates it: the setup
+  stage has not reached it yet, or no setup stage exists for it (`start only`: the setup has only
+  the dataset's starting pose);
+- **gate rejected**: a setup stage fitted it and its gate refused the result;
+- **setup too small**: under the stage's `min_episodes` (two disjoint samples are needed);
+- **no record**: the camera is recorded per episode and this episode's record is missing or was
+  dropped as untrustworthy (DROID's repaired exteriors);
+- **written NaN by config** (`nan_cameras`): the dataset-level camera failed its validation;
+- **ignored**: a worn camera with no pose at all (no column is calibrated);
+- **episode fails**: the robot itself is not placed (a walking base with no odometry), so every
+  camera is NaN;
+- **not a NaN**: the report's per-camera label `nan` was the QA *verdict*, which until now also
+  meant "posed, but nothing judged it" (every wrist view). Those cameras were posed and drawn.
+  The verdict is now `unchecked` for them; `nan` means no pose only.
+
+| root | camera | NaN on main: episodes (share), h | why | now |
+|---|---|---|---|---|
+| openneodata/ur5e | third_view | 32,715 (99.2 %), 688 h | never fitted: 1,205 setups, 2 calibrated; no automatic per-setup route (silhouette 0-1 of 30 setups under four gripper models: close-up views of the gripper alone do not pin the camera, `ur__ur5e.md`) | NaN (below) |
+| openneodata/ur5e | left_wrist_view | 100 %, 692 h | ignored: mount never pinned | ignored |
+| openneodata/flexiv-rizon4 | third_view | 20,407 (97.9 %), 410 h | never fitted: 624 setups, 1 clicked; no setup stage | NaN (below) |
+| openneodata/flexiv-rizon4 | left_wrist_view | 100 %, 412 h | ignored | ignored |
+| openneodata/arx5 | third_view | 20,035 (62.6 %), 445 h | never fitted 18,500 (415 h: setups of 10+ episodes the `silhouette` stage has not reached; it passes 1 setup in 3-6), setup too small 1,096 (27 h), focal unknown 439 (2 h) | per setup in production (stage configured) |
+| robomind2/dual-franka-real-all-tasks | camera_right | 63,413 (80.8 %), 138 h | never fitted 54,155 (21 of 28 DINO-layout keys), start only 6,610, no setup key 2,648 | per episode (below) |
+| robomind2/dual-franka-real-all-tasks | camera_left | 28,573 (36.4 %), 42 h | no setup key 28,056 (thumbnail labeller left them unlabelled), never fitted 517 | per episode (below) |
+| robomind2/agilex-5b28c0d50bec | camera_front | 3,827 (17.7 %), 60 h | ARX group 2,493 (38 h): its arm model is not validated, no camera for the group; stations with only a start 1,334 (21 h) | NaN |
+| droid/droid, robointer-droid | exterior_1_left / exterior_2_left | 9,848 (10.3 %) / 7,813 (8.2 %), 51 / 44 h each | no record: missing upstream or dropped by `repair_exteriors.py` as untrustworthy | per episode (below) |
+| robointer-droid | wrist_left (ep 75033) | 0 | not a NaN: the QA verdict label | `unchecked` |
+| hifi-umi-2k | head_main, head_main_stereo_right | 100 %, 2,137 h | ignored: a head-worn camera, moving within the episode, no pose recorded (not a static camera: a per-episode fit does not apply; it would need a per-frame solve from the two tracked grippers) | ignored |
+| hifi-umi-2k | four hand fisheyes (ep 301589) | 0 | not a NaN: the QA verdict label | `unchecked` |
+| kai0/task_a--base, --advantage | top_head | 488 (16.0 %), 4.8 h each | gate rejected 448 (files whose pooled fit failed IoU / precision / scatter), file never tried 40 (the stage tries it in production) | NaN where the gate refuses |
+| kai0/task_a--dagger | top_head | 489 (14.1 %), 3.3 h | as task_a | as task_a |
+| kai0/task_b--base, task_c--base | top_head | 99.3 % / 99.0 %, 42 / 60 h | no setup stage: the arm model is off (36.7 / 60.8 px on fresh files whatever the camera), so a camera fit cannot be validated | NaN (needs the ARX X5 arm model first) |
+| robocoin/lane02-agilex-cobot-magic | cam_high_rgb | 3,922 (24.1 %), 26 h | setup too small 1,825 (294 setups under 13 episodes), start only 2,097 (27 setups with no fit and setups the stage has not reached) | NaN for the small setups |
+| robocoin/lane04-galbot-g1 | cam_high_rgb | 100 %, 48 h | written NaN by config: a head camera (on the head link, not a scene camera); no single mount fits (errors change sign between episodes, 22.9 px on 7 fresh clicks) | NaN |
+| robocoin/lane108-galbot-g1 | cam_front_head_rgb | 100 %, 16 h | as lane04 | NaN |
+| robocoin/lane102-galbot-g1 | wrists | 0 | not a NaN: the QA verdict label | `unchecked` |
+| robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
+| full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
+
+<!-- cams: coverage -->
+
 ## Summary
 
 <!-- generated: build.py -->

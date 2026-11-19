@@ -83,11 +83,16 @@ class Options:
     screen: int = 0  # >0: fit only the starts of the `screen` seeds of lowest loss
     uncovered: bool = False  # only episodes whose camera the route leaves uncalibrated
     check_px: float = 0.0  # >0: `r4r check`'s camera estimate (px at 512) must be below
+    # (metres, degrees, count): `count` candidates jittered that far around the seeds, added to
+    # them before `screen` (a setup unlike every calibrated one: a camera much nearer the arm)
+    wide: tuple[float, float, int] = ()  # type: ignore[assignment]
     note: str = ""  # documentation only
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
         values = dict(raw)
+        if "wide" in values:
+            values["wide"] = tuple(values["wide"])  # type: ignore[arg-type]
         if "moving" in values:
             values["moving"] = tuple(int(v) for v in values["moving"])  # type: ignore[union-attr]
         return cls(**values)  # type: ignore[arg-type]
@@ -404,16 +409,23 @@ class Fitter:
         return cls(root, o, device)
 
     def world(self, episode: int, frames: list[int]) -> torch.Tensor:
-        """`[F, P, 3]` surface points in the base frame, posed by the episode's state."""
+        """`[F, P, 3]` surface points in the base frame, posed by the episode's state with its
+        own kinematic corrections (joint offsets, time offset), as the reconstruction poses it."""
 
         import torch
 
         from r4r.data.lerobot import load_episode
-        from r4r.rago.kinematics import forward_kinematics
+        from r4r.rago.kinematics import corrected_qpos, forward_kinematics
         from r4r.rago.robot import qpos_from_state
 
-        state = load_episode(self.root, episode, decode=()).state.to(torch.float64)[frames]
-        x = forward_kinematics(self.robot, qpos_from_state(self.robot, state, self.joints))
+        loaded = load_episode(self.root, episode, decode=())
+        qpos = qpos_from_state(self.robot, loaded.state.to(torch.float64), self.joints)
+        fitted = loaded.priors.kinematics  # the episode's joint and time offsets (lane02)
+        if fitted is not None:
+            qpos = corrected_qpos(
+                self.robot, qpos, fitted.offsets, fitted.time_offset, fitted.joint_time_offsets
+            )
+        x = forward_kinematics(self.robot, qpos[frames])
         names = self.robot.body_names
         parts = []
         for name, points in self.samples.items():
@@ -431,6 +443,9 @@ class Fitter:
         distance, pixels = distance.to(self.device), pixels.to(self.device)
         rng = np.random.default_rng(episode)
         seeds = self.seeds
+        if self.o.wide:  # a wide search first: candidates far around the seeds, screened
+            metres, degrees, count = self.o.wide
+            seeds = seeds + jittered(seeds, int(count), rng, float(metres), float(degrees))
         if self.o.screen and len(seeds) > self.o.screen:
             seeds = self.screened(points, distance, pixels, seeds, self.o.screen)
         starts = jittered(seeds, self.o.starts, rng)
@@ -696,19 +711,24 @@ def rotation(v: torch.Tensor) -> torch.Tensor:
 
 
 def jittered(
-    seeds: list[tuple[np.ndarray, np.ndarray]], count: int, rng: np.random.Generator
+    seeds: list[tuple[np.ndarray, np.ndarray]],
+    count: int,
+    rng: np.random.Generator,
+    metres: float = 0.05,
+    degrees: float = 5.0,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """`count` starts cycling over `seeds`, each turned ~5° and moved ~5 cm at random."""
+    """`count` starts cycling over `seeds`, each turned ~`degrees` and moved ~`metres` at
+    random (normal, per axis)."""
 
     out = []
     for i in range(count):
         r, t = seeds[i % len(seeds)]
-        v = rng.normal(size=3) * math.radians(5.0)
+        v = rng.normal(size=3) * math.radians(degrees)
         th = float(np.linalg.norm(v))
         k = v / max(th, 1e-12)
         skew = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
         turn = np.eye(3) + math.sin(th) * skew + (1 - math.cos(th)) * skew @ skew
-        out.append((r @ turn, t + rng.normal(size=3) * 0.05))
+        out.append((r @ turn, t + rng.normal(size=3) * metres))
     return out
 
 

@@ -90,11 +90,12 @@ class Options:
     # (`lookat_seeds`), added to the seeds before `screen`; with `seeds` empty, the only ones
     lookat: tuple[int, float, float] = ()  # type: ignore[assignment]
     focal: float = 0.0  # >0: the focal held (px at the video size) instead of the priors'
-    # Per setup (`station` of the episodes table) instead of per episode: two episodes of the
-    # setup fitted alone must agree within `agree_px` (px at 512), then one fit on both; the
-    # pose is written to every episode of the setup (`run_setups`)
+    # Per setup (`station` of the episodes table) instead of per episode: two of up to `tries`
+    # episodes of the setup fitted alone must agree within `agree_px` (px at 512), then one fit
+    # on both; the pose is written to every episode of the setup (`run_setups`)
     per_setup: bool = False
     agree_px: float = 8.0
+    tries: int = 3  # `per_setup`: episodes of a setup fitted at most, until two agree
     note: str = ""  # documentation only
 
     @classmethod
@@ -137,12 +138,13 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
         print(f"episode_silhouette {start + len(rows)}/{len(todo)}: {kept} of {len(rows)} kept")
 
 
-def setup_pairs(
-    root: Path, episodes: list[int], lengths: dict[int, int]
-) -> dict[str, tuple[list[int], tuple[int, int]]]:
-    """Per setup (`station` of the episodes table) among `episodes`: its episodes there and the
-    two to fit, one drawn from each half of the setup in episode order (seeded by the setup's
-    name), at least 90 frames long. Setups with fewer than two such episodes are left out."""
+def setup_picks(
+    root: Path, episodes: list[int], lengths: dict[int, int], count: int = 2
+) -> dict[str, tuple[list[int], list[int]]]:
+    """Per setup (`station` of the episodes table) among `episodes`: its episodes there and up
+    to `count` to fit, one drawn from each of `count` consecutive parts of the setup in episode
+    order (seeded by the setup's name), each at least 90 frames long. Setups with fewer than
+    two such episodes are left out."""
 
     import zlib
 
@@ -158,10 +160,8 @@ def setup_pairs(
         if len(long) < 2:
             continue
         rng = np.random.default_rng(zlib.crc32(name.encode()))
-        half = len(long) // 2
-        a = long[int(rng.integers(half))]
-        b = long[half + int(rng.integers(len(long) - half))]
-        out[name] = (members, (a, b))
+        parts = np.array_split(np.array(long), min(count, len(long)))
+        out[name] = (members, [int(part[rng.integers(len(part))]) for part in parts])
     return out
 
 
@@ -178,38 +178,40 @@ def episode_lengths(root: Path) -> dict[int, int]:
 
 
 def run_setups(context: SetupContext, o: Options, todo: list[int]) -> None:
-    """`per_setup`: the setups of the untried episodes `todo` (`setup_pairs`), `batch` setups
-    at a time: the pair's masks, each fitted alone, their agreement, one fit on both, the check
-    gate on both (`check_px`), then every episode of the setup written (`write`): the pose
-    where every gate passed, else `sil_loss` only (tried, NaN). One log row per setup."""
+    """`per_setup`: the setups of the untried episodes `todo` (`setup_picks`, `tries` each),
+    `batch` setups at a time: masks of every pick, then per setup the picks fitted one by one
+    until two agree (`judge_setup`), the check gate on both, and every episode of the setup
+    written (`write`): the pose where every gate passed, else `sil_loss` only (tried, NaN).
+    One log row per setup."""
 
-    from r4r.produce import _locked
-
-    pairs = setup_pairs(context.root, todo, episode_lengths(context.root))
-    names = sorted(pairs, key=lambda s: (-len(pairs[s][0]), s))[: o.limit or None]
+    picks = setup_picks(context.root, todo, episode_lengths(context.root), o.tries)
+    names = sorted(picks, key=lambda s: (-len(picks[s][0]), s))[: o.limit or None]
     print(f"setup episode_silhouette {o.camera}: {len(names)} setups to fit (per setup)")
+    fitters: dict[str | None, Fitter] = {}
     for start in range(0, len(names), o.batch):
         chunk = names[start : start + o.batch]
-        episodes = [e for s in chunk for e in pairs[s][1]]
-        rows = {r["episode"]: r for r in run_batch(context, o, episodes, alone=False)}
+        found, mask_s = mask_batch(context, o, [e for s in chunk for e in picks[s][1]])
         if context.masks_only:
             continue
         logs = []
         for name in chunk:
-            members, (a, b) = pairs[name]
-            log = judge_setup(context, o, name, rows.get(a), rows.get(b))
+            members, chosen = picks[name]
+            parts = [(e, found[e]) for e in chosen if e in found]
+            if len(parts) < len(chosen):
+                logs.append({"setup": name, "camera": o.camera, "untried": True})
+                continue  # a decode or mask failure: a later run tries again
+            began = time.perf_counter()
+            log = judge_setup(context, o, name, parts, fitter_for(context, o, fitters, chosen[0]))
+            log |= {"fit_s": round(time.perf_counter() - began, 2), "mask_s": round(mask_s, 2)}
             logs.append(log)
-            if log.get("untried"):
-                continue
-            pose = log["pose"]
             out = [
-                {"episode": e, "camera": o.camera, "loss": log["loss"], "pose": pose,
+                {"episode": e, "camera": o.camera, "loss": log["loss"], "pose": log["pose"],
                  "check_px": log.get("check_px"), "intrinsics": log["intrinsics"]}
                 for e in members
             ]  # fmt: skip
-            with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
+            with _lock(context, o):
                 write(context.root, o.camera, out)
-        with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
+        with _lock(context, o):
             with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as fh:
                 for log in logs:
                     fh.write(json.dumps(log) + "\n")
@@ -218,40 +220,61 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> None:
 
 
 def judge_setup(
-    context: SetupContext, o: Options, name: str, a: dict | None, b: dict | None
+    context: SetupContext,
+    o: Options,
+    name: str,
+    parts: list[tuple[int, dict[int, np.ndarray]]],
+    fitter: Fitter,
 ) -> dict:
-    """One setup's gates from its pair's fits (`run_batch` rows with the masks' parts): both
-    losses, their agreement, the joint fit's loss, then the check gate on both episodes."""
+    """One setup's gates from its picks' masks: each pick fitted alone in turn (look-at and
+    calibrated seeds) until two whose losses pass agree within `agree_px` (the robot drawn by
+    both, px at 512); one fit on that pair's frames from both poses, its loss gated; then the
+    check gate on both episodes (`check_px`). `loss` is the joint fit's (or the best single
+    one's when no pair agrees); `pose` is None unless every gate passed."""
 
-    log: dict = {"setup": name, "camera": o.camera}
-    if a is None or b is None:
-        return log | {"untried": True}  # a decode or mask failure: a later run tries again
-    fitter = a["fitter"]
     h, w = fitter.size
     k = [fitter.focal, fitter.focal, (w - 1) / 2, (h - 1) / 2]
-    log |= {"episodes": [a["episode"], b["episode"]], "intrinsics": k}
-    log |= {"loss_a": a["loss"], "loss_b": b["loss"], "pose": None}
-    pa_, pb = a["pose"] or a["rejected"], b["pose"] or b["rejected"]
-    parts = [(a["episode"], a["masks"]), (b["episode"], b["masks"])]
-    points = fitter.terms(parts)[0]
-    log["agree_px"] = round(fitter.agreement(points, pa_, pb), 2)
-    seeds = [(_matrix(np.asarray(p[3:], float)), np.asarray(p[:3], float)) for p in (pa_, pb)]
-    joint = fitter.fit_parts(parts, seed=a["episode"], seeds=seeds, search=False)
+    log: dict = {"setup": name, "camera": o.camera, "episodes": [e for e, _ in parts]}
+    log |= {"intrinsics": k, "pose": None, "fits": []}
+    fits: list[tuple[int, dict]] = []
+    pair = None
+    for e, masks in parts:
+        fit = fitter.fit(e, masks)
+        log["fits"].append({"episode": e, "loss": round(fit["loss"], 4), "pose": fit["pose"]})
+        for e2, other in fits:
+            if max(fit["loss"], other["loss"]) > o.gate_loss:
+                continue
+            points = fitter.terms([(e, masks), (e2, dict(parts)[e2])])[0]
+            gap = fitter.agreement(points, fit["pose"], other["pose"])
+            log["fits"][-1].setdefault("agree_px", {})[str(e2)] = round(gap, 2)
+            if gap <= o.agree_px and (pair is None or gap < pair[2]):
+                pair = (e2, e, gap)
+        fits.append((e, fit))
+        if pair is not None:
+            break
+    log["gate"] = f"loss <= {o.gate_loss}, two picks agree <= {o.agree_px} px"
+    if pair is None:
+        log["loss"] = round(min(f["loss"] for _, f in fits), 4)
+        return log
+    a, b, gap = pair
+    log |= {"pair": [a, b], "agree_px": round(gap, 2)}
+    poses = dict(fits)
+    seeds = [(_matrix(np.asarray(poses[x]["pose"][3:], float)), np.asarray(poses[x]["pose"][:3], float)) for x in (a, b)]
+    masks_of = dict(parts)
+    joint = fitter.fit_parts([(a, masks_of[a]), (b, masks_of[b])], seed=a, seeds=seeds, search=False)
     log |= {"loss": round(joint["loss"], 4), "candidate": joint["pose"]}
-    passed = max(a["loss"], b["loss"], joint["loss"]) <= o.gate_loss and log["agree_px"] <= o.agree_px
-    log["gate"] = f"loss <= {o.gate_loss}, agree <= {o.agree_px} px"
-    if passed and o.check_px > 0 and not context.masks_only:
+    passed = joint["loss"] <= o.gate_loss
+    if passed and o.check_px > 0:
         rows = [
             {"episode": e, "camera": o.camera, "loss": joint["loss"], "pose": joint["pose"],
              "gate": "", "intrinsics": k}
-            for e in (a["episode"], b["episode"])
+            for e in (a, b)
         ]  # fmt: skip
         with _lock(context, o):
             write(context.root, o.camera, rows)
         confirm(context, o, rows)
-        log["check_px"] = max(
-            (r["check_px"] for r in rows if r.get("check_px") is not None), default=None
-        )
+        values = [r["check_px"] for r in rows]
+        log["check_px"] = None if None in values else max(values)
         log["gate"] += f", check <= {o.check_px} px at 512 on both"
         passed = all(r["pose"] is not None for r in rows)
     if passed:
@@ -454,26 +477,27 @@ def pick_frames(
     return sorted({int(pool[np.argmin(np.abs(pool - x))]) for x in targets})
 
 
-def run_batch(
-    context: SetupContext, o: Options, episodes: list[int], alone: bool = True
-) -> list[dict]:
-    """Mask and fit `episodes`; one row per episode (`pose` None when not kept). With `alone`
-    False (a setup's pair), each row also keeps its `masks` and `fitter` for the joint fit."""
+def mask_batch(
+    context: SetupContext, o: Options, episodes: list[int]
+) -> tuple[dict[int, dict[int, np.ndarray]], float]:
+    """SAM 3 masks of `frames` frames of each of `episodes` (one `r4r segment` call): episode
+    -> {frame: mask} for those masked (an unreadable episode is left out: a later run tries it
+    again), and the masking seconds per episode."""
 
     from r4r.data.lerobot import load_episode
+    from r4r.rago import segment
 
     work = context.target / f".setup-episode-silhouette-{o.camera}-{episodes[0]}"
     masks = work / "masks" if context.masks is None else context.masks / o.camera
     masks.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     chosen: dict[str, dict[str, list[int]]] = {}
-    errors: dict[int, str] = {}
     for e in episodes:
         try:
             state = load_episode(context.root, e, decode=()).state.numpy()
             frames = pick_frames(state, o.frames, o.moving, o.moving_deg)
         except (FileNotFoundError, OSError, RuntimeError) as error:
-            errors[e] = f"{type(error).__name__}: {error}"
+            print(f"episode {e}: {type(error).__name__}: {error}")
             continue
         if frames:
             chosen[f"e{e}"] = {str(e): frames}
@@ -487,30 +511,33 @@ def run_batch(
             + (["--python", sam3] if sam3 else [])
         )
     mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
-    rows = []
-    if context.masks_only:
-        shutil.rmtree(work, ignore_errors=True)
-        return rows
-    # One fitter per priors group (a dataset mixing robots: each group its own description)
-    group_of = _group_lookup(context.root, _priors(context.root))
+    out = {}
+    if not context.masks_only:
+        for key in chosen:
+            e = int(key[1:])
+            if (masks / f"{key}.npz").exists():
+                out[e] = segment.read(masks / f"{key}.npz")[e]
+    shutil.rmtree(work, ignore_errors=True)
+    return out, mask_s
+
+
+def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[dict]:
+    """Mask and fit `episodes`; one row per episode (`pose` None when not kept)."""
+
+    found, mask_s = mask_batch(context, o, episodes)
+    rows: list[dict] = []
     fitters: dict[str | None, Fitter] = {}
     for e in episodes:
-        if e in errors or f"e{e}" not in chosen:
+        if e not in found:
             continue  # untried: a later run tries it again
         began = time.perf_counter()
-        from r4r.rago import segment
-
-        frames_masks = segment.read(masks / f"e{e}.npz")[e]
-        group = group_of(e)
-        if group not in fitters:
-            fitters[group] = Fitter.of(context.root, o, context.device, e)
-        fit = fitters[group].fit(e, frames_masks)
+        fit = fitter_for(context, o, fitters, e).fit(e, found[e])
         kept = fit["loss"] <= o.gate_loss
         rows.append(
             {
                 "episode": e,
                 "camera": o.camera,
-                "frames": sorted(frames_masks),
+                "frames": sorted(found[e]),
                 "loss": round(fit["loss"], 4),
                 "precision": round(fit["precision"], 4),
                 "recall": round(fit["recall"], 4),
@@ -521,10 +548,19 @@ def run_batch(
                 "mask_s": round(mask_s, 2),
             }
         )
-        if not alone:
-            rows[-1] |= {"masks": frames_masks, "fitter": fitters[group]}
-    shutil.rmtree(work, ignore_errors=True)
     return rows
+
+
+def fitter_for(
+    context: SetupContext, o: Options, fitters: dict[str | None, Fitter], episode: int
+) -> Fitter:
+    """The fitter of `episode`'s priors group (a dataset mixing robots: each group its own
+    description), built once."""
+
+    group = _group_lookup(context.root, _priors(context.root))(episode)
+    if group not in fitters:
+        fitters[group] = Fitter.of(context.root, o, context.device, episode)
+    return fitters[group]
 
 
 class Fitter:

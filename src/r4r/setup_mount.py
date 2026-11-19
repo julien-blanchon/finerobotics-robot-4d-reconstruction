@@ -336,6 +336,9 @@ class MountFitter:
         rng = np.random.default_rng(episode)
         starts = rng.normal(size=(o.starts, 3)) * math.radians(o.jitter_deg)
         starts[0] = 0.0
+        with torch.no_grad():  # the start mount's own loss: what the correction improves on
+            r0, t0 = (torch.tensor(v, dtype=torch.float64)[None] for v in self.starts[o.camera])
+            start_loss = float(self.loss(points, distance, pixels, r0, t0, sil.CAP)[0][0])
         full = self.fit(points, distance, pixels, starts, o.steps)
         start = rotation_vector(full.rotation)[None]
         halves = []
@@ -354,6 +357,7 @@ class MountFitter:
             "camera": o.camera,
             "frames": frames,
             "loss": round(full.loss, 4),
+            "start_loss": round(start_loss, 4),
             "precision": round(full.precision, 4),
             "recall": round(full.recall, 4),
             "correction": [round(float(v), 6) for v in rotation_vector(full.rotation)],

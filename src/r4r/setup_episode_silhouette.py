@@ -100,6 +100,13 @@ class Options:
     # the `mates` camera is the same as this episode's (DROID: a session's calibration is shared
     # by its episodes), always fitted, before the screened ones
     mates: str = ""
+    # Another root with the same videos (robointer-droid: DROID's), whose episodes table this
+    # stage already filled, and the episode map (a parquet relative to priors/: columns
+    # <this root's name> and <the other's>, e.g. `robointer`, `droid`): a mapped episode takes
+    # the other's outcome (pose or refusal) instead of being fitted; a mapped episode the other
+    # has not tried yet is left for a later run; an unmapped one is fitted
+    copy_from: str = ""
+    copy_map: str = ""
     setup_key: str = ""
     probes: int = 3
     agree_px: float = 10.0
@@ -128,6 +135,8 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
         todo = uncovered(context.root, o.camera, todo)
     todo = todo[: o.limit or None]
     print(f"setup episode_silhouette {o.camera}: {len(todo)} episodes to fit")
+    if o.copy_from:
+        todo = copy_rows(context, o, todo)  # what is not mapped goes on alone
     if o.setup_key:
         todo = run_setups(context, o, todo)  # what has no setup key goes on alone
     step = max(len(todo), 1) if context.masks_only else o.batch  # masks: one SAM 3 load
@@ -152,6 +161,56 @@ def record(context: SetupContext, o: Options, rows: list[dict]) -> None:
         with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as log:
             for row in rows:
                 log.write(json.dumps(row) + "\n")
+
+
+def copy_rows(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
+    """`copy_from`: `todo`'s mapped episodes take the other root's outcome (written as this
+    stage's rows); returns the unmapped episodes (fitted by the caller)."""
+
+    import pyarrow.parquet as pq
+
+    from r4r.cli import dataset_root
+    from r4r.data.priors import PRIORS, episode_table_path
+
+    other = dataset_root(o.copy_from)
+    mine, theirs = pq.read_table(PRIORS / o.copy_map).column_names[:2]
+    table = pq.read_table(PRIORS / o.copy_map).to_pandas().dropna().astype(int)
+    to_other = dict(zip(table[mine], table[theirs], strict=True))
+    done: dict[int, dict] = {}
+    path = episode_table_path(other)
+    if path.exists() and LOSS + o.camera in pq.read_schema(path).names:
+        t = pq.read_table(path).to_pandas()
+        t = t[(t.camera == o.camera) & t[LOSS + o.camera].notna()]
+        check = t[CHECK + o.camera] if CHECK + o.camera in t else [None] * len(t)
+        poses = t[list(POSE)].to_numpy()
+        for e, loss, c, pose in zip(t.episode, t[LOSS + o.camera], check, poses, strict=True):
+            ok = bool(np.isfinite(pose).all())
+            done[int(e)] = {
+                "loss": float(loss),
+                "check_px": None if c is None or not np.isfinite(c) else float(c),
+                "pose": [float(v) for v in pose] if ok else None,
+            }
+    rows, loose = [], []
+    for e in todo:
+        if e not in to_other:
+            loose.append(e)
+        elif to_other[e] in done:
+            found = done[to_other[e]]
+            rows.append(
+                {"episode": e, "camera": o.camera, **found, "rejected": None,
+                 "gate": f"copied from {o.copy_from} episode {to_other[e]}"}  # fmt: skip
+            )
+    if rows:
+        from r4r.produce import _locked
+
+        with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
+            write(context.root, o.camera, rows)
+            with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as f:
+                for row in rows:
+                    f.write(json.dumps(row) + "\n")
+    print(f"episode_silhouette {o.camera}: {len(rows)} copied from {o.copy_from}, "
+          f"{len(todo) - len(rows) - len(loose)} left for a later run, {len(loose)} unmapped")
+    return loose
 
 
 def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:

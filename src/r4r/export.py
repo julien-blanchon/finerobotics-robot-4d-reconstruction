@@ -647,6 +647,9 @@ class _Tally:
         self.reasons: dict[str, int] = {}
         self.risk = {c: [0] * (len(self.BINS) - 1) for c in cameras}
         self.uncalibrated = dict.fromkeys(cameras, 0)  # written NaN (`not calibrated`)
+        self.faults: dict[str, int] = {}
+        self.faulty_episodes = 0
+        self.fault_checked = False
 
     def add(self, table: pa.Table) -> None:
         names = table.column_names
@@ -678,6 +681,17 @@ class _Tally:
             hist, _ = np.histogram(risk[np.isfinite(risk)], bins=self.BINS)
             self.risk[cam] = [a + int(b) for a, b in zip(self.risk[cam], hist, strict=True)]
         self.flagged_episodes += int(flagged.sum())
+        # recording faults of a hand's gripper channel (`r4r.checks.gripper`), when checked
+        faulty = np.zeros(len(valid), bool)
+        for name in [n for n in names if n.endswith("/gripper_fault")]:
+            values = table[name].to_pylist()
+            for v in values:
+                if v:
+                    key = f"{name.split('/')[2]}:{v}"
+                    self.faults[key] = self.faults.get(key, 0) + 1
+            faulty |= np.array([bool(v) for v in values])
+            self.fault_checked = True
+        self.faulty_episodes += int(faulty.sum())
 
     def result(self) -> JsonObject:
         n = max(self.n, 1)
@@ -689,6 +703,14 @@ class _Tally:
             "episodes_with_flagged_camera_share": round(self.flagged_episodes / n, 4),
             "verdicts": self.verdicts,
             "uncalibrated": self.uncalibrated,
+            **(
+                {
+                    "gripper_faults": self.faults,
+                    "gripper_fault_episode_share": round(self.faulty_episodes / n, 4),
+                }
+                if self.fault_checked
+                else {}
+            ),
             "reasons": self.reasons,
             "risk_bins": list(self.BINS),
             "risk": self.risk,

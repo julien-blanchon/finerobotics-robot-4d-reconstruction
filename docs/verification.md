@@ -3814,3 +3814,41 @@ drawn), scored on the arm the identity pass saw. px at 512 (hiw-500: at 256 in b
   Dex1 and per-episode arm offsets'; `priors/onboarding/agilex__cobot_magic.md`, 'lane103 and
   lane104 fresh validation', 'Independent blind re-read'. Archive:
   `/e/project1/reformo/blanchon1/archives/rc-hiw-2026-11-19.tar`.
+
+## hiw-500 wrist cameras: fresh checked clicks (2026-11-20)
+
+The head passes (8.3 px, n 45); the wrists were published unvalidated. 170 fresh episodes through
+`r4r produce` (arm offsets applied), blind reads (`r4r.viz.reader` pass 1/2, check), jaw-line
+metric, px at 512, fit and held-out halves fixed before scoring:
+
+| camera | other arm: n, median (held-out) | own jaws: n, median | best per-dataset fix (held-out, other arm) | verdict |
+|---|---|---|---|---|
+| left_wrist | 39, 30.7 (40.2, n 19) | 9, 79.3 | 6-DoF mount 38.2 (unstable across halves) | NaN |
+| right_wrist | 25, 53.4 (51.3, n 9) | 12, 37.8 | 6-DoF mount 43.2 | NaN |
+
+Both wrists are written NaN (`nan_cameras`); record: `priors/onboarding/unitree__g1.md`, 'hiw-500
+wrist cameras'.
+
+## AgiBot G1 cohort-04 pre-release validation (2026-11-20)
+
+Fresh never-used episodes (100 for clicks, 20 of them driving), separate blind reader agents
+(`r4r.viz.reader` pass 1, pass 2, check, identity; nothing drawn), px at 512, scored on the arm
+seen; the route chosen on batch 1 (60 episodes), batch 2 (40 episodes) held out. Adopted route:
+`r4r correct` top_head with a pinned classifier (the validated 2026-11-16 one), gate 15 deg (was 6),
+head fisheyes carried with corrections >= 7 deg; back fisheyes NaN; driving episodes base NaN.
+
+| camera | n | median | held out (batch 2) | without `r4r correct` |
+|---|---|---|---|---|
+| top_head | 57 | 15.0 (p90 29.3) | 15.1 (n 23, p90 20.0) | 22.8 |
+| head_center_fisheye | 64 | 9.0 | 8.9 (n 37) | 9.0 |
+| head_left_fisheye | 50 | 10.1 | 11.1 (n 33) | 10.1 |
+| head_right_fisheye | 57 | 8.9 | 8.9 (n 33) | 8.9 |
+
+- The HF pilot's classifier (trained on its first shard, 34 contiguous episodes holding a 12 deg
+  block; reproduced to 0.035 deg) gives top_head 20.4 px on batch 1 (n 34) where the pinned one
+  gives 14.9; a classifier newly trained on 35 spread episodes 15.6 (batch 1), 14.0 (held out).
+- Gate: corrections of 6-10 deg on batch 1 take top_head 36-60 -> 2-15 px (n 3); pilot episodes
+  85247-85279 need 12-12.7 deg (three classifiers agree) and are drawn ~90 px off in every head
+  view without it (overlays `archives/g1-prerelease-2026-11-20/`).
+- Driving episodes at moving frames: top_head 16.0 px (n 11, 4 > 30 px), fisheyes 8.6 (n 23).
+- Records: `priors/onboarding/agibot__g1.md`, 'Pre-release validation'; scripts `experiments/g1hiw/`.

@@ -7,27 +7,34 @@ recorded pitch does not follow the real head), one dataset mount does not fit. P
 
 1. `frames` frames spread in time, never within 30 frames of either end
    (`setup_episode_silhouette.pick_frames`);
-2. SAM 3 masks them (`r4r segment`, prompt `prompt`, through `r4r produce --gpu-run`);
+2. SAM 3 masks them (`r4r segment`, prompt `prompt`, through `r4r produce --gpu-run`); mask parts
+   farther than `near_px` from the robot drawn at the start mount are dropped (other robots or
+   people in the view);
 3. the description's visual surface points of the bodies matching `bodies` (the arms and
    grippers), posed by the state, are expressed in the camera's link frame, so the camera is
    static there whatever the link does; the correction is a rotation `R` of the link frame about
    its origin (the head joints' axes meet there: an error of the recorded head angles is such a
    rotation) and, with `translation` > 0, a small shift `d` with that prior std (m): mount' =
-   (R R0, R t0 + d) from the start mount (R0, t0) (`start`, else the priors' mount). Loss:
-   `setup_episode_silhouette`'s silhouette precision + recall at a quarter of the image size,
-   `starts` starts jittered by `jitter_deg` around the start, Adam;
+   (R C R0, R C t0 + d) from the start mount (R0, t0) (`position` / `orientation`, else the
+   priors' mount) and an optional fixed `bias` C. Loss: `setup_episode_silhouette`'s silhouette
+   precision + recall at a quarter of the image size, `starts` starts jittered by `jitter_deg`
+   around the start, Adam (CPU: ~3-20 s per episode);
 4. gates, all needed: the loss at most `gate_loss`; the correction's angle at most `max_deg`;
    two-sample agreement: the fit repeated on the even and on the odd frames alone (from the
-   full fit), their rotations within `agree_deg`; with `check_px`, `r4r check`'s camera estimate
-   on the episode reconstructed with the new mount at most `check_px` at 512 px wide
-   (`setup_episode_silhouette.confirm`). A passing episode gets the mount as the camera's
-   recorded pose in the episodes table (`x, y, z, qw, qx, qy, qz`: a moving camera's record is
-   its mount on its link; held, the fast route), and so do the cameras of `with` (a stereo
-   partner on the same link: the same link-frame correction applied to its own mount). Every
-   tried episode gets `sil_loss.<camera>` (a later run does not try it again) and the attempt in
-   `setup-episode-mount-<camera>.jsonl`. A failing episode keeps no record: with the camera's
-   dataset block left without a mount the camera is NaN there (`--uncalibrated nan`).
+   full fit), their rotations within `agree_deg`; with `check_px`, `r4r check`'s estimate
+   (`check`: `camera`, or `motion`, the motion shift alone: on a head view of an aligned robot
+   the edge shift can latch onto scene edges) on the episode reconstructed with the new mount
+   at most `check_px` at 512 px wide (`confirm`). A passing episode gets the mount as the
+   camera's recorded pose in the episodes table (`x, y, z, qw, qx, qy, qz`: a moving camera's
+   record is its mount on its link; held, the fast route), and so do the cameras of `with` (a
+   stereo partner on the same link: the same link-frame correction applied to its own start,
+   `with_positions`). Every tried episode gets `sil_loss.<camera>` (a later run does not try it
+   again) and the attempt in `setup-episode-mount-<camera>.jsonl`. A failing episode keeps no
+   record: with the camera's dataset block left without a mount the camera is NaN there
+   (`--uncalibrated nan`).
 
+Built for the Galbot G1 head cameras (`priors/onboarding/galbot__g1.md`, 'Head camera per
+episode'; `experiments/galhead/`).
 `r4r produce --masks DIR` keeps the masks in `DIR/<camera>`.
 """
 
@@ -457,7 +464,7 @@ class MountFitter:
         local = torch.einsum("ji,fpj->fpi", torch.tensor(r0), points - torch.tensor(t0))
         uv, front = self.project(local)
         h, w = self.size
-        radius = max(int(round(self.o.near_px * w / 512)), 1)
+        radius = max(round(self.o.near_px * w / 512), 1)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
         out = {}
         for i, f in enumerate(frames):
@@ -467,7 +474,7 @@ class MountFitter:
                     drawn[int(v), int(u)] = 1
             drawn = cv2.dilate(drawn, kernel)
             mask = (masks[f] > 0).astype(np.uint8)
-            count, labels = cv2.connectedComponents(mask)
+            _, labels = cv2.connectedComponents(mask)
             keep = np.unique(labels[(drawn > 0) & (mask > 0)])
             out[f] = np.isin(labels, keep[keep > 0]).astype(np.uint8) * 255
         return out

@@ -93,6 +93,9 @@ class Options:
     screen: int = 0  # >0: fit only the starts of the `screen` seeds of lowest loss
     uncovered: bool = False  # only episodes whose camera the route leaves uncalibrated
     check_px: float = 0.0  # >0: `r4r check`'s camera estimate (px at 512) must be below
+    # A route waiting for validation: the stage does nothing (the camera stays as the route
+    # leaves it, NaN where uncovered); DROID's new route before 30 fresh clicks on kept fits
+    held: bool = False
     # (metres, degrees, count): `count` candidates jittered that far around the seeds, added to
     # them before `screen` (a setup unlike every calibrated one: a camera much nearer the arm)
     wide: tuple[float, float, int] = ()  # type: ignore[assignment]
@@ -156,6 +159,9 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     no `sil_loss.<camera>` yet, in batches (mask, fit, write)."""
 
     o = Options.parse(options)
+    if o.held:
+        print(f"setup episode_silhouette {o.camera}: held (`held` in the stage options)")
+        return
     todo = untried(context.root, o.camera, context.episodes)
     if o.uncovered:
         todo = uncovered(context.root, o.camera, todo)

@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute  # noqa: F401  (pa.compute)
 import pyarrow.parquet as pq
 
 from r4r import replay
@@ -49,7 +50,7 @@ from r4r.merge import (
     QUANTILES,
     MergeConfig,
     _array,
-    _checks,
+    checks_of,
     _column,
     _features,
     _nan_params,
@@ -62,7 +63,7 @@ from r4r.merge import (
     _side_values,
     _stats,
     _union,
-    _verdicts,
+    verdicts_of,
     _write_card,
     _write_robot,
     model_from_keys,
@@ -139,7 +140,16 @@ class State:
     """What every export process needs: the context, the published description (staged), the
     layout, checks and verdicts, and the delivered dataset's info."""
 
-    def __init__(self, root: Path, reconstruction: Path, robot_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        reconstruction: Path,
+        robot_dir: Path | None = None,
+        episodes: set[int] | None = None,
+    ) -> None:
+        """`episodes`: only these episodes' checks, verdicts and shards are loaded (a worker's
+        share of a large dataset); None: all."""
+
         from r4r.describe import Assets
 
         self.root, self.reconstruction = root, reconstruction
@@ -166,11 +176,27 @@ class State:
         self.urdfs: dict[str, list[replay.Joint]] = {}
         self.checks: dict[int, JsonObject] = {}
         self.verdicts: dict[int, JsonObject] = {}
+        wanted = None if episodes is None else pa.array(sorted(episodes), pa.int64())
+
+        def rows(path: Path) -> list[dict]:
+            if not path.exists():
+                return []
+            table = pq.read_table(path)
+            if wanted is not None:
+                column = table["episode"].cast(pa.int64())
+                table = table.filter(pa.compute.is_in(column, value_set=wanted))
+            return table.to_pylist()
+
         for p in self.context["parts"]:
             directory = reconstruction / p["directory"]
-            self.checks |= _checks(directory)
-            self.verdicts |= _verdicts(directory)
-        index = pq.read_table(reconstruction / INDEX).to_pydict()
+            self.checks |= checks_of(rows(directory / "checks.parquet"))
+            self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
+        index = pq.read_table(reconstruction / INDEX)
+        if wanted is not None:
+            index = index.filter(
+                pa.compute.is_in(index["episode"].cast(pa.int64()), value_set=wanted)
+            )
+        index = index.to_pydict()
         self.shard_of = {
             int(e): (g or None, s)
             for e, g, s in zip(index["episode"], index["group"], index["shard"], strict=True)
@@ -383,10 +409,18 @@ def _replay_back(state: State, data: Path, rows: Path) -> tuple[float, float]:
 _STATE: tuple[State, _Meta] | None = None
 
 
-def _init(root: str, reconstruction: str) -> None:
+def _init(root: str, reconstruction: str, files: list[tuple[int, int]] | None = None) -> None:
+    """A worker's state: with `files`, only their episodes' checks, verdicts and shards."""
+
     global _STATE
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    _STATE = (State(Path(root), Path(reconstruction)), _Meta(Path(root)))
+    meta = _Meta(Path(root))
+    episodes = None
+    if files is not None:
+        episodes = set()
+        for c, f in files:
+            episodes |= {int(e) for e in meta.rows(c, f)["episode_index"].to_pylist()}
+    _STATE = (State(Path(root), Path(reconstruction), episodes=episodes), meta)
 
 
 def _work(item: tuple[int, int, str]) -> JsonObject:
@@ -396,37 +430,44 @@ def _work(item: tuple[int, int, str]) -> JsonObject:
     return export_file(state, chunk, file, meta.rows(chunk, file), Path(dest))
 
 
+def _group(args: tuple[str, str, list[tuple[int, int]], str]) -> list[JsonObject]:
+    """One worker's files, in order (its state holds only their episodes)."""
+
+    root, reconstruction, files, dest = args
+    _init(root, reconstruction, files)
+    out = []
+    for c, f in files:
+        done = _work((c, f, dest))
+        print(json.dumps(done), flush=True)
+        out.append(done)
+    return out
+
+
 def export_files(
     root: Path, reconstruction: Path, dest: Path, part: str = "0/1", workers: int = 1
 ) -> list[JsonObject]:
-    """This part's data files (module doc), over `workers` processes; done files skipped."""
+    """This part's data files (module doc), split over `workers` processes in contiguous
+    groups (each loads only its episodes' checks and shards); done files skipped."""
 
     i, n = (int(v) for v in part.split("/"))
     files = data_files(root)[i::n]
-    todo = [
-        (c, f, str(dest))
-        for c, f in files
-        if not (dest / PARTS / f"{part_name(c, f)}.json").exists()
-    ]
+    todo = [(c, f) for c, f in files if not (dest / PARTS / f"{part_name(c, f)}.json").exists()]
     print(f"part {part}: {len(files)} data files, {len(todo)} to export", flush=True)
     if not todo:
         return []
-    if workers <= 1:
-        _init(str(root), str(reconstruction))
-        return [_work(t) for t in todo]
+    workers = max(1, min(workers, len(todo)))
+    size = math.ceil(len(todo) / workers)
+    groups = [todo[k * size : (k + 1) * size] for k in range(workers)]
+    jobs = [(str(root), str(reconstruction), g, str(dest)) for g in groups if g]
+    if len(jobs) == 1:
+        return _group(jobs[0])
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     out = []
-    with ProcessPoolExecutor(
-        workers,
-        mp_context=mp.get_context("spawn"),
-        initializer=_init,
-        initargs=(str(root), str(reconstruction)),
-    ) as pool:
-        for done in pool.map(_work, todo):
-            print(json.dumps(done), flush=True)
-            out.append(done)
+    with ProcessPoolExecutor(len(jobs), mp_context=mp.get_context("spawn")) as pool:
+        for found in pool.map(_group, jobs):
+            out += found
     return out
 
 
@@ -485,7 +526,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     missing = [f for f in files if not (parts_dir / f"{part_name(*f)}.json").exists()]
     if missing:
         raise SystemExit(f"{len(missing)} of {len(files)} data files not exported: {missing[:5]}")
-    state = State(root, reconstruction, robot_dir=dest)
+    state = State(root, reconstruction, robot_dir=dest, episodes=set())
     summaries = [json.loads((parts_dir / f"{part_name(*f)}.json").read_text()) for f in files]
     fragments = [parts_dir / f"{part_name(*f)}.parquet" for f in files]
     schema = pa.unify_schemas([pq.read_schema(p) for p in fragments], promote_options="permissive")

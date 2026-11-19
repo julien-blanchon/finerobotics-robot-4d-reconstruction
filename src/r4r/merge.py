@@ -165,13 +165,19 @@ def _checks(directory: Path) -> dict[int, JsonObject]:
     the checks were not run): the mean sync ρ and its flag, the frozen arm state (None when not
     checked), and per camera its sync ρ and estimated pixel error (`r4r.checks.episode`)."""
 
-    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync
-
     path = directory / "checks.parquet"
     if not path.exists():
         return {}
+    return checks_of(pq.read_table(path).to_pylist())
+
+
+def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
+    """`_checks` from the check table's rows."""
+
+    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync
+
     rows: dict[int, list[dict]] = {}
-    for row in pq.read_table(path).to_pylist():
+    for row in table_rows:
         rows.setdefault(int(row["episode"]), []).append(row)
 
     def value(x: float) -> float | None:
@@ -202,8 +208,14 @@ def _verdicts(directory: Path) -> dict[int, JsonObject]:
     path = directory / "verdicts.parquet"
     if not path.exists():
         return {}
+    return verdicts_of(pq.read_table(path).to_pylist())
+
+
+def verdicts_of(table_rows: list[dict]) -> dict[int, JsonObject]:
+    """`_verdicts` from the verdict table's rows."""
+
     out: dict[int, JsonObject] = {}
-    for row in pq.read_table(path).to_pylist():
+    for row in table_rows:
         cameras = out.setdefault(int(row["episode"]), {})
         cameras[row["camera"]] = {
             "verdict": row["verdict"],

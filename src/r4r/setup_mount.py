@@ -72,6 +72,11 @@ class Options:
     jitter_deg: float = 4.0
     steps: int = 60
     translation: float = 0.0  # prior std of the shift (m); 0: rotation only
+    # Link-frame rotation (deg, rotation vector) applied after the fitted one: mount = R C M0.
+    # The silhouettes' systematic offset on a robot whose start mount is validated on clicks
+    # (C = the inverse of the dataset's median fitted correction), so only an episode's
+    # departure from it moves the camera
+    bias: tuple[float, ...] = ()
     points: int = 1000
     samples: int = 150
     # Mask parts farther than this (px at 512 wide) from the robot drawn at the start are left
@@ -90,7 +95,7 @@ class Options:
         values = {k: v for k, v in raw.items() if k != "stage"}
         if "with" in values:
             values["with_"] = tuple(values.pop("with"))  # type: ignore[arg-type]
-        for key in ("position", "orientation"):
+        for key in ("position", "orientation", "bias"):
             if key in values:
                 values[key] = tuple(float(v) for v in values[key])  # type: ignore[union-attr]
         return cls(**values)  # type: ignore[arg-type]
@@ -232,6 +237,11 @@ class MountFitter:
         model = compile_model(first.robot, visual=True)
         pattern = re.compile(o.bodies)
         parts = [p for p in surfaces(model, None) if pattern.search(model.body(p[0]).name)]
+        import torch as _torch
+
+        self.bias = sil.rotation(
+            _torch.tensor(np.radians(o.bias or (0.0, 0.0, 0.0)), dtype=_torch.float64)
+        ).numpy()
         if not parts:
             raise ValueError(f"episode_mount: no body matches {o.bodies!r}")
         self.samples = sil.surface_samples(model, parts, o.points)
@@ -349,7 +359,8 @@ class MountFitter:
                 p, dist, pix = points[half], distance[half], pixels[half]
             halves.append(self.fit(p, dist, pix, start, o.steps // 2).rotation)
         agree = angle(halves[0], halves[1]) if len(halves) == 2 else math.inf
-        size = math.degrees(np.linalg.norm(rotation_vector(full.rotation)))
+        # The correction's size beyond the silhouettes' usual one on this robot (`bias`)
+        size = math.degrees(np.linalg.norm(rotation_vector(full.rotation @ self.bias)))
         kept = full.loss <= o.gate_loss and size <= o.max_deg and agree <= o.agree_deg
         poses = {n: self.mount(n, full) for n in o.cameras}
         return {
@@ -403,7 +414,8 @@ class MountFitter:
         """`camera`'s corrected mount `[x, y, z, qw, qx, qy, qz]` on the link."""
 
         r0, t0 = self.starts[camera]
-        return sil.pose_of(fit.rotation @ r0, fit.rotation @ t0 + fit.shift)
+        turn = fit.rotation @ self.bias
+        return sil.pose_of(turn @ r0, turn @ t0 + fit.shift)
 
 
 def rotation_vector(r: np.ndarray) -> np.ndarray:

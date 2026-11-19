@@ -1,0 +1,407 @@
+"""Setup stage `episode_mount` of `r4r produce`: a moving camera's mount corrected per episode
+from SAM 3 masks of the robot's arms in its own view, written as the episode's recorded mount.
+
+For a camera on a link whose pose relative to the arms changes between episodes by more than the
+recorded joints say (Galbot G1's head camera, `priors/onboarding/galbot__g1.md`: the head's
+recorded pitch does not follow the real head), one dataset mount does not fit. Per episode:
+
+1. `frames` frames spread in time, never within 30 frames of either end
+   (`setup_episode_silhouette.pick_frames`);
+2. SAM 3 masks them (`r4r segment`, prompt `prompt`, through `r4r produce --gpu-run`);
+3. the description's visual surface points of the bodies matching `bodies` (the arms and
+   grippers), posed by the state, are expressed in the camera's link frame, so the camera is
+   static there whatever the link does; the correction is a rotation `R` of the link frame about
+   its origin (the head joints' axes meet there: an error of the recorded head angles is such a
+   rotation) and, with `translation` > 0, a small shift `d` with that prior std (m): mount' =
+   (R R0, R t0 + d) from the start mount (R0, t0) (`start`, else the priors' mount). Loss:
+   `setup_episode_silhouette`'s silhouette precision + recall at a quarter of the image size,
+   `starts` starts jittered by `jitter_deg` around the start, Adam;
+4. gates, all needed: the loss at most `gate_loss`; the correction's angle at most `max_deg`;
+   two-sample agreement: the fit repeated on the even and on the odd frames alone (from the
+   full fit), their rotations within `agree_deg`; with `check_px`, `r4r check`'s camera estimate
+   on the episode reconstructed with the new mount at most `check_px` at 512 px wide
+   (`setup_episode_silhouette.confirm`). A passing episode gets the mount as the camera's
+   recorded pose in the episodes table (`x, y, z, qw, qx, qy, qz`: a moving camera's record is
+   its mount on its link; held, the fast route), and so do the cameras of `with` (a stereo
+   partner on the same link: the same link-frame correction applied to its own mount). Every
+   tried episode gets `sil_loss.<camera>` (a later run does not try it again) and the attempt in
+   `setup-episode-mount-<camera>.jsonl`. A failing episode keeps no record: with the camera's
+   dataset block left without a mount the camera is NaN there (`--uncalibrated nan`).
+
+`r4r produce --masks DIR` keeps the masks in `DIR/<camera>`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from r4r import setup_episode_silhouette as sil
+
+if TYPE_CHECKING:
+    import torch
+
+    from r4r.produce import SetupContext
+
+
+@dataclass(frozen=True, slots=True)
+class Options:
+    """The stage's options in `priors/production.json` (`{"stage": "episode_mount", ...}`)."""
+
+    camera: str
+    # Stereo partners on the same link, given the same link-frame correction
+    with_: tuple[str, ...] = ()
+    # The start mount on the camera's link (position m, orientation w, x, y, z of the OpenCV
+    # axes); empty: the priors' camera block
+    position: tuple[float, ...] = ()
+    orientation: tuple[float, ...] = ()
+    # Regular expression over body names: the bodies drawn for the fit (the arms and grippers)
+    bodies: str = r"^(left|right)_(arm|gripper|wrist)"
+    prompt: str = "robot arm"
+    frames: int = 10
+    starts: int = 16
+    jitter_deg: float = 4.0
+    steps: int = 120
+    translation: float = 0.0  # prior std of the shift (m); 0: rotation only
+    points: int = 1600
+    samples: int = 150
+    gate_loss: float = 3.0
+    max_deg: float = 20.0
+    agree_deg: float = 1.5
+    check_px: float = 0.0
+    batch: int = 50
+    limit: int = 0
+    note: str = ""
+
+    @classmethod
+    def parse(cls, raw: dict[str, object]) -> Options:
+        values = {k: v for k, v in raw.items() if k != "stage"}
+        if "with" in values:
+            values["with_"] = tuple(values.pop("with"))  # type: ignore[arg-type]
+        for key in ("position", "orientation"):
+            if key in values:
+                values[key] = tuple(float(v) for v in values[key])  # type: ignore[union-attr]
+        return cls(**values)  # type: ignore[arg-type]
+
+    @property
+    def cameras(self) -> tuple[str, ...]:
+        return (self.camera, *self.with_)
+
+
+def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
+    """`r4r produce`'s entry (`SETUP_STAGES["episode_mount"]`): this worker's episodes with no
+    `sil_loss.<camera>` yet, in batches (mask, fit, gate, write)."""
+
+    from r4r.produce import _locked
+
+    o = Options.parse(options)
+    todo = sil.untried(context.root, o.camera, context.episodes)[: o.limit or None]
+    print(f"setup episode_mount {o.camera}: {len(todo)} episodes to fit")
+    for start in range(0, len(todo), o.batch):
+        rows = run_batch(context, o, todo[start : start + o.batch])
+        with _locked(context.target / f".setup-episode-mount-{o.camera}.lock"):
+            write(context.root, o, rows)
+            if o.check_px > 0 and not context.masks_only:
+                sil.confirm(context, o, rows)  # type: ignore[arg-type]
+                write(context.root, o, rows)
+            with (context.target / f"setup-episode-mount-{o.camera}.jsonl").open("a") as log:
+                for row in rows:
+                    log.write(json.dumps(row) + "\n")
+        kept = sum(r.get("pose") is not None for r in rows)
+        print(f"episode_mount {start + len(rows)}/{len(todo)}: {kept} of {len(rows)} kept")
+
+
+def select(root: Path, episodes: list[int], count: int) -> tuple[dict, dict[int, str]]:
+    """`r4r segment`'s selection (`{"e<episode>": {"<episode>": frames}}`) and the episodes
+    that could not be read (episode -> error)."""
+
+    from r4r.data.lerobot import load_episode
+
+    chosen: dict[str, dict[str, list[int]]] = {}
+    errors: dict[int, str] = {}
+    for e in episodes:
+        try:
+            state = load_episode(root, e, decode=()).state.numpy()
+        except (FileNotFoundError, OSError, RuntimeError) as error:
+            errors[e] = f"{type(error).__name__}: {error}"
+            continue
+        frames = sil.pick_frames(state, count, (), 0.0)
+        if frames:
+            chosen[f"e{e}"] = {str(e): frames}
+    return chosen, errors
+
+
+def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[dict]:
+    """Mask and fit `episodes`; one row per episode (`pose` None when not kept)."""
+
+    work = context.target / f".setup-episode-mount-{o.camera}-{episodes[0]}"
+    masks = work / "masks" if context.masks is None else context.masks / o.camera
+    masks.mkdir(parents=True, exist_ok=True)
+    chosen, errors = select(context.root, episodes, o.frames)
+    selection = work / "selection.json"
+    selection.write_text(json.dumps(chosen))
+    began = time.perf_counter()
+    sam3 = os.environ.get("R4R_SAM3_PYTHON", "")
+    if chosen:
+        context.gpu(
+            ["segment", context.dataset, o.camera, str(selection), str(masks)]
+            + ["--prompt", o.prompt]
+            + (["--python", sam3] if sam3 else [])
+        )
+    mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
+    rows: list[dict] = []
+    if context.masks_only:
+        shutil.rmtree(work, ignore_errors=True)
+        return rows
+    from r4r.rago import segment
+
+    fitters: dict[str | None, MountFitter] = {}
+    group_of = sil._group_lookup(context.root, sil._priors(context.root))
+    for e in episodes:
+        if e in errors or f"e{e}" not in chosen:
+            continue  # untried: a later run tries it again
+        group = group_of(e)
+        if group not in fitters:
+            fitters[group] = MountFitter(context.root, o, context.device, e)
+        row = fitters[group].episode(e, segment.read(masks / f"e{e}.npz")[e])
+        row["mask_s"] = round(mask_s, 2)
+        rows.append(row)
+    shutil.rmtree(work, ignore_errors=True)
+    return rows
+
+
+def _quaternion(q: tuple[float, ...] | np.ndarray) -> np.ndarray:
+    q = np.asarray(q, float)
+    return sil._matrix(q / np.linalg.norm(q))
+
+
+@dataclass
+class Fit:
+    rotation: np.ndarray  # link-frame correction R
+    shift: np.ndarray  # d (m)
+    loss: float
+    precision: float
+    recall: float
+
+
+@dataclass
+class MountFitter:
+    """The arms' surface samples, the camera's lens and start mounts, built once per group."""
+
+    root: Path
+    o: Options
+    device: str = "cpu"
+    first_episode: int = 0
+    starts: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        import torch
+
+        from r4r.data.lerobot import load_episode
+        from r4r.data.priors import pixel_scales
+        from r4r.rago.robot import compile_model, load_robot
+        from r4r.viz.overlay import surfaces
+
+        first = load_episode(self.root, self.first_episode, decode=())
+        o = self.o
+        self.joints = first.joints
+        self.robot = load_robot(first.robot).to("cpu", torch.float64)
+        priors = {c.name: c.prior for c in first.cameras}
+        prior = priors[o.camera]
+        if prior.focal is None or prior.link is None:
+            raise ValueError(f"episode_mount: {o.camera} needs a focal and a link in the priors")
+        self.link = self.robot.body_names.index(prior.link)
+        self.focal = float(prior.focal)
+        self.k = tuple(prior.distortion or ()) + (0.0,) * (4 - len(prior.distortion or ()))
+        self.fisheye = prior.lens == "fisheye"
+        height, width = next(c.size for c in first.cameras if c.name == o.camera)
+        self.size = (int(height), int(width))
+        self.reduce = sil.SCALE * pixel_scales(self.root).get(o.camera, (1.0, 1.0))[0]
+        model = compile_model(first.robot, visual=True)
+        pattern = re.compile(o.bodies)
+        parts = [p for p in surfaces(model, None) if pattern.search(model.body(p[0]).name)]
+        if not parts:
+            raise ValueError(f"episode_mount: no body matches {o.bodies!r}")
+        self.samples = sil.surface_samples(model, parts, o.points)
+        for name in o.cameras:
+            p = priors[name]
+            if name == o.camera and o.position and o.orientation:
+                self.starts[name] = (_quaternion(o.orientation), np.asarray(o.position, float))
+            elif p.position is not None and p.orientation is not None:
+                self.starts[name] = (_quaternion(p.orientation), np.asarray(p.position, float))
+            else:
+                raise ValueError(f"episode_mount: {name} has no start mount (options or priors)")
+
+    # The fitter projects through `setup_episode_silhouette.Fitter`'s lens and loss
+    project = sil.Fitter.project
+    loss = sil.Fitter.loss
+
+    def link_points(self, episode: int, frames: list[int]) -> torch.Tensor:
+        """`[F, P, 3]` surface points of the fitted bodies in the camera link's frame."""
+
+        import torch
+
+        from r4r.data.lerobot import load_episode
+        from r4r.rago.kinematics import corrected_qpos, forward_kinematics
+        from r4r.rago.robot import qpos_from_state
+
+        loaded = load_episode(self.root, episode, decode=())
+        qpos = qpos_from_state(self.robot, loaded.state.to(torch.float64), self.joints)
+        fitted = loaded.priors.kinematics
+        if fitted is not None:
+            qpos = corrected_qpos(
+                self.robot, qpos, fitted.offsets, fitted.time_offset, fitted.joint_time_offsets
+            )
+        x = forward_kinematics(self.robot, qpos[frames])
+        inverse = torch.linalg.inv(x[:, self.link])
+        names = self.robot.body_names
+        parts = []
+        for name, points in self.samples.items():
+            t = inverse @ x[:, names.index(name)]
+            local = torch.as_tensor(points, dtype=torch.float64)
+            parts.append(torch.einsum("fij,nj->fni", t[:, :3, :3], local) + t[:, None, :3, 3])
+        return torch.cat(parts, 1)
+
+    def fit(
+        self,
+        points: torch.Tensor,
+        distance: torch.Tensor,
+        pixels: torch.Tensor,
+        starts: np.ndarray,
+        steps: int,
+    ) -> Fit:
+        """The correction of lowest loss from rotation-vector `starts` `[S, 3]` (link frame)."""
+
+        import torch
+
+        r0, t0 = (torch.tensor(v, dtype=torch.float64) for v in self.starts[self.o.camera])
+        w = torch.tensor(starts, dtype=torch.float64, requires_grad=True)
+        d = torch.zeros(len(starts), 3, dtype=torch.float64, requires_grad=True)
+        free = [w, d] if self.o.translation > 0 else [w]
+        opt = torch.optim.Adam(free, lr=0.01)
+
+        def pose(w: torch.Tensor, d: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            turn = sil.rotation(w)
+            return turn @ r0, torch.einsum("bij,j->bi", turn, t0) + d
+
+        sigma = max(self.o.translation, 1e-9)
+        for i in range(steps):
+            cap = sil.CAP * (3 if i < steps // 3 else 1)
+            rot, t = pose(w, d)
+            loss = self.loss(points, distance, pixels, rot, t, cap)[0]
+            if self.o.translation > 0:  # the shift's Gaussian prior, in loss units
+                loss = loss + 0.5 * ((d / sigma) ** 2).sum(-1)
+            opt.zero_grad()
+            loss.sum().backward()
+            opt.step()
+            if i == steps * 2 // 3:
+                for g in opt.param_groups:
+                    g["lr"] = 0.0025
+        with torch.no_grad():
+            rot, t = pose(w, d)
+            loss, precision, recall = self.loss(points, distance, pixels, rot, t, sil.CAP)
+        best = int(torch.argmin(loss))
+        return Fit(
+            sil.rotation(w[best].detach()).numpy(),
+            d[best].detach().numpy(),
+            float(loss[best]),
+            float(precision[best]),
+            float(recall[best]),
+        )
+
+    def episode(self, episode: int, masks: dict[int, np.ndarray]) -> dict:
+        """Fit one episode, both halves, and the gates (module doc, steps 3-4); the stage's row."""
+
+        import torch
+
+        began = time.perf_counter()
+        o = self.o
+        frames = sorted(masks)
+        points = self.link_points(episode, frames)
+        distance, pixels = sil.mask_terms(masks, frames, self.size, o.samples, self.reduce)
+        rng = np.random.default_rng(episode)
+        starts = rng.normal(size=(o.starts, 3)) * math.radians(o.jitter_deg)
+        starts[0] = 0.0
+        full = self.fit(points, distance, pixels, starts, o.steps)
+        start = rotation_vector(full.rotation)[None]
+        halves = []
+        for half in (slice(0, None, 2), slice(1, None, 2)):
+            if len(frames[half]) == 0:
+                continue
+            with torch.no_grad():
+                p, dist, pix = points[half], distance[half], pixels[half]
+            halves.append(self.fit(p, dist, pix, start, o.steps // 2).rotation)
+        agree = angle(halves[0], halves[1]) if len(halves) == 2 else math.inf
+        size = math.degrees(np.linalg.norm(rotation_vector(full.rotation)))
+        kept = full.loss <= o.gate_loss and size <= o.max_deg and agree <= o.agree_deg
+        poses = {n: self.mount(n, full) for n in o.cameras}
+        return {
+            "episode": episode,
+            "camera": o.camera,
+            "frames": frames,
+            "loss": round(full.loss, 4),
+            "precision": round(full.precision, 4),
+            "recall": round(full.recall, 4),
+            "correction": [round(float(v), 6) for v in rotation_vector(full.rotation)],
+            "shift": [round(float(v), 5) for v in full.shift],
+            "angle_deg": round(size, 3),
+            "agree_deg": round(agree, 3),
+            "pose": poses[o.camera] if kept else None,
+            "rejected": None if kept else poses[o.camera],
+            "poses": poses,
+            "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg",
+            "fit_s": round(time.perf_counter() - began, 2),
+        }
+
+    def mount(self, camera: str, fit: Fit) -> list[float]:
+        """`camera`'s corrected mount `[x, y, z, qw, qx, qy, qz]` on the link."""
+
+        r0, t0 = self.starts[camera]
+        return sil.pose_of(fit.rotation @ r0, fit.rotation @ t0 + fit.shift)
+
+
+def rotation_vector(r: np.ndarray) -> np.ndarray:
+    """The rotation vector (axis × angle, rad) of a rotation matrix."""
+
+    c = float(np.clip((np.trace(r) - 1) / 2, -1.0, 1.0))
+    th = math.acos(c)
+    if th < 1e-9:
+        return np.zeros(3)
+    v = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    if math.pi - th < 1e-6:  # a half turn: the axis from the symmetric part
+        k = np.sqrt(np.clip((np.diag(r) + 1) / 2, 0, None))
+        return k * th
+    return v / (2 * math.sin(th)) * th
+
+
+def angle(a: np.ndarray, b: np.ndarray) -> float:
+    """The angle (deg) between two rotations."""
+
+    c = float(np.clip((np.trace(a.T @ b) - 1) / 2, -1.0, 1.0))
+    return math.degrees(math.acos(c))
+
+
+def write(root: Path, o: Options, rows: list[dict]) -> None:
+    """The rows into the episodes table: every camera of `o.cameras` gets the row's mount where
+    kept, `sil_loss.<camera>` on each (`setup_episode_silhouette.write`)."""
+
+    for name in o.cameras:
+        mine = [
+            {
+                "episode": r["episode"],
+                "loss": r["loss"],
+                "pose": None if r["pose"] is None else r["poses"][name],
+                **({"check_px": r["check_px"]} if "check_px" in r else {}),
+            }
+            for r in rows
+        ]
+        sil.write(root, name, mine)

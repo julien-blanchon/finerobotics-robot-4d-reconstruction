@@ -13,7 +13,9 @@ Every kinematic value is written by the published replayer (`r4r.replay`) from t
 inputs, after checking it against the reconstruction (`check_m` / `check_rad`), so the dataset
 replays exactly. Episodes the reconstruction covers in full are exported with every delivered
 episode (failed ones NaN); a sample is renumbered from 0 (`r4r/source_episode_index`). Videos are
-linked file by file.
+linked file by file. A dataset whose priors groups bring their own descriptions stays one
+dataset: one URDF per group (`robot.json` `groups`, `r4r/group` per episode). Joint features the
+delivery lacks (an `r4r ik` or upstream side table) are published as `observation.joints.*`.
 """
 
 from __future__ import annotations
@@ -63,10 +65,14 @@ class MergeConfig:
 
 def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> Path:
     """Write `<dest>/<root.name>` (module doc) from the shards under `reconstruction` (the
-    `r4r reconstruct` / `r4r produce` output: `<family>/<dataset>/` or that directory)."""
+    `r4r reconstruct` / `r4r produce` output: `<family>/<dataset>/` or that directory, with
+    `group-<name>/` parts for priors groups that bring their own description)."""
 
-    shards = _shards(root, reconstruction)
-    layout, records = _summaries(shards)
+    from r4r.describe import Assets
+
+    parts = [_Part(g, shards, *_summaries(shards)) for g, shards in _parts(root, reconstruction)]
+    records = {e: r for p in parts for e, r in p.records.items()}
+    part_of = {e: p for p in parts for e in p.records}
     info = json.loads((root / "meta" / "info.json").read_text())
     every = info["total_episodes"]
     selection = list(range(every)) if len(records) == every else sorted(records)
@@ -75,12 +81,22 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
         raise FileExistsError(f"{target}: exists")
     partial = target.with_name(f".{target.name}.{os.getpid()}.partial")
     (partial / "meta" / "robot").mkdir(parents=True)
-    directory = shards[0].parent
-    model = _model(root, layout, records, selection)
-    robot_json = model.write(partial, root)
+    assets = Assets()
+    models = {
+        p.group: _model(root, p.layout, p.records, assets)
+        for p in parts
+        if any("error" not in r for r in p.records.values())
+    }
+    robot_json = _write_robot(partial, root, models, assets)
+    layout = _union(parts, models)
+    checks: dict[int, JsonObject] = {}
+    verdicts: dict[int, JsonObject] = {}
+    for part in parts:
+        checks |= _checks(part.shards[0].parent)
+        verdicts |= _verdicts(part.shards[0].parent)
     episodes, sample, checked = _write_data(
-        root, info, shards, records, selection, layout, model, robot_json, partial,
-        _checks(directory), _verdicts(directory), config,
+        root, info, parts, part_of, selection, layout, models, robot_json, partial,
+        checks, verdicts, config,
     )  # fmt: skip
     features = _features(info, layout)
     failed = sum(1 for e in selection if "error" in records.get(e, {"error": 1}))
@@ -97,9 +113,31 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     return target
 
 
-def _shards(root: Path, reconstruction: Path) -> list[Path]:
-    nested = reconstruction / root.parent.parent.name / root.name
-    found = sorted((nested if nested.is_dir() else reconstruction).glob("shard-*.parquet"))
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """One part of a reconstruction: a priors group with its own description (`group`), or the
+    rest (None), with its shards, layout and per-episode records."""
+
+    group: str | None
+    shards: list[Path]
+    layout: JsonObject
+    records: dict[int, JsonObject]
+
+
+def _parts(root: Path, reconstruction: Path) -> list[tuple[str | None, list[Path]]]:
+    """The reconstruction's parts (`r4r.produce.output_parts`): the main shards, then each
+    `group-<name>` part's."""
+
+    nested = Path(root.parent.parent.name) / root.name
+    base = reconstruction / nested if (reconstruction / nested).is_dir() else reconstruction
+    found: list[tuple[str | None, list[Path]]] = []
+    main = sorted(base.glob("shard-*.parquet"))
+    if main:
+        found.append((None, main))
+    for directory in sorted(reconstruction.glob("group-*")):
+        shards = sorted((directory / nested).glob("shard-*.parquet"))
+        if shards:
+            found.append((directory.name.removeprefix("group-"), shards))
     if not found:
         raise FileNotFoundError(f"{reconstruction}: no shard-*.parquet for {root.name}")
     return found
@@ -190,12 +228,11 @@ def valid(checks: JsonObject | None) -> bool | None:
 
 @dataclass(frozen=True, slots=True)
 class _Model:
-    """The dataset's published description: the compiled robot, its URDF and `robot.json`."""
+    """One published description: the compiled robot, its URDF and its `robot.json` entries."""
 
     robot: Robot[int, int, int]
     description: Path
     urdf_text: str
-    assets: dict[Path, str]
     joints: list[JsonObject]  # robot.json `joints`
     effectors: dict[str, JsonObject]
     cameras: dict[str, JsonObject]  # name → {video, lens, mount}
@@ -204,36 +241,18 @@ class _Model:
     devices: list[JsonObject]
     lag: JsonObject
     joint_offsets: dict[str, float]
+    # Joint features r4r adds (a side table the delivery lacks): published name → its name there
+    side: dict[str, str]
 
     @property
     def parsed(self) -> list[replay.Joint]:
         return replay.parse_urdf(self.urdf_text)
 
-    def write(self, target: Path, root: Path) -> JsonObject:
-        """`meta/robot.json` and `meta/robot/` (the URDF, its meshes, the replayer, the
-        delivered robot.json under `source/`); returns the robot.json content."""
+    def content(self, urdf: str) -> JsonObject:
+        """This description's `robot.json` entries, its URDF at `urdf`."""
 
-        meta = target / "meta"
-        name = self.description.stem
-        (meta / "robot" / f"{name}.urdf").write_text(self.urdf_text)
-        for source, asset in self.assets.items():
-            out = meta / "robot" / "assets" / asset
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, out)
-        shutil.copyfile(Path(replay.__file__), meta / "robot" / "replay.py")
-        (meta / "robot" / "source").mkdir()
-        delivered = root / "meta" / "robot.json"
-        old: JsonObject = {}
-        if delivered.exists():
-            shutil.copyfile(delivered, meta / "robot" / "source" / "robot.json")
-            old = json.loads(delivered.read_text())
-        if self.description.suffix.lower() != ".urdf":
-            shutil.copyfile(self.description, meta / "robot" / "source" / self.description.name)
-        content = {
-            "format": FORMAT,
-            "embodiment": old.get("embodiment"),
-            "up_axis": old.get("up_axis", "z"),
-            "urdf": f"robot/{name}.urdf",
+        return {
+            "urdf": urdf,
             "source_description": self.description.name,
             "joints": self.joints,
             "lag": self.lag,
@@ -243,14 +262,80 @@ class _Model:
             "cameras": self.cameras,
             "effectors": self.effectors,
         }
-        (meta / "robot.json").write_text(json.dumps(content, indent=1) + "\n")
-        return content
+
+
+def _write_robot(
+    target: Path, root: Path, models: dict[str | None, _Model], assets: object
+) -> JsonObject:
+    """`meta/robot.json` and `meta/robot/` (each description's URDF, the shared meshes, the
+    replayer, the delivered robot.json and any MJCF source under `source/`); a dataset mixing
+    robots has one description per priors group (`groups`, chosen by `r4r/group`). Returns the
+    robot.json content."""
+
+    meta = target / "meta"
+    for source, asset in assets.files.items():  # type: ignore[attr-defined]
+        out = meta / "robot" / "assets" / asset
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, out)
+    shutil.copyfile(Path(replay.__file__), meta / "robot" / "replay.py")
+    (meta / "robot" / "source").mkdir()
+    delivered = root / "meta" / "robot.json"
+    old: JsonObject = {}
+    if delivered.exists():
+        shutil.copyfile(delivered, meta / "robot" / "source" / "robot.json")
+        old = json.loads(delivered.read_text())
+    entries: dict[str | None, JsonObject] = {}
+    for group, model in models.items():
+        name = model.description.stem + ("" if group is None else f".{group}")
+        (meta / "robot" / f"{name}.urdf").write_text(model.urdf_text)
+        if model.description.suffix.lower() != ".urdf":
+            shutil.copyfile(model.description, meta / "robot" / "source" / model.description.name)
+        entries[group] = model.content(f"robot/{name}.urdf")
+    top = None if None in entries else next(iter(entries))
+    content = {
+        "format": FORMAT,
+        "embodiment": old.get("embodiment"),
+        "up_axis": old.get("up_axis", "z"),
+        **entries[top],
+        "groups": {str(g): e for g, e in entries.items() if g != top},
+    }
+    (meta / "robot.json").write_text(json.dumps(content, indent=1) + "\n")
+    return content
+
+
+def _union(parts: list[_Part], models: dict[str | None, _Model]) -> JsonObject:
+    """One layout for every part: their features (the side tables' joint features too) and
+    cameras."""
+
+    features: dict[str, JsonObject] = {}
+    cameras: dict[str, JsonObject] = {}
+    for part in parts:
+        features |= {n: f for n, f in part.layout["features"].items() if n not in features}
+        cameras |= {k: v for k, v in part.layout["cameras"].items() if k not in cameras}
+    for model in models.values():
+        for name, width in _side_widths(model).items():
+            features[name] = {
+                "dtype": "float32",
+                "shape": [width],
+                "names": None,
+                "info": {"source": "r4r: joint states the delivery lacks (IK, upstream records)"},
+            }
+    return {"features": features, "cameras": cameras}
+
+
+def _side_widths(model: _Model) -> dict[str, int]:
+    return {
+        j["feature"]: max(k["index"] for k in model.joints if k["feature"] == j["feature"]) + 1
+        for j in model.joints
+        if j["feature"] in model.side
+    }
 
 
 def _model(
-    root: Path, layout: JsonObject, records: dict[int, JsonObject], selection: list[int]
+    root: Path, layout: JsonObject, records: dict[int, JsonObject], assets: object
 ) -> _Model:
-    """The dataset's description as published (module doc of `r4r.describe`)."""
+    """A part's description as published (module doc of `r4r.describe`): the dataset's
+    priors, or its group's for a group with its own description."""
 
     from r4r.data.lerobot import load_episode, state_feature
     from r4r.data.priors import load_priors
@@ -258,23 +343,34 @@ def _model(
     from r4r.effectors import effectors
     from r4r.rago.robot import body_mounts, load_robot
 
-    first = next(e for e in selection if "error" not in records.get(e, {"error": 1}))
+    first = min(e for e, r in records.items() if "error" not in r)
     episode = load_episode(root, first, decode=())
-    priors = load_priors(root)
+    priors = load_priors(root) if episode.priors.group is None else episode.priors
     robot = load_robot(episode.robot, bodies=body_mounts(priors))
     devices = [b for b in layout["bases"] if b["name"] != "base"]
     base_link = layout["bases"][0]["link"]
     bases = {d["link"]: tuple(d["chain"]) for d in devices}
     if base_link is not None:
         bases[base_link] = ()
-    text, assets = urdf(robot, root.name, episode.robot, bases)
+    text, _ = urdf(robot, root.name, episode.robot, bases, assets)  # type: ignore[arg-type]
 
     chain = {j for d in devices for j in d["chain"]}
     info = json.loads((root / "meta" / "info.json").read_text())
     feature = state_feature(root)
     spans: list[tuple[str, int]] = []
+    side: dict[str, str] = {}
     for name in (feature,) if isinstance(feature, str) else feature:
-        width = int(np.prod(info["features"][name]["shape"]))
+        if name in info["features"]:
+            width = int(np.prod(info["features"][name]["shape"]))
+        else:  # a side table's feature (`r4r ik`, upstream records): published by the export
+            from r4r.data.lerobot import _root
+
+            table = _root(root).tables.side
+            if table is None or name not in table.features:
+                raise ValueError(f"{root}: state feature {name} is in no table")
+            width = int(np.prod(table.features[name]["shape"]))
+            side[f"observation.joints.{name}"] = name
+            name = f"observation.joints.{name}"
         spans += [(name, k) for k in range(width)]
     joints: list[JsonObject] = []
     for m in layout["state_mapping"]:
@@ -334,7 +430,6 @@ def _model(
         robot=robot,
         description=episode.robot,
         urdf_text=text,
-        assets=assets,
         joints=joints,
         effectors=found,
         cameras=cameras,
@@ -347,6 +442,7 @@ def _model(
             "joint_time_offsets": dict(lag.get("joint_time_offsets", {})),
         },
         joint_offsets={} if fitted is None else {k: float(v) for k, v in fitted.offsets.items()},
+        side=side,
     )
 
 
@@ -454,6 +550,7 @@ def _params(
     out: JsonObject = {
         "r4r/state_shift": int(rp["state_shift"]),
         "r4r/time_offset": float(rp["time_offset"]),
+        "r4r/time_offset_solve": float(rp.get("time_offset_solve", 0.0)),
         "r4r/joint_offsets": [float(offsets.get(j["joint"], 0.0)) for j in robot_json["joints"]],
     }
     pfb = model.robot.parent_from_body.double().numpy()
@@ -473,12 +570,25 @@ def _nan_params(model: _Model, robot_json: JsonObject) -> JsonObject:
     out: JsonObject = {
         "r4r/state_shift": 0,
         "r4r/time_offset": math.nan,
+        "r4r/time_offset_solve": math.nan,
         "r4r/joint_offsets": [math.nan] * len(robot_json["joints"]),
     }
     out |= {f"r4r/joint/{j}/origin": nan7 for _, j in model.origins.values()}
     out |= {f"r4r/camera/{c}/link": None for c in model.cameras}
     out |= {f"r4r/camera/{c}/link_from_camera": nan7 for c in model.cameras}
     out |= {f"r4r/ee/{a}/link_from_ee": nan7 for a in model.effectors}
+    out |= {f"r4r/ee/{a}/shift": [math.nan] * 3 for a in model.effectors}
+    return out
+
+
+def _shifts(record: JsonObject, arms: list[str]) -> dict[str, np.ndarray]:
+    """Per end effector, the episode-frame translation `r4r correct --arm-mode shift` applied
+    (`corrections`, `<camera>:<arm>` entries with `shift_m`), zero when none."""
+
+    out = {arm: np.zeros(3) for arm in arms}
+    for entry in (record.get("corrections") or {}).values():
+        if isinstance(entry, dict) and entry.get("applied") and entry.get("shift_m") is not None:
+            out[entry["arm"]] = out[entry["arm"]] + np.asarray(entry["shift_m"], np.float64)
     return out
 
 
@@ -490,6 +600,7 @@ def _published(
     source: pa.Table,
     ours: pa.Table,
     layout: JsonObject,
+    side: dict[str, np.ndarray],
 ) -> tuple[dict[str, np.ndarray], JsonObject, tuple[float, float]]:
     """One reconstructed episode's published values (r4r features, `[T, ...]`), its replay
     parameters, and the largest replay-vs-reconstruction difference (m, rad)."""
@@ -501,10 +612,10 @@ def _published(
     }
     links = _camera_links(root, int(record["episode"]), list(model.cameras))
     params = _params(model, robot_json, record, links)
-    columns = {
+    columns = dict(side) | {
         j["feature"]: _array(source[j["feature"]], count)
         for j in robot_json["joints"]
-        if j.get("feature")
+        if j.get("feature") and j["feature"] not in side
     }
     columns |= {b["feature"]: stored[b["feature"]] for b in robot_json["bases"]}
     episode = params | {"length": count}
@@ -526,9 +637,13 @@ def _published(
         pose = stored[f"observation.camera.{cam}.pose"]
         mount, spread[cam] = _mount(None if link == replay.WORLD else poses[link], pose)
         params[f"r4r/camera/{cam}/link_from_camera"] = replay.pose_vector(mount).tolist()
+    shifts = _shifts(record, list(model.effectors))
     for arm, e in model.effectors.items():
-        mount, spread[arm] = _mount(poses[e["link"]], stored[f"observation.ee.{arm}.pose"])
+        pose = stored[f"observation.ee.{arm}.pose"].copy()
+        pose[:, :3] -= shifts[arm]
+        mount, spread[arm] = _mount(poses[e["link"]], pose)
         params[f"r4r/ee/{arm}/link_from_ee"] = replay.pose_vector(mount).tolist()
+        params[f"r4r/ee/{arm}/shift"] = shifts[arm].tolist()
     values = replay.episode_values(robot_json, params | {"length": count}, columns, urdf)
     worst = replay.errors(values, stored)
     check = (
@@ -540,17 +655,17 @@ def _published(
         "check_m": check[0],
         "check_rad": check[1],
     }
-    return stored | values, params, check
+    return side | stored | values, params, check
 
 
 def _write_data(
     root: Path,
     info: dict,
-    shards: list[Path],
-    records: dict[int, JsonObject],
+    parts: list[_Part],
+    part_of: dict[int, _Part],
     selection: list[int],
     layout: JsonObject,
-    model: _Model,
+    models: dict[str | None, _Model],
     robot_json: JsonObject,
     target: Path,
     checks: dict[int, JsonObject],
@@ -562,38 +677,50 @@ def _write_data(
 
     main = _main_episodes(root, selection)
     features = {n: f for n, f in layout["features"].items() if n not in INTERNAL}
-    ours = dict(_r4r_rows(shards))
+    ours = {e: rows for p in parts for e, rows in _r4r_rows(p.shards)}
     limit = float(info.get("data_files_size_in_mb", 100)) * 2**20
     writer, size, chunk, file, total = None, 0.0, 0, 0, 0
     meta: list[dict[str, object]] = []
     samples: dict[str, list[np.ndarray]] = {n: [] for n in features}
     every = max(1, sum(main[e]["length"] for e in selection) // STATS_ROWS)
     worst = (0.0, 0.0)
+    default = next(iter(models.values()))
     for new, source in enumerate(selection):
         row = main[source]
         base = _main_rows(root, info, row)
         count = base.num_rows
-        record = dict(records.get(source, {"episode": source, "error": "not reconstructed"}))
+        part = part_of.get(source)
+        group = None if part is None else part.group
+        model = models.get(group, default)
+        # The top-level robot (or a group whose every episode failed) is named by null
+        group = group if group in robot_json["groups"] else None
+        robot = replay.description(robot_json, group)
+        record = dict(records_of(part, source))
+        values: dict[str, np.ndarray] = {}
         if "error" not in record and source in ours:
             frames = ours[source]["frame_index"].to_numpy()
             if not np.array_equal(frames, np.arange(count)):
                 raise ValueError(f"episode {source}: frames {len(frames)} of {count} (--stride 1)")
+            side = _side_values(root, model, source, count)
+            assert part is not None
             values, params, check = _published(
-                root, model, robot_json, record, base, ours[source], layout
+                root, model, robot, record, base, ours[source], part.layout, side
             )
             if check[0] > config.check_m or check[1] > config.check_rad:
                 raise ValueError(f"episode {source}: replay differs from r4r by {check}")
             worst = (max(worst[0], check[0]), max(worst[1], check[1]))
         else:
-            values = {n: np.full((count, *f["shape"]), np.nan) for n, f in features.items()}
-            params = _nan_params(model, robot_json)
+            params = _nan_params(model, robot)
         table = base
         if new != source:
             table = _set(table, "episode_index", pa.array(np.full(count, new, dtype=np.int64)))
         table = _set(table, "index", pa.array(np.arange(total, total + count, dtype=np.int64)))
         stats: dict[str, object] = {}
         for name, f in features.items():
-            value = np.asarray(values[name], np.float64).reshape(count, *f["shape"])
+            value = values.get(name)
+            if value is None:  # failed, or a feature of another group's robot
+                value = np.full((count, *f["shape"]), np.nan)
+            value = np.asarray(value, np.float64).reshape(count, *f["shape"])
             table = _set(table, name, _column(value, list(f["shape"])))
             stats |= {f"stats/{name}/{k}": v for k, v in _stats(value).items()}
             if new % every == 0:
@@ -618,6 +745,7 @@ def _write_data(
                 "dataset_to_index": total + count,
                 "data/chunk_index": chunk,
                 "data/file_index": file,
+                "r4r/group": group,
             }
             | _quality(record, source, checks.get(source), verdicts.get(source), model)
             | params
@@ -628,10 +756,35 @@ def _write_data(
     return _write_episodes(target, meta, limit), samples, worst
 
 
+def records_of(part: _Part | None, source: int) -> JsonObject:
+    if part is None:
+        return {"episode": source, "error": "not reconstructed"}
+    return part.records[source]
+
+
+def _side_values(root: Path, model: _Model, episode: int, count: int) -> dict[str, np.ndarray]:
+    """The episode's joint features from the dataset's side table, by published name."""
+
+    if not model.side:
+        return {}
+    from r4r.data.lerobot import _root
+
+    table = _root(root).tables.side
+    assert table is not None
+    found = table.rows(episode, list(model.side.values()))
+    out = {}
+    for published, name in model.side.items():
+        value = np.asarray(found[name], np.float32).astype(np.float64).reshape(count, -1)
+        out[published] = value
+    return out
+
+
 def _write_episodes(target: Path, rows: list[dict[str, object]], limit: float) -> pa.Table:
     """`meta/episodes/chunk-*/file-*.parquet` in files of about `limit` bytes (LeRobot's
     chunked layout), every file in one schema; returns the episode index columns."""
 
+    keys = list(dict.fromkeys(k for row in rows for k in row))
+    rows = [{k: row.get(k) for k in keys} for row in rows]
     files: list[list[dict[str, object]]] = [[]]
     size = 0.0
     for row in rows:

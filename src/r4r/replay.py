@@ -260,6 +260,10 @@ def joint_positions(
         shift = float(episode["r4r/time_offset"]) + float(extra)
         if shift:
             value = _shifted(value, shift)
+        # A full solve's own time offset, interpolated on top (offsets commute with it)
+        solve = float(episode.get("r4r/time_offset_solve") or 0.0)
+        if solve:
+            value = _shifted(value, solve)
         q[j["joint"]] = value + float(episode["r4r/joint_offsets"][k])
     for joint in urdf:
         if joint.mimic is not None:
@@ -324,7 +328,12 @@ def episode_values(
     for arm, e in robot["effectors"].items():
         link = poses[e["link"]]
         mount = pose_matrix(np.asarray(episode[f"r4r/ee/{arm}/link_from_ee"], np.float64))
-        out[f"observation.ee.{arm}.pose"] = pose_vector(link @ mount)
+        pose = link @ mount
+        # A per-episode correction of the end effector's position in the episode frame
+        shift = episode.get(f"r4r/ee/{arm}/shift")
+        if shift is not None:
+            pose[:, :3, 3] += np.asarray(shift, np.float64)
+        out[f"observation.ee.{arm}.pose"] = pose_vector(pose)
 
         def point(p: dict) -> np.ndarray:
             at = poses[p["link"]]
@@ -374,6 +383,20 @@ def errors(
     return out
 
 
+def description(robot: dict, group: str | None) -> dict:
+    """The robot of a priors group (`robot.json` `groups`: a dataset mixing robots, each with
+    its own URDF, chosen per episode by `r4r/group`); the top level when `group` is null."""
+
+    return robot if not group else robot | robot["groups"][group]
+
+
+def inputs(robot: dict) -> list[str]:
+    """The features a replay reads: the joint map's and the floating bases'."""
+
+    features = {j["feature"] for j in robot["joints"] if j.get("feature")}
+    return sorted(features | {b["feature"] for b in robot["bases"]})
+
+
 class Replay:
     """A published dataset's replay: `episode(i)` the values, `check(i)` their errors."""
 
@@ -384,7 +407,7 @@ class Replay:
         meta = self.root / "meta"
         self.info = json.loads((meta / "info.json").read_text())
         self.robot = json.loads((meta / "robot.json").read_text())
-        self.urdf = parse_urdf((meta / self.robot["urdf"]).read_text())
+        self.urdfs: dict[str, list[Joint]] = {}
         tables = [pq.read_table(p) for p in sorted((meta / "episodes").glob("*/*.parquet"))]
         self.episodes = {int(r["episode_index"]): r for t in tables for r in t.to_pylist()}
 
@@ -408,18 +431,24 @@ class Replay:
             )
         return out
 
-    def inputs(self) -> list[str]:
-        features = {j["feature"] for j in self.robot["joints"] if j.get("feature")}
-        return sorted(features | {b["feature"] for b in self.robot["bases"]})
+    def description(self, index: int) -> tuple[dict, list[Joint]]:
+        """The episode's robot (`description`) and its parsed URDF."""
+
+        robot = description(self.robot, self.episodes[index].get("r4r/group"))
+        if robot["urdf"] not in self.urdfs:
+            text = (self.root / "meta" / robot["urdf"]).read_text()
+            self.urdfs[robot["urdf"]] = parse_urdf(text)
+        return robot, self.urdfs[robot["urdf"]]
 
     def joint_positions(self, index: int) -> dict[str, np.ndarray]:
-        row = self.episodes[index]
-        return joint_positions(self.robot, row, self.columns(index, self.inputs()), self.urdf)
+        robot, urdf = self.description(index)
+        columns = self.columns(index, inputs(robot))
+        return joint_positions(robot, self.episodes[index], columns, urdf)
 
     def episode(self, index: int) -> dict[str, np.ndarray]:
-        return episode_values(
-            self.robot, self.episodes[index], self.columns(index, self.inputs()), self.urdf
-        )
+        robot, urdf = self.description(index)
+        columns = self.columns(index, inputs(robot))
+        return episode_values(robot, self.episodes[index], columns, urdf)
 
     def check(self, index: int) -> dict[str, tuple[float, float]]:
         values = self.episode(index)
@@ -437,6 +466,8 @@ def main(argv: list[str]) -> None:
     )
     worst: dict[str, list[float]] = {}
     for index in chosen:
+        if replay.episodes[index].get("r4r/route") == "failed":
+            continue  # NaN throughout: nothing to replay
         for name, (d, r) in replay.check(index).items():
             w = worst.setdefault(name, [0.0, 0.0])
             w[0], w[1] = max(w[0], d), max(w[1], r)

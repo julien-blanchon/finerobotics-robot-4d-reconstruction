@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -40,11 +41,19 @@ WORLD = "world"
 
 
 def _rpy(rotation: np.ndarray) -> tuple[float, float, float]:
-    """URDF roll, pitch, yaw of `R = Rz(yaw) Ry(pitch) Rx(roll)`."""
+    """URDF roll, pitch, yaw of `R = Rz(yaw) Ry(pitch) Rx(roll)`.
 
-    roll = math.atan2(rotation[2, 1], rotation[2, 2])
-    pitch = math.atan2(-rotation[2, 0], math.hypot(rotation[0, 0], rotation[1, 0]))
-    yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+    Yaw and pitch first, then roll from what they leave (`Ry(−pitch) Rz(−yaw) R = Rx(roll)`):
+    at pitch ±90° (gimbal lock, e.g. AgiBot G1's arm joint 3) yaw is set to 0 and roll takes
+    the whole turn, instead of two angles from rounding noise that disagree."""
+
+    from r4r.replay import rpy_matrix
+
+    cos_pitch = math.hypot(rotation[0, 0], rotation[1, 0])
+    pitch = math.atan2(-rotation[2, 0], cos_pitch)
+    yaw = math.atan2(rotation[1, 0], rotation[0, 0]) if cos_pitch > 1e-9 else 0.0
+    rest = rpy_matrix(0.0, pitch, yaw).T @ rotation
+    roll = math.atan2(rest[2, 1], rest[2, 2])
     return roll, pitch, yaw
 
 
@@ -125,7 +134,9 @@ def _urdf_visuals(source: Path, assets: Assets) -> dict[str, list[ET.Element]]:
     (a visual whose mesh is missing is left out; a link left with none shows its collision
     geometry, e.g. OBJ conversions of COLLADA visuals)."""
 
-    root = ET.parse(source).getroot()
+    # Comments dropped first: some hold `--`, which XML forbids and MuJoCo's parser accepts
+    text = re.sub(r"<!--.*?-->", "", source.read_text(), flags=re.DOTALL)
+    root = ET.fromstring(text)
     out: dict[str, list[ET.Element]] = {}
     for link in root.iter("link"):
         visuals = _copied(link.findall("visual"), source, assets)
@@ -204,6 +215,7 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
     name: str,
     source: Path,
     bases: dict[str, tuple[str, ...]],
+    assets: Assets | None = None,
 ) -> tuple[str, dict[Path, str]]:
     """The URDF of `robot` (module doc) and its meshes (source file → name under `assets/`).
 
@@ -212,7 +224,7 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
 
     from r4r.rago.robot import HINGE, compile_model
 
-    assets = Assets()
+    assets = assets or Assets()  # shared by the descriptions of one dataset
     if source.suffix.lower() == ".urdf":
         visuals = _urdf_visuals(source, assets)
     else:

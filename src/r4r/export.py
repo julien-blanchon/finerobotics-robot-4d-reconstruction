@@ -68,6 +68,7 @@ from r4r.merge import (
     _write_card,
     _write_robot,
     gripper_checked,
+    mapping_groups,
     model_from_keys,
     record_keys,
 )
@@ -92,8 +93,8 @@ def context(root: Path, reconstruction: Path) -> JsonObject:
     written beside the shards."""
 
     parts, index_rows = [], {"episode": [], "group": [], "shard": []}
-    for group, shards in _parts(root, reconstruction):
-        layout, records = None, {}
+    for part_group, shards in _parts(root, reconstruction):
+        layout, records, where = None, {}, {}
         for path in shards:
             metadata = pq.read_schema(path).metadata or {}
             if LAYOUT_KEY in metadata and layout is None:
@@ -104,22 +105,31 @@ def context(root: Path, reconstruction: Path) -> JsonObject:
                 records[episode] = {k: record[k] for k in ("error", "replay") if k in record} | {
                     "episode": episode
                 }
+                where[episode] = str(path.relative_to(reconstruction))
+        # A part of no own description whose priors groups map the state differently: one
+        # published description per such group (`r4r.merge.mapping_groups`)
+        split = None
+        if part_group is None and layout is not None:
+            split = mapping_groups(root, layout, list(records))
+        for group, own_layout, members in split or [(part_group, layout, list(records))]:
+            mine = {e: records[e] for e in members}
+            for episode in members:
                 index_rows["episode"].append(episode)
                 index_rows["group"].append(group or "")
-                index_rows["shard"].append(str(path.relative_to(reconstruction)))
-        good = [e for e, r in records.items() if "error" not in r]
-        if good and not any("replay" in r for r in records.values()):
-            raise ValueError(f"{group}: shards without replay records (reconstruct again)")
-        parts.append(
-            {
-                "group": group,
-                "directory": str(shards[0].parent.relative_to(reconstruction)),
-                "layout": layout,
-                "keys": record_keys(records) if good else None,
-                "episodes": len(records),
-                "failed": len(records) - len(good),
-            }
-        )
+                index_rows["shard"].append(where[episode])
+            good = [e for e, r in mine.items() if "error" not in r]
+            if good and not any("replay" in r for r in mine.values()):
+                raise ValueError(f"{group}: shards without replay records (reconstruct again)")
+            parts.append(
+                {
+                    "group": group,
+                    "directory": str(shards[0].parent.relative_to(reconstruction)),
+                    "layout": own_layout,
+                    "keys": record_keys(mine) if good else None,
+                    "episodes": len(mine),
+                    "failed": len(mine) - len(good),
+                }
+            )
     out = {"dataset": f"{root.parent.parent.name}/{root.name}", "parts": parts}
     (reconstruction / CONTEXT).write_text(json.dumps(out) + "\n")
     table = pa.table(index_rows)
@@ -192,8 +202,8 @@ class State:
         # The wrist-view gripper check (`r4r.checks.gripper_view`), when it was run: its column
         # exists for every episode (null where not checked), in every worker alike
         self.gripper_views: dict[int, dict[str, str]] | None = None
-        for p in self.context["parts"]:
-            directory = reconstruction / p["directory"]
+        for name in dict.fromkeys(p["directory"] for p in self.context["parts"]):
+            directory = reconstruction / name
             self.checks |= checks_of(rows(directory / "checks.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
             for path in view_files(directory):

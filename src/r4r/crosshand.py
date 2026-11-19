@@ -41,6 +41,8 @@ The record of each episode (shard metadata, `crosshand`) holds the counts, `res_
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import sys
 import time
@@ -334,6 +336,13 @@ class Segmenter:
         return np.concatenate(out) if out else np.zeros((0, 1, 1), np.float32)
 
 
+@functools.cache
+def _segmenter(path: Path, threads: int) -> Segmenter:
+    """The segmenter loaded once per process (every shard of a worker shares it)."""
+
+    return Segmenter(path, threads)
+
+
 # Per episode --------------------------------------------------------------------------------
 
 
@@ -365,8 +374,24 @@ def _with_meshes(scene: Scene, root: Path, config: CrossConfig) -> Scene:
 def convex_parts(scene: Scene, hand: str, pieces: int) -> list[tuple[int, np.ndarray]]:
     """The hand's meshes as convex pieces (body, vertices [N, 3] in its frame): each mesh's
     vertices split into `pieces` spatial clusters (k-means, fixed seed; a thin mesh gets fewer),
-    a silhouette being the union of the pieces' projected hulls (`draw`)."""
+    a silhouette being the union of the pieces' projected hulls (`draw`). Computed once per
+    process for the same meshes (every episode of a dataset)."""
 
+    digest = hashlib.blake2b(f"{hand}/{pieces}".encode(), digest_size=16)
+    for body, vertices, _ in scene.surfaces:
+        if scene.body_names[body].startswith(hand + "_"):
+            digest.update(np.int64(body).tobytes())
+            digest.update(np.ascontiguousarray(vertices, np.float64).tobytes())
+    key = digest.hexdigest()
+    if key not in _PARTS:
+        _PARTS[key] = _convex_parts(scene, hand, pieces)
+    return _PARTS[key]
+
+
+_PARTS: dict[str, list[tuple[int, np.ndarray]]] = {}
+
+
+def _convex_parts(scene: Scene, hand: str, pieces: int) -> list[tuple[int, np.ndarray]]:
     rng = np.random.default_rng(0)
     out = []
     for body, vertices, _ in scene.surfaces:
@@ -771,7 +796,7 @@ def correct_shard(
     records = read_summary(path)
     if records and all("crosshand" in r for r in records):
         return {}
-    segmenter = Segmenter(PRIORS / config.model, threads)
+    segmenter = _segmenter(PRIORS / config.model, threads)
     statics = _own_masks(config)
     table = pq.read_table(path)
     layout_json = json.loads((pq.read_schema(path).metadata or {})[LAYOUT_KEY])
@@ -821,7 +846,7 @@ def correct_shard(
             if steps:
                 start = time.perf_counter()
                 decoded = keyframes(
-                    root, scene.episode, [int(scene.frames[t]) for t in steps], [camera]
+                    root, scene.episode, [int(scene.frames[t]) for t in steps], [camera], gap=None
                 )[camera]
                 clock["decode"] = clock.get("decode", 0.0) + time.perf_counter() - start
                 images[camera] = (steps, decoded.permute(0, 2, 3, 1).numpy())

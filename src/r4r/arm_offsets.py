@@ -73,9 +73,11 @@ class OffsetConfig:
         (0.008, 0.0, -0.249),
     )
     bodies: str = "zarm_{side}{n}_link"
-    body_numbers: tuple[int, ...] = (4, 5, 6, 7)
+    # Filled into `bodies` / `joints` as `n`: numbers (Kuavo's zarm_l4_link) or names (AgiBot
+    # X2W's left_elbow_pitch_link from "{side}_{n}_link" and "elbow_pitch")
+    body_numbers: tuple[int | str, ...] = (4, 5, 6, 7)
     joints: str = "zarm_{side}{n}_joint"
-    joint_numbers: tuple[int, ...] = (1, 2)
+    joint_numbers: tuple[int | str, ...] = (1, 2)
     frames: int = 12
     crop: int = 192
     size: int = 448
@@ -122,7 +124,7 @@ class _Model:
     height: int
 
 
-_MODELS: dict[tuple[str, OffsetConfig], _Model] = {}
+_MODELS: dict[tuple[str, OffsetConfig, str], _Model] = {}
 
 
 def _episode(root: Path, number: int, config: OffsetConfig) -> tuple[Any, Any, torch.Tensor]:
@@ -151,9 +153,6 @@ def _episode(root: Path, number: int, config: OffsetConfig) -> tuple[Any, Any, t
 
 
 def _model(root: Path, ep: Any, config: OffsetConfig) -> _Model:
-    key = (str(root), config)
-    if key in _MODELS:
-        return _MODELS[key]
     import mujoco
 
     from r4r.data.priors import PRIORS
@@ -163,6 +162,11 @@ def _model(root: Path, ep: Any, config: OffsetConfig) -> _Model:
     path = ep.robot if config.description is None else PRIORS / config.description
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in ep.cameras)
     bodies = body_mounts(ep.priors)
+    # One model per camera and body mounts: a dataset with per-station heads or arm bases
+    # (PrimeBot) fits each episode on its own station's
+    key = (str(root), config, repr((mounts, bodies)))
+    if key in _MODELS:
+        return _MODELS[key]
     robot = load_robot(path, cameras=mounts, bodies=bodies).to("cpu", torch.float64)
     compiled = compile_model(path, None, mounts, bodies, visual=True)
     names = [
@@ -408,6 +412,12 @@ def score_maps(
     return rows
 
 
+def _bias(value: float | list[float]) -> list[float]:
+    """A body's silhouette bias (px): vertical only (Kuavo) or `[dx, dy]` (AgiBot X2W)."""
+
+    return [float(value[0]), float(value[1])] if isinstance(value, list) else [0.0, float(value)]
+
+
 class _Scores:
     """Every (frame, body) score map of an episode, with what moves its drawn centroid."""
 
@@ -417,7 +427,7 @@ class _Scores:
         model: _Model,
         q: torch.Tensor,
         config: OffsetConfig,
-        vbias: dict[str, float],
+        vbias: dict[str, float | list[float]],
     ) -> None:
         robot = model.robot
         # each crop scores its own hand's bodies
@@ -436,7 +446,7 @@ class _Scores:
         self.S = torch.from_numpy(np.stack([r[5] for r in rows])).double()
         self.cell = torch.tensor([r[6] for r in rows], dtype=torch.float64)
         self.bias = torch.tensor(
-            [[0.0, vbias.get(r[2].replace(f"zarm_{r[0]}", "z"), 0.0)] for r in rows],
+            [_bias(vbias.get(r[2].replace(f"zarm_{r[0]}", "z"), 0.0)) for r in rows],
             dtype=torch.float64,
         )
         self.slots = torch.tensor(
@@ -507,7 +517,7 @@ def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]
     if not items:
         return out | {"status": "no view", "seconds": round(time.perf_counter() - began_wall, 2)}
     name = f"{root.parent.parent.name}/{root.name}"
-    vbias = model.parts["vbias"].get(name, {})
+    vbias = model.parts["vbias"].get(name, model.parts["vbias"].get("*", {}))
     try:
         rows = score_maps(root, number, items, model, config)
         theta = _optimise(_Scores(rows, model, q, config, vbias), config, None, config.steps)

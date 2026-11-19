@@ -939,8 +939,8 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
                 }
             )
             seconds.append(float(r.get("seconds", 0.0)))
-            # Per camera: ok / flagged (with the reasons) / unchecked / nan (`camera_verdicts`; without
-            # the mask QA, only the episode-level rules can flag)
+            # Per camera: ok / flagged (with the reasons) / unchecked / nan (`camera_verdicts`;
+            # without the mask QA, only the episode-level rules can flag)
             judged = camera_verdicts(
                 r,
                 flags[-1],

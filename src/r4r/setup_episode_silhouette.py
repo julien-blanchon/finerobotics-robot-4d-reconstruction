@@ -83,6 +83,7 @@ class Options:
     screen: int = 0  # >0: fit only the starts of the `screen` seeds of lowest loss
     uncovered: bool = False  # only episodes whose camera the route leaves uncalibrated
     check_px: float = 0.0  # >0: `r4r check`'s camera estimate (px at 512) must be below
+    note: str = ""  # documentation only
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:

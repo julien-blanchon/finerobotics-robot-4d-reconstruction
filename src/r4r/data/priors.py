@@ -162,14 +162,19 @@ matches keep the dataset-level priors. A group's other fields replace the datase
 (`for_episode`). Fitted values of a group's episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
-"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}}}`, set on top of the
+"ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}, "base_pose": false}}`,
+set on top of the
 dataset's (entry by entry;
 `kinematics` field by field: a station's fitted `offsets` and `time_offset`, which `r4r rig
 --write` puts there for a station's episodes; `ee` arm by arm, replacing that arm's whole entry;
 `joints` by `urdf_joint`, replacing the dataset's maps of those joints: a setup with another
 gripper model; `description` that setup's own description; `base_odometry` that setup's own
-base motion source, replacing the dataset's: a walking station of a robot that also stands) for
-the episodes whose `station` (episodes table) names them.
+base motion source, replacing the dataset's: a walking station of a robot that also stands;
+`base_pose` false: the base's motion in the world is unknown on that setup, so its episodes
+are drawn in the base frame at every frame, every camera and end effector posed, and
+`observation.base.pose` written NaN, as a dataset-level `"base_pose": false` does for every
+episode: a robot that walks with no odometry recorded, every camera on the robot) for the
+episodes whose `station` (episodes table) names them.
 Static cameras re-placed independently of each other have their own setup keys: an episode's
 `station.<camera>` (episodes table) names the block that camera's values come from, on top of
 its common `station`'s; only that camera's entry of the block is read (bodies come from the
@@ -481,6 +486,9 @@ class EffectorPrior:
 @dataclass(frozen=True, slots=True)
 class DatasetPriors:
     base: Literal["fixed", "mobile"] = "fixed"
+    # False: the base's motion in the world is unknown (`observation.base.pose` NaN; the
+    # cameras and end effectors in the base frame); a station can set it (module doc)
+    base_pose: bool = True
     joints: tuple[JointMap, ...] = ()
     removed_joints: tuple[str, ...] = ()
     state_shift: int = 0
@@ -688,6 +696,7 @@ class DatasetPriors:
             ee=ee,
             joints=joints,
             description=override.get("description", self.description),
+            base_pose=bool(override.get("base_pose", self.base_pose)),
             base_odometry=(
                 _odometry(override["base_odometry"], f"{where}: base_odometry")
                 if "base_odometry" in override
@@ -933,6 +942,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
     odometry = _odometry(raw.get("base_odometry"), f"{path}: base_odometry")
     return DatasetPriors(
         base=raw.get("base", "fixed"),
+        base_pose=bool(raw.get("base_pose", True)),
         base_odometry=odometry,
         bodies=bodies,
         joints=joints,
@@ -1007,7 +1017,7 @@ def _keys(cls: type) -> frozenset[str]:
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play"})
 STATION_KEYS = frozenset(
-    {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry"}
+    {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry", "base_pose"}
 )
 # What a group may set (the robot and its cameras; not stations, odometry or other groups)
 GROUP_KEYS = frozenset(

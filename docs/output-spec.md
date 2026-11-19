@@ -317,3 +317,38 @@ r4r merge   <dataset> out/ dest/ --verify       # and replay every episode again
 reconstruction covers a sample, which is then renumbered from 0 (`r4r/source_episode_index`).
 Videos are linked, not copied (the files the episodes use). The merge needs every frame
 (`reconstruct --stride 1`).
+
+## Checked on (2026-11-19)
+
+`r4r produce --skip qa` then `r4r merge --verify` on samples spanning the format's cases
+(`tests/test_export.py` replays every sample export and checks it loads with
+`LeRobotDataset`; `tests/test_replay.py` checks the URDF against r4r's MuJoCo kinematics to
+1e-12 on yam, hifi_umi, hy_embodied, rby1 and Kuavo). Replay: the published values against the
+replayer from the written files; reconstruction: the published values against r4r's own
+shards (float32 rounding of the shards, nothing else).
+
+| dataset | case | episodes | replay max (m / rad) | vs reconstruction (m / rad) |
+|---|---|---|---|---|
+| abc-130k/abc-640x480 | static bimanual arm, per-station top camera, one light-route episode (top solved per episode), per-station joint offsets, right base origin per episode | 0, 21, 30000 | 3.7e-8 / 1.1e-7 | 4.6e-8 / 1.3e-7 |
+| hy-embodied | handheld UMI (two floating devices, no joints), cam_high rotation recorded per episode | 1214, 5100, 11597 | 3.7e-8 / 8.9e-8 | 6.2e-8 / 1.4e-7 |
+| realomni-10kh | handheld UMI, two devices, cross-hand fit moving robot1 per frame (up to 9 cm, 21°) | 100, 5145, 14118 | 3.0e-8 / 8.9e-8 | 7.5e-8 / 2.8e-7 |
+| airoa-moma-5k | mobile HSR (base from its odometry record), head mount per unit | 0, 5332, 6687 | 4.3e-8 / 8.4e-8 | 5.8e-8 / 1.5e-7 |
+| robocoin/lane01-leju-kuavo | humanoid, per-episode arm joint offsets, hand joints on their own clock | 1, 1173, 1174 | 3.5e-8 / 9.4e-8 | — / — (passes the 1e-4 gate) |
+| molmobot/rby1-pick-10 | simulation, mobile, per-episode camera mounts and focals | 0, 100, 20000; and 0-299 | 8.2e-8 / 9.4e-8 | passes the 1e-4 gate |
+| abc-130k/abc-848x480 (Hub trial, private `finerobotics/r4r-trial-abc-848x480`) | as abc-640, read back from the Hub | 0-4 | 3.3e-8 / 9.4e-8 | 4.9e-8 / 1.2e-7 |
+
+**Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
+parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300
+episodes; per-episode statistics of the new features, replay parameters, the JSON record) and
+the robot files once (0.02-31 MB: meshes).
+
+**Not covered yet** (the export's replay-vs-reconstruction gate, 1e-4 m / 1e-4 rad, stops on
+them rather than publish a value the replay cannot give):
+
+- `r4r correct --arm-mode shift`: a per-episode translation of an end effector in the episode
+  frame is not rigid on a link (camera turns, `r4r correct` and `--arms`, are: they land in
+  `link_from_camera` / `link_from_ee`);
+- the full route's bundle time offset, interpolated on top of the dataset's;
+- joints from an r4r side table (`r4r ik`: fractal, language-table) rather than a dataset
+  feature;
+- priors groups with their own description (ActionNet, robomind2 5b28): one export per group.

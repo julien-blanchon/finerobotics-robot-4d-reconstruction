@@ -158,7 +158,7 @@ def record(context: SetupContext, o: Options, rows: list[dict]) -> None:
         if o.check_px > 0 and not context.masks_only:
             confirm(context, o, rows)
             write(context.root, o.camera, rows)
-        with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as log:
+        with log_path(context, o.camera).open("a") as log:
             for row in rows:
                 log.write(json.dumps(row) + "\n")
 
@@ -205,12 +205,21 @@ def copy_rows(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
 
         with _locked(context.target / f".setup-episode-silhouette-{o.camera}.lock"):
             write(context.root, o.camera, rows)
-            with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as f:
+            with log_path(context, o.camera).open("a") as f:
                 for row in rows:
                     f.write(json.dumps(row) + "\n")
     print(f"episode_silhouette {o.camera}: {len(rows)} copied from {o.copy_from}, "
           f"{len(todo) - len(rows) - len(loose)} left for a later run, {len(loose)} unmapped")
     return loose
+
+
+def log_path(context: SetupContext, camera: str) -> Path:
+    """The stage's log of every tried episode, one per HF job (`$JOB`: the jobs of a run share
+    one output folder)."""
+
+    job = os.environ.get("JOB")
+    suffix = f"-job{job}" if job else ""
+    return context.target / f"setup-episode-silhouette-{camera}{suffix}.jsonl"
 
 
 def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:

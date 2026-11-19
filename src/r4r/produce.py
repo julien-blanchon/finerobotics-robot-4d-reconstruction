@@ -100,6 +100,7 @@ SETUP_STAGES = {
     "lens_group": "r4r.setup_lens:produce_stage",
     "hand_rotation": "r4r.setup_hands:produce_stage",
     "episode_silhouette": "r4r.setup_episode_silhouette:produce_stage",
+    "episode_mount": "r4r.setup_mount:produce_stage",
 }
 
 
@@ -460,6 +461,7 @@ class Produce:
             extra = {
                 "prefetch_wait_s": round(waited, 2),
                 "prefetch_mb": round((fetch.bytes - fetched) / 2**20, 1),
+                "prefetch_skipped": fetch.skipped,
             }
             self._steps(
                 root, name, steps, (k, count), (worker, workers), out, selection, [k], extra

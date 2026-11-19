@@ -212,6 +212,8 @@ class Steps:
     # Station keys whose dataset-level values are the setup's own calibration (not a
     # `fallback` in the flags): a list of keys, or "*" for every key
     station_defaults: tuple[str, ...] | str = ()
+    # The integrity scan at finalize (`r4r.checks.integrity`, `integrity.parquet`)
+    integrity: bool = True
     notes: str = ""
 
 
@@ -252,6 +254,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 nan_cameras=tuple(entry.get("nan_cameras", ())),
                 crosshand=_crosshand(entry.get("crosshand")),
                 route=entry.get("route", ""),
+                integrity=bool(entry.get("integrity", True)),
                 notes=entry.get("notes", ""),
                 station_defaults=entry.get("station_defaults", ())
                 if entry.get("station_defaults") == "*"
@@ -838,6 +841,7 @@ def _steps_json(steps: Steps) -> dict[str, object]:
         "qa": None if not steps.qa_set else (dataclasses.asdict(steps.qa) if steps.qa else False),
         "nan_cameras": list(steps.nan_cameras),
         "crosshand": None if steps.crosshand is None else steps.crosshand.model,
+        "integrity": steps.integrity,
     }
 
 
@@ -930,6 +934,48 @@ def frozen_shard(dataset: str, root: Path, path: Path, stale_arm: bool = False) 
     write_rows(rows, out)
 
 
+def _integrity_counts(target: Path) -> dict[str, int] | None:
+    """Episodes per integrity severity (`integrity.parquet`), None when not scanned."""
+
+    import pyarrow.parquet as pq
+
+    path = target / "integrity.parquet"
+    if not path.exists():
+        return None
+    return _count(str(v or "ok") for v in pq.read_table(path, columns=["severity"])["severity"].to_pylist())
+
+
+def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:
+    """The integrity scan (`r4r.checks.integrity`) of the data files holding the selected
+    episodes, into `integrity.parquet` (the selection's rows; the root's baselines from those
+    files' episodes). A failure is reported, not raised: the scan is a flag, not a step the
+    export needs."""
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    from r4r.checks import integrity
+
+    try:
+        meta = integrity.episodes_meta(root)
+        wanted = pa.array(sorted(selection), pa.int64())
+        mine = meta.filter(pc.is_in(meta["episode_index"].cast(pa.int64()), value_set=wanted))
+        info = json.loads((root / "meta" / "info.json").read_text())
+        pairs = set(zip(mine["data/chunk_index"].to_pylist(), mine["data/file_index"].to_pylist(), strict=True))
+        files = [root / info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)]
+        lay = integrity.layout(root)
+        scanned = integrity.scan_files(root, files, lay)
+        table, summary = integrity.finalize(
+            root, scanned.table, scanned.errors, video_sample, ignore=integrity.ignored(root), lay=lay
+        )
+        table = table.filter(pc.is_in(table["episode"], value_set=wanted))
+        pq.write_table(table, target / "integrity.parquet")
+        (target / "integrity.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
+    except Exception as error:  # the flags are extra: never stop a finalize on them
+        print(f"integrity: {type(error).__name__}: {error}")
+
+
 def finalize(root: Path, target: Path, selection: list[int], size: int, steps: Steps) -> None:
     """Gather the shards' checks (`checks.parquet`, which `r4r merge` reads), frozen flags,
     one flag row per episode (`flags.parquet`) and the measured cost (`production.json`). Says
@@ -958,6 +1004,8 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
     if (target / "checks.parquet").exists():
         for row in pq.read_table(target / "checks.parquet").to_pylist():
             checks.setdefault(int(row["episode"]), []).append(row)
+    if steps.integrity and not (target / "integrity.parquet").exists():
+        integrity_step(root, target, selection)
     from r4r.checks.masks import QaConfig, camera_verdicts, episode_flags
 
     qa_parts = sorted(target.glob("qa-[0-9]*.parquet"))
@@ -1075,6 +1123,7 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
         "corrected": sum(bool(f["corrected"]) for f in flags),
         "crosshand_flagged": sum(bool(f["crosshand_flagged"]) for f in flags),
         "fallback": sum(bool(f["fallback"]) for f in flags),
+        "integrity": _integrity_counts(target),
         "cpu_s_per_episode": round(cpu / done, 3),
         "cpu_s_per_episode_by_step": by_step,
         # GPU steps' wall per episode, model loading included (an upper bound at small samples)

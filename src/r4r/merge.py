@@ -256,9 +256,29 @@ def _checks(directory: Path) -> dict[int, JsonObject]:
     checked), and per camera its sync ρ and estimated pixel error (`r4r.checks.episode`)."""
 
     path = directory / "checks.parquet"
-    if not path.exists():
-        return {}
-    return checks_of(pq.read_table(path).to_pylist())
+    found = checks_of(pq.read_table(path).to_pylist()) if path.exists() else {}
+    integrity = directory / "integrity.parquet"
+    if integrity.exists():
+        with_integrity(found, pq.read_table(integrity).to_pylist())
+    return found
+
+
+def with_integrity(checks: dict[int, JsonObject], table_rows: list[dict]) -> None:
+    """Add each episode's integrity result (`r4r.checks.integrity`, `integrity.parquet` rows)
+    to its checks as `integrity`: severity, reasons, per-check flags, gripper faults."""
+
+    from r4r.checks.integrity import CHECKS
+
+    for row in table_rows:
+        episode = int(row["episode"])
+        checks.setdefault(episode, {})["integrity"] = {
+            "severity": row.get("severity"),
+            "reasons": list(row.get("reasons") or []),
+            "checks": {c: row.get(c) for c in CHECKS},
+            "gripper_faults": dict(
+                f.split("=", 1) for f in (row.get("gripper_faults") or []) if "=" in f
+            ),
+        }
 
 
 def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
@@ -330,12 +350,15 @@ def verdicts_of(table_rows: list[dict]) -> dict[int, JsonObject]:
 
 def valid(checks: JsonObject | None) -> bool | None:
     """An episode's verdict from its `r4r check` results: False when its state does not drive
-    its video (`sync_flagged`) or its arm state is frozen, True when both checks ran and
+    its video (`sync_flagged`), its arm state is frozen or its integrity scan found a fault of
+    severity `invalid` (`r4r.checks.integrity`), True when both checks ran and
     passed, None otherwise (not checked; no calibrated camera to measure sync on)."""
 
     if checks is None:
         return None
     if checks.get("sync_flagged") or checks.get("frozen"):
+        return False
+    if (checks.get("integrity") or {}).get("severity") == "invalid":
         return False
     ran = checks.get("frozen") is not None and checks.get("sync_rho") is not None
     return True if ran else None
@@ -877,7 +900,7 @@ def _published(
         params[f"r4r/ee/{arm}/shift"] = shifts[arm].tolist()
     # A hand whose recorded jaw opening is a fault (`r4r.checks.gripper`): its finger joints are
     # unknown, so its gripper, aperture and fingertips are NaN, in the replay as in the record
-    faults = gripper_faults(root, robot_json, layout, columns)
+    faults = gripper_faults(root, robot_json, layout, columns, record.get("integrity_gripper"))
     if faults:
         record["gripper_faults"] = {arm: kind for arm, (kind, _) in faults.items()}
         offsets = list(params["r4r/joint_offsets"])
@@ -945,6 +968,7 @@ def _write_data(
         group = group if group in robot_json["groups"] else None
         robot = replay.description(robot_json, group)
         record = dict(records_of(part, source))
+        record |= integrity_gripper(checks.get(source))
         values: dict[str, np.ndarray] = {}
         if "error" not in record and source in ours:
             frames = ours[source]["frame_index"].to_numpy()
@@ -1067,6 +1091,14 @@ def _write_episodes(target: Path, rows: list[dict[str, object]], limit: float) -
     return pa.concat_tables([t.select(keep) for t in tables], promote_options="permissive")
 
 
+def integrity_gripper(checks: JsonObject | None) -> JsonObject:
+    """`{"integrity_gripper": {arm: fault}}` when the episode's integrity scan found gripper
+    channel faults (their values are written NaN, `_published`), else `{}`."""
+
+    found = ((checks or {}).get("integrity") or {}).get("gripper_faults") or {}
+    return {"integrity_gripper": dict(found)} if found else {}
+
+
 def gripper_checked(root: Path) -> bool:
     """Whether the dataset's priors ask for the gripper channel check (`r4r.checks.gripper`)."""
 
@@ -1076,25 +1108,34 @@ def gripper_checked(root: Path) -> bool:
 
 
 def gripper_faults(
-    root: Path, robot_json: JsonObject, layout: JsonObject, columns: dict[str, np.ndarray]
+    root: Path,
+    robot_json: JsonObject,
+    layout: JsonObject,
+    columns: dict[str, np.ndarray],
+    found: dict[str, str] | None = None,
 ) -> dict[str, tuple[str, list[int]]]:
-    """Per arm with a faulty recorded jaw opening (`r4r.checks.gripper`): the fault and the
-    indices in `robot_json["joints"]` of its finger joints; empty unless the priors ask."""
+    """Per arm with a faulty recorded jaw opening: the fault and the indices in
+    `robot_json["joints"]` of its finger joints. From the priors' rule (`r4r.checks.gripper`,
+    only when they ask) and the integrity scan's `found` faults (arm -> fault,
+    `r4r.checks.integrity`); empty when neither has one."""
 
     from r4r.checks.gripper import GripperFaults, channels, episode_faults
     from r4r.data.lerobot import _root
 
     raw = _root(root).priors.gripper_faults
-    if raw is None:
+    if raw is None and not found:
         return {}
     own = {
         name.split(".")[2]: list((f.get("info") or {}).get("ee.state_names", []))
         for name, f in layout["features"].items()
         if name.startswith("observation.ee.") and name.endswith(".pose")
     }
-    found = channels(robot_json, own)
-    kinds = episode_faults(GripperFaults.parse(raw), found, columns)
-    return {arm: (kind, found[arm]["joints"]) for arm, kind in kinds.items()}
+    driven = channels(robot_json, own)
+    kinds = {} if raw is None else episode_faults(GripperFaults.parse(raw), driven, columns)
+    for arm, kind in (found or {}).items():
+        if arm in driven:
+            kinds.setdefault(arm, kind)
+    return {arm: (kind, driven[arm]["joints"]) for arm, kind in kinds.items()}
 
 
 def _quality(
@@ -1150,7 +1191,21 @@ def _quality(
             )
             for arm in model.effectors
         }
-    return out
+    return out | _integrity_columns(None if checks is None else checks.get("integrity"))
+
+
+def _integrity_columns(found: JsonObject | None) -> JsonObject:
+    """The `r4r/integrity/*` columns of an episode (spec 'Per-episode columns'): null when the
+    integrity scan did not run."""
+
+    from r4r.checks.integrity import CHECKS
+
+    found = found or {}
+    flags = found.get("checks") or {}
+    return {
+        "r4r/integrity/severity": found.get("severity"),
+        "r4r/integrity/reasons": list(found.get("reasons") or []),
+    } | {f"r4r/integrity/{c}": flags.get(c) for c in CHECKS}
 
 
 def aperture_reliable(view: str | None, fault: str | None) -> bool | None:

@@ -99,7 +99,8 @@ published: the joint map gives them exactly (`replay.joint_positions`).
 - a frame where a handheld device's tracking was lost: its base, cameras, end effector and
   fingertips NaN in that frame;
 - a hand whose recorded jaw opening is a fault (datasets whose priors set `gripper_faults`,
-  `r4r.checks.gripper`: constant over the episode, or only the encoder's two rails): its
+  `r4r.checks.gripper`: constant over the episode, or only the encoder's two rails; or the
+  integrity scan's `gripper_constant`, `gripper_binary`, `gripper_inverted`): its
   `gripper`, `aperture` and `fingertips` NaN in every frame of that episode (its finger joints'
   `r4r/joint_offsets` NaN), named in `r4r/ee/<arm>/gripper_fault`;
 - a mobile base whose motion is not recorded: `observation.base.pose` NaN (feature info
@@ -135,7 +136,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/source_episode_index` | int64 | the delivered episode (equal to `episode_index` unless a sample was exported) |
 | `r4r/route` | string | `fast` (held or recorded values), `light` (episode-scope unknowns solved on bursts of frames), `full` (whole rig), `failed` |
 | `r4r/error` | string | why the episode failed (null otherwise) |
-| `r4r/valid` | bool | false: the state does not drive the video (`sync`) or the arm state is frozen; true: both checks ran and passed; null: not checked |
+| `r4r/valid` | bool | false: the state does not drive the video (`sync`), the arm state is frozen, or the integrity scan found a fault of severity `invalid`; true: sync and frozen ran and passed; null: not checked |
 | `r4r/sync_rho` | float64 | mean correlation of image change and state-predicted motion (`r4r check`) |
 | `r4r/frozen` | bool | the recorded arm state never moves while the video does |
 | `r4r/fit_flagged` | bool | the light route's fit check flagged the episode's records |
@@ -149,6 +150,9 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/ee/<arm>/gripper_view` | string | only when the wrist-view gripper check was run (`r4r.checks.gripper_view`): `ok`, `mismatch` (the published opening does not follow the jaws in the wrist view), `unreadable`, null for an arm without a calibrated wrist view (section 'Gripper opening') |
 | `r4r/ee/<arm>/aperture_reliable` | bool | with `gripper_view`: false when the arm's channel is faulty (`gripper_fault`) or the wrist view says `mismatch`, true when `ok`, null otherwise |
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
+| `r4r/integrity/severity` | string | the worst recording fault the integrity scan found (`docs/episode-integrity.md`): `invalid`, `nan`, `flag`; null: none, or not scanned |
+| `r4r/integrity/reasons` | list<string> | the faults found, `check: detail` |
+| `r4r/integrity/<check>` | bool | one per check of `docs/episode-integrity.md` (`gripper_binary`, `arm_stale`, `video_order`, ...): true when it fired, null when it did not run |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 
 **QA verdicts.** `nan`: the camera is NaN (no pose; `r4r/camera/<cam>/source` says why).

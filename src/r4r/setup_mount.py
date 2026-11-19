@@ -74,6 +74,9 @@ class Options:
     translation: float = 0.0  # prior std of the shift (m); 0: rotation only
     points: int = 1600
     samples: int = 150
+    # Mask parts farther than this (px at 512 wide) from the robot drawn at the start are left
+    # out (other robots in the view); 0: every part kept
+    near_px: float = 40.0
     gate_loss: float = 3.0
     max_deg: float = 20.0
     agree_deg: float = 1.5
@@ -327,6 +330,8 @@ class MountFitter:
         o = self.o
         frames = sorted(masks)
         points = self.link_points(episode, frames)
+        if o.near_px > 0:
+            masks = self.near(masks, frames, points)
         distance, pixels = sil.mask_terms(masks, frames, self.size, o.samples, self.reduce)
         rng = np.random.default_rng(episode)
         starts = rng.normal(size=(o.starts, 3)) * math.radians(o.jitter_deg)
@@ -361,6 +366,34 @@ class MountFitter:
             "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg",
             "fit_s": round(time.perf_counter() - began, 2),
         }
+
+    def near(
+        self, masks: dict[int, np.ndarray], frames: list[int], points: torch.Tensor
+    ) -> dict[int, np.ndarray]:
+        """Each mask without its connected parts farther than `near_px` (at 512 px wide) from
+        every point drawn at the start mount: other robots and people in the view."""
+
+        import cv2
+        import torch
+
+        r0, t0 = self.starts[self.o.camera]
+        local = torch.einsum("ji,fpj->fpi", torch.tensor(r0), points - torch.tensor(t0))
+        uv, front = self.project(local)
+        h, w = self.size
+        radius = max(int(round(self.o.near_px * w / 512)), 1)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        out = {}
+        for i, f in enumerate(frames):
+            drawn = np.zeros((h, w), np.uint8)
+            for u, v in uv[i][front[i]].numpy():
+                if 0 <= u < w and 0 <= v < h:
+                    drawn[int(v), int(u)] = 1
+            drawn = cv2.dilate(drawn, kernel)
+            mask = (masks[f] > 0).astype(np.uint8)
+            count, labels = cv2.connectedComponents(mask)
+            keep = np.unique(labels[(drawn > 0) & (mask > 0)])
+            out[f] = np.isin(labels, keep[keep > 0]).astype(np.uint8) * 255
+        return out
 
     def mount(self, camera: str, fit: Fit) -> list[float]:
         """`camera`'s corrected mount `[x, y, z, qw, qx, qy, qz]` on the link."""

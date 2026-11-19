@@ -55,6 +55,13 @@ What most of a root's episodes do is by design. The rules compare each episode t
   constant, so `state_frozen` needs the action to move (on real robots a whole state exactly
   constant over an episode is a stale record).
 
+- **systematic** faults: a check of severity `nan` or `flag` that fires on half a root's scanned
+  episodes or more (`jump`, `pose_jump`, `state_held`, `gripper_*`, `action_lag`,
+  `tracking_lost`, `nonfinite`, `limits`) is the dataset's own representation, not a per-episode
+  fault: it is not flagged per episode and is listed in `integrity.json` `baselines.systematic`
+  (with its share) for the dataset's record. Invalid faults are never systematic (RoboMIND
+  ur5e-real has stale arms in 89 % of its episodes).
+
 A dataset can also declare a check by design in its priors: `"integrity": {"ignore": ["check",
 ...], "notes": "why"}`.
 

@@ -110,7 +110,10 @@ DESIGN_SHARE = 0.5  # a pattern in at least this share of a root's episodes is b
 ARM_WORKS = 0.1  # rad: the joint spread of an arm used in the episode (a gripper on a resting arm stays put)
 HAND_MOVING = 0.3  # m/s: the peak speed of a handheld device that is used, not lying idle
 HAND_TRAVEL = 0.03  # m: the position spread of a handheld device that is used
-GRIPPER_IDLE_SHARE = 0.15  # constant gripper channels in this share of a root's episodes: by design
+GRIPPER_IDLE_SHARE = 0.15
+# checks a root can have systematically (by design or a representation): see `rules`
+SYSTEMATIC = ("jump", "pose_jump", "state_held", "gripper_lag", "action_lag", "tracking_lost",
+              "nonfinite", "limits", "gripper_constant", "gripper_binary", "gripper_inverted")  # constant gripper channels in this share of a root's episodes: by design
 MOVING = 1e-3  # spread (rad or m) under which a joint does not move
 BLACK_GREY = 12.0  # mean grey of a black frame
 FROZEN_GREY = 0.5  # mean absolute grey change between sampled frames of a frozen video
@@ -1287,6 +1290,15 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
             norm = np.linalg.norm(g, axis=1)
             mark("gravity", np.isfinite(norm) & (norm > 0) & (norm < GRAVITY_RESULTANT),
                  lambda i, v=norm: f"{hand}: gravity in the world frame wanders (resultant {v[i]:.2f})")  # fmt: skip
+    # a fault of nan or flag severity in half a root's episodes or more is the dataset's own way
+    # (a joint's representation, chunked tracking): reported for the root (`systematic`), not
+    # per episode; invalid faults stay (RoboMIND ur5e-real's stale arms are 89 % of it)
+    if n >= 20:
+        for check, (level, _) in CHECKS.items():
+            if level != "invalid" and check in SYSTEMATIC and hits[check].mean() >= DESIGN_SHARE:
+                base.setdefault("systematic", {})[check] = round(float(hits[check].mean()), 3)
+                hits[check][:] = False
+                detail[check] = [None] * n
     for check in ignore:
         if check in hits:
             hits[check][:] = False

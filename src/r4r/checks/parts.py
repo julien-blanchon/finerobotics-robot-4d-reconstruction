@@ -482,9 +482,23 @@ def correct_from_probabilities(
     return Correction(matrix, degrees, len(rows), frames, applied, reason)
 
 
-def rotated_cameras(table: pa.Table, camera: str, matrices: dict[int, np.ndarray]) -> pa.Table:
+def rotated_cameras(
+    table: pa.Table,
+    camera: str,
+    matrices: dict[int, np.ndarray],
+    carried: tuple[str, ...] = (),
+) -> pa.Table:
     """A shard's frame table with `camera`'s pose column (spec layout, episode frame) moved to
-    `pose · E` on the rows of each episode in `matrices` (episode -> E)."""
+    `pose · E` on the rows of each episode in `matrices` (episode -> E).
+
+    `carried`: other cameras rigid on the same link (AgiBot G1's head fisheyes beside
+    top_head), moved with it: per frame `W = pose · E · pose⁻¹` (the head turned about the
+    corrected camera's centre), each carried camera's pose to `W · pose`. The correction
+    measures how far the head sits from where its kinematics put it, which every camera on the
+    head shares."""
+
+    if carried and matrices:
+        table = _carried(table, camera, matrices, carried)
 
     import pyarrow as pa
 
@@ -507,3 +521,40 @@ def rotated_cameras(table: pa.Table, camera: str, matrices: dict[int, np.ndarray
     moved[~finite] = poses[~finite]
     out = _vectors(moved)
     return table.set_column(table.schema.get_field_index(name), pa.field(name, out.type), out)
+
+
+def _carried(
+    table: pa.Table, camera: str, matrices: dict[int, np.ndarray], carried: tuple[str, ...]
+) -> pa.Table:
+    """`table` with each camera of `carried` moved by `camera`'s correction (`rotated_cameras`),
+    `camera` itself unchanged."""
+
+    import pyarrow as pa
+
+    from r4r.output import _vectors, pose_matrix, pose_vector
+
+    def poses(name: str) -> torch.Tensor:
+        column = table.column(name).combine_chunks()
+        flat = np.asarray(column.flatten().to_numpy(zero_copy_only=False), np.float64)
+        return torch.from_numpy(flat.reshape(-1, 7))
+
+    reference = pose_matrix(poses(f"observation.camera.{camera}.pose"))
+    episodes = np.asarray(table.column("episode_index").to_numpy())
+    world = torch.eye(4, dtype=torch.float64).repeat(len(reference), 1, 1)
+    for episode, matrix in matrices.items():
+        rows = torch.from_numpy(np.flatnonzero(episodes == episode))
+        if len(rows):
+            moved = reference[rows] @ torch.from_numpy(matrix)
+            world[rows] = moved @ torch.linalg.inv(reference[rows])
+    world[~torch.isfinite(world).all(-1).all(-1)] = torch.eye(4, dtype=torch.float64)
+    for other in carried:
+        name = f"observation.camera.{other}.pose"
+        if name not in table.column_names:
+            continue
+        before = poses(name)
+        moved = pose_vector(world @ pose_matrix(before))
+        finite = torch.isfinite(before).all(1)
+        moved[~finite] = before[~finite]
+        out = _vectors(moved)
+        table = table.set_column(table.schema.get_field_index(name), pa.field(name, out.type), out)
+    return table

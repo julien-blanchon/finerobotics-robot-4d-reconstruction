@@ -964,21 +964,34 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 - **xvla-soft-fold** (failing in `docs/status.md`, newer records 4.7-9.4 px): cam_high and the
   right base per session (`source/group`, 20 sessions; 16 fitted by `r4r silhouette --free-body`);
   the 4 failing sessions and 242 unkeyed episodes keep the dataset camera (`fallback`).
-- **lane02** (passing since 2026-11-19, pooled fresh checked 15.6 px, n 97): Piper joint zeros per
+- **lane02** (passing since 2026-11-19, pooled fresh checked 16.4 px, n 99, independent reader on the flagged set): Piper joint zeros per
   episode and arm (`offset.*`) derived from the recorded end effector for all 16,258 episodes
   (scratch `fwclass.py` / `fwwrite.py`); cam_high per setup (590 keys); the video lags the state by
   0.3 s in most setups: a per-episode `time_offset` column (frames) in the episodes table, added to
   the kinematics time offset, so `r4r produce` applies it with no extra step. cam_high held on the
   91 setups the lag-aware silhouette gate passed (fresh 14.5 px, n 55) and, since 2026-11-19, on the
-  176 gate-flagged setups at their fitted pose (fresh 16.6 px, n 42, against 66.5 px on the dataset
-  camera they had; 39.7 h); the `silhouette` stage now writes a gate-flagged fit too
+  176 gate-flagged setups at their fitted pose (fresh 16.6 px, n 42; an independent blind reader on
+  the same targets 17.3 px, n 44, p90 119.7, against 54.8 px on the dataset camera they had; 39.7 h); the `silhouette` stage now writes a gate-flagged fit too
   (`write_rejected`), so a setup never tried follows the same rule. NaN (start only): the 294 setups
   under 13 episodes (12.3 h, no two disjoint samples) and the 27 with no fit (13.7 h). The Hub copy
   has the same video sizes and `meta/episodes` layout as the delivery: no `resolution` needed.
   Record: `priors/onboarding/agilex__cobot_magic.md`, 'lane02 gate-flagged setups'.
-- **robocoin lane104** (failing, 22.7 px): the organize_desk_fail repo's video lags its state by 9
+- **robocoin lane104** (passing since 2026-11-19, fresh checked facing clicks 18.5 px, n 42; per-setup cam_head_rgb held, flagged setups NaN): the organize_desk_fail repo's video lags its state by 9
   frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
   Lanes 21 and 103 are in sync.
+- **hiw-500** (passing since 2026-11-19, fresh checked jaw-tip clicks 4.1 px at 256, n 45): head and
+  wrists held; Dex1 grippers in the description, TCP at the jaw tips; per-episode arm joint offsets
+  (shoulder pitch, roll, yaw, elbow of both arms) by the **setup `arm_offsets`** stage (classifier
+  `priors/hiw-500/g1-dex1-arm-parts.pt`, every episode keyed `station: all` in the new episodes
+  table, gate 12° on the odd/even halves: 34 of 36 applied on the fresh sample, gated episodes are
+  drawn without offsets); ~48 CPU-s per episode on 4 threads (DINO on the CPU), ~320 CPU-h for the
+  24,094 episodes (36 done, the fresh sample). Hub copy identical in layout and size: no
+  `resolution`. Record: `priors/onboarding/unitree__g1.md`, 'hiw-500 Dex1 and per-episode arm
+  offsets'.
+- **robocoin lane103** (passing since 2026-11-19, fresh checked facing clicks 13.3 px, n 93): fast
+  route, every camera held (head and wrists from the rig, both arm bases from checked clicks of
+  2026-11-18); no setup stage; the default `r4r check` and frozen-state rows. Record:
+  `priors/onboarding/agilex__cobot_magic.md`, 'lane103 and lane104 fresh validation'.
 
 ## Risks that are not manual steps
 

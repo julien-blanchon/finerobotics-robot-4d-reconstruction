@@ -63,7 +63,7 @@ CHECKS: dict[str, tuple[str, str]] = {
     "video_frozen": ("invalid", "sampled frames of a camera are identical while the state moves"),
     "video_order": ("invalid", "the video segment belongs to another episode (state continuity)"),
     "duplicate_data": ("flag", "the joint state is identical to another episode's"),
-    "duplicate_copy": ("invalid", "a later copy of an episode with the identical state (its hours count twice)"),
+    "duplicate_copy": ("flag", "a later copy of an episode with the identical state (its hours count twice); user 2026-11-19: flagged, not invalid, `duplicate_of` names the original"),
     "duplicate_video": ("flag", "a video segment is the same as another episode's"),
     "nonfinite": ("nan", "NaN or inf in the state"),
     "state_frozen": ("invalid", "the whole state is exactly constant"),

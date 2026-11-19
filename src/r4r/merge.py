@@ -30,6 +30,7 @@ import datetime
 import functools
 import hashlib
 import json
+import re
 import logging
 import math
 import os
@@ -267,14 +268,17 @@ def with_integrity(checks: dict[int, JsonObject], table_rows: list[dict]) -> Non
     """Add each episode's integrity result (`r4r.checks.integrity`, `integrity.parquet` rows)
     to its checks as `integrity`: severity, reasons, per-check flags, gripper faults."""
 
-    from r4r.checks.integrity import CHECKS
+    from r4r.checks.integrity import CHECKS, severity
 
     for row in table_rows:
         episode = int(row["episode"])
+        flags = {c: row.get(c) for c in CHECKS}
         checks.setdefault(episode, {})["integrity"] = {
-            "severity": row.get("severity"),
+            # from the flags with the current severities (a scan table written before a
+            # severity changed, e.g. duplicate_copy invalid -> flag, follows the current one)
+            "severity": severity({c: bool(v) for c, v in flags.items()}),
             "reasons": list(row.get("reasons") or []),
-            "checks": {c: row.get(c) for c in CHECKS},
+            "checks": flags,
             "gripper_faults": dict(
                 f.split("=", 1) for f in (row.get("gripper_faults") or []) if "=" in f
             ),
@@ -1202,10 +1206,23 @@ def _integrity_columns(found: JsonObject | None) -> JsonObject:
 
     found = found or {}
     flags = found.get("checks") or {}
+    reasons = list(found.get("reasons") or [])
     return {
         "r4r/integrity/severity": found.get("severity"),
-        "r4r/integrity/reasons": list(found.get("reasons") or []),
+        "r4r/integrity/reasons": reasons,
+        "r4r/integrity/duplicate_of": duplicate_of(reasons),
     } | {f"r4r/integrity/{c}": flags.get(c) for c in CHECKS}
+
+
+def duplicate_of(reasons: list[str]) -> int | None:
+    """The episode a later copy duplicates (the integrity reason `duplicate_copy: copy of episode
+    N`), None when the episode is not a copy."""
+
+    for reason in reasons:
+        found = re.fullmatch(r"duplicate_copy: copy of episode (\d+)", reason.strip())
+        if found:
+            return int(found.group(1))
+    return None
 
 
 def aperture_reliable(view: str | None, fault: str | None) -> bool | None:

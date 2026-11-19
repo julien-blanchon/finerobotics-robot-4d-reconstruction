@@ -152,6 +152,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/integrity/severity` | string | the worst recording fault the integrity scan found (`docs/episode-integrity.md`): `invalid`, `nan`, `flag`; null: none, or not scanned |
 | `r4r/integrity/reasons` | list<string> | the faults found, `check: detail` |
+| `r4r/integrity/duplicate_of` | int | for a later copy of a recording (`duplicate_copy`: the whole joint state identical to an earlier episode's), the episode index of the original (the lowest index of its group); null otherwise. Copies are flagged, not invalid: `r4r/valid` stays as the other checks say (user decision 2026-11-19); nothing is removed |
 | `r4r/integrity/<check>` | bool | one per check of `docs/episode-integrity.md` (`gripper_binary`, `arm_stale`, `video_order`, ...): true when it fired, null when it did not run |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 

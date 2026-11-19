@@ -159,7 +159,7 @@ span, order), up to 3 cameras each.
 |---|---|---|
 | `data_unreadable` | the episode's data file cannot be read | invalid |
 | `duplicate_data` | the episode's whole state (float32 bytes) identical to another episode's, a state that moves | flag |
-| `duplicate_copy` | of a group of `duplicate_data` episodes, every one but the lowest index (verified as identical videos too on agibot g2-cohort-02, daimon ugripper-left, DROID) | invalid |
+| `duplicate_copy` | of a group of `duplicate_data` episodes, every one but the lowest index (verified as identical videos too on agibot g2-cohort-02, daimon ugripper-left, DROID) | flag (was invalid until 2026-11-19; `r4r/integrity/duplicate_of` names the original) |
 | `duplicate_video` | two episodes name the same video segment (file and start) of a camera | flag |
 | root: `meta_episode_index` | `meta/episodes` rows ≠ `total_episodes`, repeated or non-contiguous episode indices | in `integrity.json` |
 | root: unreadable meta | `meta/info.json` or `meta/episodes` unreadable: the scan stops, the root is listed with the error | in the scan log |
@@ -178,7 +178,7 @@ span, order), up to 3 cameras each.
 | fault | handling | why |
 |---|---|---|
 | `state_frozen`, `arm_stale`, `video_order`, `sync`, `frozen` | mark the episode invalid (`r4r/valid` false); keep its values, the record says why | the state does not describe the video: every drawn pose is wrong, not a few |
-| `duplicate_copy` | mark invalid; keep the original (lowest index) valid | the same recording counted again (hours inflated, train/test leakage) |
+| `duplicate_copy` | flag, `r4r/integrity/duplicate_of` = the original (lowest index); `r4r/valid` unchanged (user decision 2026-11-19: nothing removed) | the same recording counted again (hours inflated, train/test leakage) |
 | `index`, `timestamps_order`, `data_unreadable`, `video_missing`, `video_truncated`, `video_undecodable`, `video_black`, `video_frozen` | mark invalid | the episode's rows or frames cannot be aligned or are missing |
 | `jump_many`, `tracking_lost_most` | mark invalid | most of the trajectory is unusable |
 | `gripper_constant`, `gripper_binary`, `gripper_inverted` | NaN the hand's gripper, aperture and fingertips (finger joints' `r4r/joint_offsets` NaN, so the replayer agrees); the episode stays valid | the arm and camera are right, only the jaw opening is unknown |

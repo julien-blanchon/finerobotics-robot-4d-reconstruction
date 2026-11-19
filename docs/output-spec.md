@@ -73,7 +73,7 @@ effector's name (`left`, `right`, `arm`, or the record's own, e.g. RealOmni `rob
 | feature | shape | `names` | content |
 |---|---|---|---|
 | `observation.camera.<cam>.pose` | [7] | `x y z qx qy qz qw` | camera pose (OpenCV axes) in the episode frame |
-| `observation.camera.<cam>.intrinsics` | [4] | `fx fy cx cy` | pixels of the delivered video |
+| `observation.camera.<cam>.intrinsics` | [4] | `fx fy cx cy` | pixels of the delivered video (its feature's `shape`), also for a camera r4r reads as a crop or resize of it (one eye of a stereo video): `r4r.merge.video_intrinsics`; the export stops on values whose principal point is more than 10 % of the image off the centre of the camera's part of the video |
 | `observation.camera.<cam>.distortion` | [4] | `k1 k2 k3 zero` (pinhole) / `k1 k2 k3 k4` (fisheye) | OpenCV radial (no tangential) / OpenCV fisheye (Kannala–Brandt); zeros when ideal |
 | `observation.ee.<arm>.pose` | [7] | `x y z qx qy qz qw` | end-effector frame (TCP or palm centre) in the episode frame |
 | `observation.ee.<arm>.gripper` | [1] | `opening` | two-jaw grippers: jaw opening (m) |

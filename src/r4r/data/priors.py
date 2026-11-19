@@ -93,7 +93,8 @@ pick a camera's 12 values out of a feature shared by several cameras. An episode
 table pose takes precedence. `crop` (x, y, width, height in the delivered video's pixels) makes
 a camera of part of a video, e.g. one eye of a side-by-side stereo video, and `size` (width,
 height) resizes it (a 4K video read at 512 px): focal, principal point and every pixel are then
-at the camera's own resolution. `resolution` (width, height) is the video resolution the
+at the camera's own resolution (the export maps them back to the video's pixels,
+`r4r.merge.video_intrinsics`). `resolution` (width, height) is the video resolution the
 camera's pixel values were found at (`focal`, `principal`, `crop`, and the episodes table's
 `fx, fy, cx, cy`), in the priors' every block (dataset, groups, stations): on a copy of the
 dataset whose videos were re-encoded at another resolution (the finerobotics Hub's 512 px

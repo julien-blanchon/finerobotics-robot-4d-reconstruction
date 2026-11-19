@@ -9,6 +9,12 @@
 - per dataset, the `r4r` provenance block of `meta/info.json`, `meta/stats.json`, and
   `meta/robot.json` + `meta/robot/` (the URDF r4r compiles, its meshes, the replayer).
 
+Intrinsics are published in pixels of the delivered video: a camera r4r reads through its
+priors' `crop` and `size` (one eye of a stereo video, a resized wrist) has its values mapped
+back (`video_intrinsics`), and every camera's are checked against its video feature's `shape`
+(`check_intrinsics`): a principal point off the centre of the camera's part of the video by
+more than `PRINCIPAL_TOLERANCE` stops the export. Shards keep r4r's own pixels.
+
 Every kinematic value is written by the published replayer (`r4r.replay`) from the published
 inputs, after checking it against the reconstruction (`check_m` / `check_rad`), so the dataset
 replays exactly. Episodes the reconstruction covers in full are exported with every delivered
@@ -21,6 +27,7 @@ delivery lacks (an `r4r ik` or upstream side table) are published as `observatio
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import json
 import logging
@@ -52,6 +59,10 @@ QUANTILES = (0.01, 0.10, 0.50, 0.90, 0.99)
 STATS_ROWS = 1_000_000  # rows sampled for `meta/stats.json` (evenly spread)
 INTERNAL = ("observation.state_aligned", "action_aligned")  # shard columns not published
 KINEMATIC = (".pose", ".gripper", ".aperture", ".fingertips")
+# A published principal point lies within this share of the image's width and height of the
+# centre of the camera's part of the video (`video_intrinsics`): real lenses are within ~6 %
+# (every priors and episodes table value, 2026-11-19); values at another resolution are not
+PRINCIPAL_TOLERANCE = 0.1
 
 log = logging.getLogger(__name__)
 
@@ -624,6 +635,94 @@ def _shifts(record: JsonObject, arms: list[str]) -> dict[str, np.ndarray]:
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class CameraView:
+    """How a camera's frames come from its video: the part of the video (`region`: x, y,
+    width, height in the video's pixels; the priors' `crop`, else the whole frame) resized to
+    `size` (width, height; the priors' `size`, else the region's), and the video's own (width,
+    height) from its feature's `shape` in `meta/info.json`."""
+
+    region: tuple[int, int, int, int]
+    size: tuple[int, int]
+    video: tuple[int, int]
+
+
+@functools.cache
+def camera_views(root: Path) -> dict[str, CameraView]:
+    """Every video camera of the root (`CameraView`), by camera name."""
+
+    from r4r.data.lerobot import camera_name
+    from r4r.data.priors import load_priors
+
+    features = json.loads((root / "meta" / "info.json").read_text())["features"]
+    cameras = load_priors(root).cameras
+    out = {}
+    for key, feature in features.items():
+        if feature.get("dtype") != "video":
+            continue
+        name = camera_name(key)
+        video = (int(feature["shape"][1]), int(feature["shape"][0]))  # [height, width, channels]
+        prior = cameras.get(name)
+        crop = None if prior is None else prior.crop
+        region = (0, 0, video[0], video[1]) if crop is None else crop
+        size = None if prior is None else prior.size
+        out[name] = CameraView(region, (region[2], region[3]) if size is None else size, video)
+    return out
+
+
+def video_intrinsics(values: np.ndarray, view: CameraView) -> np.ndarray:
+    """`fx fy cx cy` rows `[T, 4]` at the camera's frames (r4r's own pixels: the priors' crop
+    and size) in pixels of the delivered video (docs/output-spec.md), OpenCV pixel centres:
+    `f · s` and `(c + ½) · s − ½ + offset`, `s` the region's size over the frames'. Distortion
+    coefficients act on normalised coordinates and do not change."""
+
+    x, y, width, height = view.region
+    sx, sy = width / view.size[0], height / view.size[1]
+    out = np.array(values, dtype=np.float64, copy=True)
+    out[:, 0] *= sx
+    out[:, 1] *= sy
+    out[:, 2] = (out[:, 2] + 0.5) * sx - 0.5 + x
+    out[:, 3] = (out[:, 3] + 0.5) * sy - 0.5 + y
+    return out
+
+
+def check_intrinsics(name: str, values: np.ndarray, view: CameraView) -> None:
+    """Raise unless the published `fx fy cx cy` rows (NaN rows: not calibrated) belong to the
+    video feature's `shape`: positive focals and the principal point within
+    `PRINCIPAL_TOLERANCE` of the centre of the camera's part of the video, which lies inside
+    the video. Values left at another resolution (a resize not undone, a copy of the dataset
+    at another size without the priors' `resolution`) fail it."""
+
+    x, y, width, height = view.region
+    if x < 0 or y < 0 or x + width > view.video[0] or y + height > view.video[1]:
+        raise ValueError(f"camera {name}: part {view.region} outside a {view.video} video")
+    rows = values[np.isfinite(values).all(1)]
+    if not len(rows):
+        return
+    centre = np.array([x + (width - 1) / 2, y + (height - 1) / 2])
+    off = np.abs(rows[:, 2:] - centre) / np.array([width, height])
+    if (rows[:, :2] <= 0).any() or (off > PRINCIPAL_TOLERANCE).any():
+        worst = rows[np.argmax(off.max(1))]
+        raise ValueError(
+            f"camera {name}: published intrinsics {worst.round(2).tolist()} do not match its"
+            f" {view.video[0]}x{view.video[1]} video (part {view.region}): principal point"
+            f" {off.max():.1%} of the image from its centre, over {PRINCIPAL_TOLERANCE:.0%}"
+        )
+
+
+def _video_pixels(root: Path, stored: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """`stored` with every camera's intrinsics in pixels of its delivered video
+    (`video_intrinsics`), each checked (`check_intrinsics`)."""
+
+    out = dict(stored)
+    for cam, view in camera_views(root).items():
+        key = f"observation.camera.{cam}.intrinsics"
+        if key in out:
+            out[key] = video_intrinsics(out[key], view)
+            check_intrinsics(cam, out[key], view)
+    return out
+
+
 def _published(
     root: Path,
     model: _Model,
@@ -642,6 +741,7 @@ def _published(
     stored = {
         n: _array(ours[n], count) for n in features if n not in INTERNAL and n in ours.column_names
     }
+    stored = _video_pixels(root, stored)
     links = _camera_links(root, int(record["episode"]), list(model.cameras))
     params = _params(model, robot_json, record, links)
     columns = dict(side) | {

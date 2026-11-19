@@ -916,6 +916,18 @@ at 512 (n 97, p90 21.5)**, the delivery's kept 11.3 px, all 30 12.6. The Hub cop
 never ran on the delivery) and flagged it at 84-149 px on both copies without the light solve
 improving the matches: `fit_check.confirm_px` 15 in the priors keeps the silhouette pose.
 
+### Intrinsics in video pixels (2026-11-19)
+
+A camera r4r reads through its priors' `crop` / `size` (soft-yubi's wrists at 640x480 on its
+512x384 roots, DAIMON's letterbox crop, LingYu's stereo eyes) is solved in its own frame's pixels;
+the export (`r4r.merge.video_intrinsics`, both `r4r merge` and `python -m r4r.export`) now writes
+its intrinsics in the delivered video's pixels, as `docs/output-spec.md` says, and checks every
+camera's against the video feature's `shape` (`check_intrinsics`: the principal point within 10 %
+of the image of the centre of the camera's part of the video). Poses and distortion do not
+change. On 2 episodes of each of 19 affected roots, the published values projected with OpenCV on
+the delivered video agree with r4r's own projection within 0.001 px, and `--verify` replays
+(`experiments/production/LEDGER.md`, 'intrinsics in video pixels').
+
 ## UMI / handheld grippers (not in the generated tables)
 
 The generated tables cover `docs/status.md`'s robot roots; the UMI roots are listed here (records:
@@ -927,7 +939,7 @@ except RealOmni's `crosshand` step (the hands' relative placement from the wrist
 |---|---|---|---|---|---|---|---|
 | realomni-10kh/realomni-10kh | passing, 9,011 | both hands' records (one VIO world), lens build per episode and hand (`lens_group` setup stage); robot1 placed relative to robot0 per episode and over time by the `crosshand` step (`r4r.crosshand`: a distilled CPU segmenter finds the other gripper in each wrist view, its drawn silhouette is aligned to it, a windowed robust fit moves robot1) | `lens_group` (8 frames per camera), `crosshand` (CPU, every 16th frame with the other gripper in view, ~120 per episode), check, frozen | crosshand 7.9 (JUPITER, 1 thread; stride 8: 13.5, HF cpu-upgrade 18.7 vCPU-s); HF ≈ $0.017 per 1k episodes, ≈ $11 for the dataset | 1,430 (crosshand) | cameras below the lens gate NaN; lost-pose frames NaN per hand; `crosshand_flagged` (odd/even split > 16 px, coverage, count): 30 % of episodes, correction kept | fresh checked cross-hand fingertips **9.4 px** at stride 8, **10.3 px** (p90 40.7) at the default stride 16 (n 59, 47 never-used episodes; before 21.8), own 10.4 px (n 45); flag precision 38-42 % on clicks > 20 px (umi.md, 'RealOmni cross-hand correction') |
 | hifi-umi-2k/hifi-umi-2k | passing, 2,137 | both hands in one world, four fisheyes held, jaws from `gripper_angle_rad` | check, frozen | minutes for the dataset (16 episodes in 2.8 s) | — | head stereo ignored | cross-hand 7.1 px (n 15), left gripper 7.5 px (n 56) |
-| soft-yubi-100h (54 roots) | passing, 99 | both hands' records (one Quest frame per session), wrist fisheyes held at 640x480, jaws from the gripper column; `top` ignored (worn, no pose) | check, frozen | 0.74 (reconstruct 0.03, check 0.49, frozen 0.21; `r4r produce`, 5 episodes, 4 threads) | 10.5 | none (`top` left out) | fresh checked clicks 14.2 px (n 120, 52 episodes in 4 never-used tasks): own jaw tips 14.2 (n 88), cross-hand 14.1 (n 32) |
+| soft-yubi-100h (54 roots) | passing, 99 | both hands' records (one Quest frame per session), wrist fisheyes held at 640x480 (published in the video's pixels), jaws from the gripper column; `top` ignored (worn, no pose) | check, frozen | 0.74 (reconstruct 0.03, check 0.49, frozen 0.21; `r4r produce`, 5 episodes, 4 threads) | 10.5 | none (`top` left out) | fresh checked clicks 14.2 px (n 120, 52 episodes in 4 never-used tasks): own jaw tips 14.2 (n 88), cross-hand 14.1 (n 32) |
 | diverseumi-sample100 (5 roots) | not in production, 100 | per hand as validated (wrist fisheyes held, jaws, SLAM chunks bridged by the recorded steps) | — | 0.74 (reconstruct 0.07, check 0.60, frozen 0.07; `r4r produce`, 5 episodes, 4 threads) | 2.5 if produced | — | fresh checked own jaw tips 4.0 px (n 80, 23 episodes); the two wrists are in separate SLAM frames in the finerobotics revision (cross-hand 110 px), so both hands cannot be written in one episode frame; needs the later upstream release's shared world frame (also gives the `exo` pose) |
 | openneodata/umi-single | unvalidated, 1,095 | the hand's record (re-based on its start), wrist fisheye held (290.9 px, lag +1), TCP and opening from checked clicks | check, frozen | 0.46 (reconstruct 0.09, check 0.28, frozen 0.09; `r4r produce`, 3 episodes, 4 threads) | 5.9 | none | fresh checked own-fingertip clicks 16.0 px (n 40, 26 episodes); trajectory without a second view |
 | daimon-infinity/ugripper-left, ugripper-right | unvalidated, 1,063 | the hand's record (quat_xyzw), wrist fisheye held (crop of the letterboxed 512x384, majority mount, lag 0), jaws in the camera frame from checked clicks, per-device encoder offsets from the episodes table (`device_id`) | check, frozen | 0.71 (reconstruct 0.06, check 0.39, frozen 0.27; `r4r produce`, 5 episodes, 4 threads) | 49 | none (an unknown device takes no offset) | fresh checked own-jaw clicks 9.8 px (n 89, 45 episodes; left 9.9, right 9.8); trajectory without a second view; per-device mounts up to ~7 deg apart, not modelled |

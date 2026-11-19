@@ -100,13 +100,14 @@ HELD_SECONDS = 2.0  # a run of exactly repeated state rows this long (real datas
 TIMESTAMP_SHARE = 0.01  # share of steps duplicated or gapped that flags
 POSE_SPEED = 4.0  # m/s of a tracked hand
 POSE_TURN = 6 * math.pi  # rad/s
-GRAVITY_RESULTANT = 0.7  # length of the mean world-frame gravity direction under which it wanders
+GRAVITY_RESULTANT = 0.5  # length of the mean world-frame gravity direction under which it wanders
 LAG_SECONDS = 0.5  # lag search window
 LAGS = (-8, -6, -4, -3, -2, -1, 0, 1, 2, 3, 4, 6, 8)  # steps of the ~15 Hz series (`_action_metrics`)
 RAIL_TOLERANCE = 0.02  # share of the root's gripper range that still counts as on a rail
 RAIL_BETWEEN = 0.02  # largest share of values off both rails in a railed channel
 RAIL_SHARE = 0.02  # smallest share on each rail
 DESIGN_SHARE = 0.5  # a pattern in at least this share of a root's episodes is by design
+ARM_WORKS = 0.1  # rad: the joint spread of an arm used in the episode (a gripper on a resting arm stays put)
 HAND_MOVING = 0.3  # m/s: the peak speed of a handheld device that is used, not lying idle
 HAND_TRAVEL = 0.03  # m: the position spread of a handheld device that is used
 GRIPPER_IDLE_SHARE = 0.15  # constant gripper channels in this share of a root's episodes: by design
@@ -1204,7 +1205,7 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         # commanded: its action moves by a tenth of the root's typical episode (an untouched
         # gripper reads a little noise); a parked arm's gripper is by design
         moved = commanded > 0.1 * usual if np.isfinite(usual) and usual > 0 else commanded > 0
-        arm_moves = col(f"arm_spread/{arm}", np.inf) > MOVING
+        arm_moves = col(f"arm_spread/{arm}", np.inf) > ARM_WORKS  # an arm that works, not one at rest
         hand = _hand_of(arm, [m.split("/", 1)[1] for m in names if m.startswith("pose_speed/")])
         if hand is not None:  # a handheld gripper: its device must move (an idle hand is not)
             if f"pose_travel/{hand}" in names:
@@ -1217,8 +1218,11 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         const = (spread == 0) & moving_root & ~hits["state_frozen"] & arm_moves
         if f"gripper_action_spread/{arm}" in names and not copied:
             const &= moved
-        elif not real:
-            const[:] = False  # a simulated gripper left open is by design, unless commanded
+        elif hand is None:
+            # a robot's gripper with no command to compare: an arm repositioning without a grasp
+            # keeps it still by design (robocoin lane04's left arm); only the wrist view can tell
+            # (`r4r.checks.gripper_view`)
+            const[:] = False
         mark("gripper_constant", const, f"{arm}: constant")
         if f"gripper_low/{arm}" in names:
             railed = _railed(col(f"gripper_low/{arm}"), col(f"gripper_high/{arm}"))

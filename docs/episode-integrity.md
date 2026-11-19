@@ -164,14 +164,31 @@ span, order), up to 3 cameras each.
 | `tracking_lost` | frames with a pose non-finite, an all-zero orientation, or its validity column false (on ≤ 50 %) | nan |
 | `tracking_lost_most` | lost on more than half the frames | invalid |
 | `pose_jump` | a step faster than 4 m/s or 6π rad/s between two tracked frames | nan |
-| `gravity` | where the device records an accelerometer: its mean gravity direction in the record's world frame (`R_t a_t`, normalised) more than 20° from the root's median for that hand | flag |
+| `gravity` | where the device records an accelerometer (RealOmni): the length of the mean of its unit gravity direction turned into the record's world frame by the tracked orientation (`R_t a_t / |a_t|`) under 0.5 over the episode: the tracked orientation does not hold gravity still (normal hands 0.95 median, 1st percentile 0.7; the flagged ones come in runs of consecutive episodes). The inter-hand angle is not usable (median 25°, no shared IMU calibration) | flag |
+
+## Recommended handling, per fault
+
+| fault | handling | why |
+|---|---|---|
+| `state_frozen`, `arm_stale`, `video_order`, `sync`, `frozen` | mark the episode invalid (`r4r/valid` false); keep its values, the record says why | the state does not describe the video: every drawn pose is wrong, not a few |
+| `duplicate_copy` | mark invalid; keep the original (lowest index) valid | the same recording counted again (hours inflated, train/test leakage) |
+| `index`, `timestamps_order`, `data_unreadable`, `video_missing`, `video_truncated`, `video_undecodable`, `video_black`, `video_frozen` | mark invalid | the episode's rows or frames cannot be aligned or are missing |
+| `jump_many`, `tracking_lost_most` | mark invalid | most of the trajectory is unusable |
+| `gripper_constant`, `gripper_binary`, `gripper_inverted` | NaN the hand's gripper, aperture and fingertips (finger joints' `r4r/joint_offsets` NaN, so the replayer agrees); the episode stays valid | the arm and camera are right, only the jaw opening is unknown |
+| `jump`, `tracking_lost`, `pose_jump`, `nonfinite` | NaN the affected frames' values (handheld lost frames already are) | a few frames, the rest of the episode is right |
+| `state_held`, `limits`, `gripper_lag`, `action_*`, `gravity`, `timestamps_gaps`, `fps_mismatch`, `video_span`, `duplicate_data` (the original), `duplicate_video` | flag only (`r4r/integrity/reasons`) | small or uncertain effect on the published values, or a property of the dataset to report |
 
 ## In the published dataset (r4r/1)
 
 `meta/episodes` columns (`docs/output-spec.md`): `r4r/integrity/severity` (string,
 null when nothing fired), `r4r/integrity/reasons` (list<string>, `check: detail`) and one
 `r4r/integrity/<check>` bool per check (null: not checked). `r4r/valid` is false when the
-severity is `invalid`.
+severity is `invalid`. `r4r produce` runs the scan at finalize (`integrity_step`: the data files
+holding the selected episodes, 8 sampled episodes' frames; `priors/production.json`
+`"integrity": false` turns it off) into `integrity.parquet` beside `checks.parquet`, and
+`r4r merge` / `python -m r4r.export` read it: the columns, the validity, and the gripper faults
+written NaN (`r4r.merge.gripper_faults`, with the priors' own `gripper_faults` rule). Per-frame
+NaN for `jump` / `nonfinite` frames is not written yet (flagged in the reasons).
 
 ## Results
 

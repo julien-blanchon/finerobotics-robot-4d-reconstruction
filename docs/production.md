@@ -976,9 +976,13 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
   under 13 episodes (12.3 h, no two disjoint samples) and the 27 with no fit (13.7 h). The Hub copy
   has the same video sizes and `meta/episodes` layout as the delivery: no `resolution` needed.
   Record: `priors/onboarding/agilex__cobot_magic.md`, 'lane02 gate-flagged setups'.
-- **robocoin lane104** (failing, 22.7 px): the organize_desk_fail repo's video lags its state by 9
+- **robocoin lane104** (passing since 2026-11-19, fresh checked facing clicks 18.5 px, n 42; per-setup cam_head_rgb held, flagged setups NaN): the organize_desk_fail repo's video lags its state by 9
   frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
   Lanes 21 and 103 are in sync.
+- **robocoin lane103** (passing since 2026-11-19, fresh checked facing clicks 13.3 px, n 93): fast
+  route, every camera held (head and wrists from the rig, both arm bases from checked clicks of
+  2026-11-18); no setup stage; the default `r4r check` and frozen-state rows. Record:
+  `priors/onboarding/agilex__cobot_magic.md`, 'lane103 and lane104 fresh validation'.
 
 ## Risks that are not manual steps
 

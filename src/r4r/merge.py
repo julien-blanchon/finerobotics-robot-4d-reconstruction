@@ -473,6 +473,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             "aperture": "gripper"
             if parallel
             else ("thumb-index" if {"thumb", "index"} <= set(tips) else None),
+            "opening_source": priors.gripper_source if parallel else None,
             "actuation": None
             if e.actuation is None
             else {"feature": tables.resolve(e.actuation.feature), "index": e.actuation.index},
@@ -1060,7 +1061,21 @@ def _quality(
         out |= {f"r4r/ee/{arm}/gripper_fault": faults.get(arm) for arm in model.effectors}
     if gripper_view is not None:
         out |= {f"r4r/ee/{arm}/gripper_view": gripper_view.get(arm) for arm in model.effectors}
+        faults = record.get("gripper_faults") or {}
+        out |= {
+            f"r4r/ee/{arm}/aperture_reliable": aperture_reliable(gripper_view.get(arm), faults.get(arm))
+            for arm in model.effectors
+        }
     return out
+
+
+def aperture_reliable(view: str | None, fault: str | None) -> bool | None:
+    """Whether an episode's published opening follows the visible jaws: False with a channel
+    fault or a wrist-view `mismatch`, True when the wrist view agrees (`ok`), None unknown."""
+
+    if fault is not None or view == "mismatch":
+        return False
+    return True if view == "ok" else None
 
 
 def _float(value: object) -> float | None:

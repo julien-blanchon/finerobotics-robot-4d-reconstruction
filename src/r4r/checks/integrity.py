@@ -231,6 +231,8 @@ def layout(root: Path) -> Layout:
         notes.append(f"priors: {type(error).__name__}: {error}"[:200])
         robot_json, priors, state = {}, None, "observation.state"
     chosen = (state,) if isinstance(state, str) else tuple(state)
+    # the Hub copy may keep a delivered feature as `publisher.<name>` (`r4r.data.tables`)
+    chosen = tuple(f if f in features else f"publisher.{f}" for f in chosen)
     chosen = tuple(f for f in chosen if f in features and _numeric(features[f]))
     if not chosen and "observation.state" in features:
         chosen = ("observation.state",)
@@ -250,6 +252,10 @@ def layout(root: Path) -> Layout:
                 out.grippers[n.rsplit(".", 1)[0] if "." in n else n] = i
     if priors is not None:
         for k, pose in enumerate(priors.floating):
+            if pose.feature not in features and f"publisher.{pose.feature}" in features:
+                from dataclasses import replace
+
+                pose = replace(pose, feature=f"publisher.{pose.feature}")
             if pose.feature not in features:
                 continue
             out.poses.append(_pose(k, pose, features))
@@ -931,9 +937,11 @@ def sample_video(root: Path, info: JsonObject, meta_row: dict, keys: Sequence[st
         except (KeyError, TypeError, ValueError):
             continue
         path = root / info["video_path"].format(video_key=key, chunk_index=chunk, file_index=file)
-        times = [start + m / fps for m in moments] + [start + (length - 1) / fps]
+        span = float(meta_row[f"videos/{key}/to_timestamp"]) - float(meta_row[f"videos/{key}/from_timestamp"])
+        step = span / length if span > 0 else 1 / fps  # a segment at its own rate
+        times = [start + m * step for m in moments] + [start + (length - 1) * step]
         try:
-            frames = _decode_times(path, times, 0.5 / fps)
+            frames = _decode_times(path, times, 0.5 * step)
         except Exception as error:
             result["undecodable"].append(f"{key}: {type(error).__name__}"[:100])
             continue
@@ -1250,6 +1258,7 @@ def finalize(
     seed: int = 0,
     ignore: Sequence[str] = (),
     lay: Layout | None = None,
+    cache: Path | None = None,
 ) -> tuple[pa.Table, dict]:
     """Pass 2 (module doc): every episode of `meta/episodes`, its flags, reasons and severity,
     and the root's summary."""
@@ -1337,6 +1346,7 @@ def finalize(
     starts_override = _video_starts(root)
     files_needed: dict[tuple[str, int, int], list[int]] = defaultdict(list)
     columns_of: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    spans: dict[str, np.ndarray] = {}
     for key in keys:
         cname, fname = f"videos/{key}/chunk_index", f"videos/{key}/file_index"
         a_name, b_name = f"videos/{key}/from_timestamp", f"videos/{key}/to_timestamp"
@@ -1352,9 +1362,16 @@ def finalize(
             details["video_missing"][i] = f"{key}: no segment"
         frames = (stop - start) * fps
         ratio = frames / np.maximum(lengths, 1)
-        short = lengths - frames > 1.5
-        odd = (frames - lengths > 1.5) & (np.abs(ratio - np.round(ratio)) > 0.05)
-        for i in np.flatnonzero(~none & (short | odd) & ~flags["video_span"]):
+        # a segment at k or 1/k times the episode's rate (k = 2, 3, ...) runs at its own rate,
+        # every frame present (FineART's 3x timestamps; `r4r.data.tables.RATE_TOLERANCE`)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            inverse = 1 / ratio
+        own_rate = ((np.round(ratio) >= 2) & (np.abs(ratio / np.round(ratio) - 1) < 0.05)) | (
+            (np.round(inverse) >= 2) & (np.abs(inverse / np.round(inverse) - 1) < 0.05)
+        )
+        summary.setdefault("video_own_rate", {})[key] = int(np.sum(own_rate & ~none))
+        off = (np.abs(frames - lengths) > 1.5) & ~own_rate
+        for i in np.flatnonzero(~none & off & ~flags["video_span"]):
             flags["video_span"][i] = True
             details["video_span"][i] = f"{key}: {frames[i]:.1f} frames of video for {lengths[i]} rows"
         moved_start = start.copy()
@@ -1364,6 +1381,7 @@ def finalize(
                 if k == key and int(e) in position:
                     moved_start[position[int(e)]] = t
         columns_of[key] = (chunk, number, moved_start, none)
+        spans[key] = stop - start
         for c, f in set(zip(chunk[~none].tolist(), number[~none].tolist(), strict=True)):
             files_needed[(key, c, f)] = []
         # the same segment named by two episodes
@@ -1375,27 +1393,34 @@ def finalize(
             for i in members:
                 flags["duplicate_video"][i] = True
                 details["duplicate_video"][i] = f"{key}: same segment as episode {episodes[members[members != i][0]]}"
-    durations = _durations(root, info, list(files_needed))
+    durations = _durations(root, info, list(files_needed), cache)
     summary["video_files"] = len(durations)
     bad_files = {}
+    absent_video = np.zeros(n, bool)
     for key, (chunk, number, start, none) in columns_of.items():
         seconds = np.full(n, np.nan)
         problem = np.full(n, None, dtype=object)
         for i in np.flatnonzero(~none):
             sec, why = durations[(key, int(chunk[i]), int(number[i]))]
             seconds[i], problem[i] = sec, why
-            if why in ("missing", "empty") or (why and not np.isfinite(sec)):
+            if why != "missing" and why and not np.isfinite(sec):
                 bad_files[f"{key}/{chunk[i]}/{number[i]}"] = why
-        broken = ~none & np.array([p is not None and not np.isfinite(t) for p, t in zip(problem, seconds, strict=True)])
+        # a file the local delivery does not hold (a subset) is not a fault: not checked
+        absent = ~none & (problem == "missing")
+        absent_video |= absent
+        broken = ~none & ~absent & np.array([p is not None and not np.isfinite(t) for p, t in zip(problem, seconds, strict=True)])
         for i in np.flatnonzero(broken):
             flags["video_missing"][i] = True
             details["video_missing"][i] = f"{key}: file {problem[i]}"
-        end = start + lengths / fps
+        end = start + np.where(np.isfinite(spans[key]), spans[key], lengths / fps)
         late = ~none & ~broken & np.isfinite(seconds) & (end > seconds + 1.5 / fps)
         for i in np.flatnonzero(late & ~flags["video_truncated"]):
             flags["video_truncated"][i] = True
             details["video_truncated"][i] = f"{key}: ends {end[i]:.2f} s, file {seconds[i]:.2f} s"
     summary["bad_video_files"] = dict(list(bad_files.items())[:20])
+    summary["bad_video_file_count"] = len(bad_files)
+    summary["episodes_video_absent"] = int(absent_video.sum())
+    summary["video_files_absent"] = sum(1 for _, why in durations.values() if why == "missing")
     # duplicate states
     if "state_hash" in raw.column_names:
         by_hash: dict[str, list[int]] = defaultdict(list)
@@ -1450,9 +1475,9 @@ def finalize(
     video_checked = np.zeros(n, bool)
     if video_sample > 0 and keys:
         rng = np.random.default_rng(seed)
-        interesting = np.flatnonzero(flags["state_frozen"] | flags["arm_stale"] | flags["duplicate_data"]
-                                     | flags["video_span"] | flags["video_order"])  # fmt: skip
-        pool = np.flatnonzero(lengths >= 4)
+        interesting = np.flatnonzero((flags["state_frozen"] | flags["arm_stale"] | flags["duplicate_data"]
+                                      | flags["video_span"] | flags["video_order"]) & ~absent_video)  # fmt: skip
+        pool = np.flatnonzero((lengths >= 4) & checked & ~absent_video)
         pick = set(rng.choice(pool, min(video_sample, len(pool)), replace=False).tolist()) if len(pool) else set()
         if len(interesting):
             pick |= set(rng.choice(interesting, min(video_sample, len(interesting)), replace=False).tolist())
@@ -1483,6 +1508,7 @@ def finalize(
         "length": pa.array(lengths, pa.int64()),
         "scanned": pa.array(checked),
         "video_sampled": pa.array(video_checked),
+        "video_absent": pa.array(absent_video),
     }
     video_checks = ("video_undecodable", "video_black", "video_frozen")
     reasons: list[list[str]] = [[] for _ in range(n)]
@@ -1500,7 +1526,9 @@ def finalize(
         values = flags[c].tolist()
         if c in video_checks:
             values = [v if s else None for v, s in zip(values, video_checked, strict=True)]
-        elif c not in ("video_missing", "video_truncated", "video_span", "duplicate_video", "data_unreadable", "sync", "frozen"):
+        elif c in ("video_missing", "video_truncated"):
+            values = [None if a else v for v, a in zip(values, absent_video, strict=True)]
+        elif c not in ("video_span", "duplicate_video", "data_unreadable", "sync", "frozen"):
             values = [v if s else None for v, s in zip(values, checked, strict=True)]
         elif c in ("sync", "frozen") and checks is None:
             values = [None] * n
@@ -1554,8 +1582,16 @@ def _video_starts(root: Path) -> dict[tuple[int, str], float]:
     return {}
 
 
-def _durations(root: Path, info: JsonObject, files: list[tuple[str, int, int]]) -> dict:
+def _durations(root: Path, info: JsonObject, files: list[tuple[str, int, int]], cache: Path | None = None) -> dict:
+    """Per video file (key, chunk, file): its duration and problem (`_container_seconds`),
+    read once into `cache` (a JSON beside the outputs) and reused."""
+
     from concurrent.futures import ThreadPoolExecutor
+
+    if cache is not None and cache.exists():
+        known = {tuple(json.loads(k)): tuple(v) for k, v in json.loads(cache.read_text()).items()}
+        if all(f in known for f in files):
+            return {f: known[f] for f in files}
 
     def one(item):
         key, c, f = item
@@ -1563,7 +1599,10 @@ def _durations(root: Path, info: JsonObject, files: list[tuple[str, int, int]]) 
         return item, _container_seconds(path)
 
     with ThreadPoolExecutor(8) as pool:
-        return dict(pool.map(one, files))
+        found = dict(pool.map(one, files))
+    if cache is not None:
+        cache.write_text(json.dumps({json.dumps(list(k)): list(v) for k, v in found.items()}))
+    return found
 
 
 # ------------------------------------------------------------------------------------------
@@ -1595,7 +1634,9 @@ def write_final(root: Path, target: Path, video_sample: int, checks: Path | None
     errors = []
     for p in sorted(target.glob("raw-*.errors.json")):
         errors += json.loads(p.read_text())
-    table, summary = finalize(root, raw, errors, video_sample, checks, ignore=ignored(root))
+    table, summary = finalize(
+        root, raw, errors, video_sample, checks, ignore=ignored(root), cache=target / "video_files.json"
+    )
     pq.write_table(table, target / "integrity.parquet")
     (target / "integrity.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
     return summary

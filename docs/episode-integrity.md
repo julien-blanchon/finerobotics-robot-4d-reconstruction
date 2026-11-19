@@ -56,6 +56,15 @@ What most of a root's episodes do is by design. The rules compare each episode t
 A dataset can also declare a check by design in its priors: `"integrity": {"ignore": ["check",
 ...], "notes": "why"}`.
 
+## Files the local delivery does not hold
+
+The local delivery (`/e/data1/.../delivery`) is a subset for many roots: some data or video
+files listed in `meta/episodes` are not there. That is not a fault. An episode whose data file is
+absent is not scanned (`scanned` false, every state check null); a video file that is absent
+leaves `video_missing` and `video_truncated` null for its episodes (`video_absent` true) and is
+counted in `integrity.json` (`video_files_absent`, `episodes_video_absent`). The Hub copies are
+complete: run the scan there for the episodes the delivery lacks.
+
 ## The checks
 
 Every rule leaves out the episode's first and last frame. Units after the joint map (rad, m).
@@ -117,14 +126,14 @@ than 0.05 rad (or m) in the episode, on a ~15 Hz series, with lags of ±8 steps:
 | `timestamps_gaps` | duplicate (step 0) or gapped (> 1.5 frames) steps on > 1 % of steps | flag |
 | `fps_mismatch` | mean timestamp step off 1/fps by more than 5 % | flag |
 | `index` | data rows ≠ `length`, `frame_index` not 0..L−1, `index` not contiguous from `dataset_from_index`, or no rows in its data file | invalid |
-| `video_span` | a camera's `to − from` timestamp × fps short of `length` by > 1.5 frames, or longer by a non-integer factor (FineART's 3× timestamps are by design) | flag |
+| `video_span` | a camera's `to − from` timestamp × fps off `length` by > 1.5 frames, unless by a whole factor k or 1/k (k ≥ 2, within 5 %: a segment at its own rate, every frame present, FineART's 3× timestamps; counted in `integrity.json` `video_own_rate`) | flag |
 
 ### Video
 
 | check | rule | severity |
 |---|---|---|
-| `video_missing` | a camera has no segment, or its file is missing, empty or unreadable | invalid |
-| `video_truncated` | the segment's end (start + length / fps) past the file's duration by > 1.5 frames | invalid |
+| `video_missing` | a camera has no segment in `meta/episodes`, or its file is empty or unreadable | invalid |
+| `video_truncated` | the segment's end (`to_timestamp`, or the corrected start + span) past the file's duration by > 1.5 frames | invalid |
 | `video_undecodable` | sampled: a frame at one of 6 interior moments or the last frame does not decode | invalid |
 | `video_black` | sampled: half the frames of a camera with mean grey < 12 and std < 6 | invalid |
 | `video_frozen` | sampled: the 6 interior frames of a camera all within 0.5 grey levels of each other (160 px wide) while the state moves | invalid |

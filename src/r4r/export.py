@@ -45,7 +45,7 @@ import pyarrow.compute  # noqa: F401  (pa.compute)
 import pyarrow.parquet as pq
 
 from r4r import replay
-from r4r.checks.gripper_view import views_of
+from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
     INTERNAL,
     QUANTILES,
@@ -196,9 +196,8 @@ class State:
             directory = reconstruction / p["directory"]
             self.checks |= checks_of(rows(directory / "checks.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
-            if (directory / "gripper_view.parquet").exists():
-                found = views_of(rows(directory / "gripper_view.parquet"))
-                self.gripper_views = (self.gripper_views or {}) | found
+            for path in view_files(directory):
+                self.gripper_views = (self.gripper_views or {}) | views_of(rows(path))
         index = pq.read_table(reconstruction / INDEX)
         if wanted is not None:
             index = index.filter(

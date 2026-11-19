@@ -22,8 +22,9 @@ over the gripper value's range (never the first or last frame):
    (at least `min_bad` disagreeing frames and `bad_share` of the readable ones), else `ok`.
 
 The export writes the verdict in `r4r/ee/<arm>/gripper_view` (null: not checked, no wrist
-view) when the reconstruction holds `gripper_view.parquet`. Precision on a labelled sample:
-`experiments/gripper/README.md`.
+view) when the reconstruction holds `gripper_view.parquet` or `gripper_view-*.parquet` (one per
+HF job: `r4r.checks.gripper_run`, which runs the three stages over many episodes). Precision on
+a labelled sample: `experiments/gripper-audit/README.md`.
 
     python -m r4r.checks.gripper_view crops DATASET OUT.npz --episodes 0 5 9 [--frames 8]
     python -m r4r.checks.gripper_view segment CROPS.npz MASKS.npz          # SAM 3 env
@@ -42,11 +43,13 @@ import numpy as np
 
 if TYPE_CHECKING:
     from r4r.data.episode import Episode
+    from r4r.sam3_engine import Sam3Engine
 
 SIDE = 192  # crop side (px)
 SWEEP = 33  # sweep values
 BEYOND = 0.2  # sweep past each joint limit, share of the range
 PROMPTS = ("gripper finger", "robotic claw")
+_MODELS: dict[tuple, tuple] = {}  # per robot, mounts and effectors: kept across `crops` calls
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -194,7 +197,7 @@ def crops(root: Path, numbers: list[int], config: ViewConfig = ViewConfig()) -> 
         k: []
         for k in ("episode", "arm", "frame", "camera", "image", "drawn", "region", "sweep_m", "published_m")
     }
-    models: dict[tuple, tuple] = {}
+    models = _MODELS
     for number in numbers:
         episode = load_episode(root, number, decode=())
         streams = [
@@ -390,12 +393,18 @@ def segment(crops_path: Path, out: Path, size: int = 672) -> None:
     images = np.load(crops_path)["image"]
     options = defaults() | {"compile": False}
     engine = Sam3Engine(list(PROMPTS), size=size, want="masks", **options)
-    masks = {p: [] for p in PROMPTS}
-    for start in range(0, len(images), 256):
-        found = engine(list(images[start : start + 256]))
-        for p in PROMPTS:
-            masks[p] += [np.packbits(m.astype(bool), axis=-1) for m in found[p].masks]
-    np.savez_compressed(out, **{p.split()[-1]: np.stack(v) for p, v in masks.items()})
+    parts = [masks_of(engine, images[start : start + 256]) for start in range(0, len(images), 256)]
+    np.savez_compressed(out, **{k: np.concatenate([p[k] for p in parts]) for k in parts[0]})
+
+
+def masks_of(engine: Sam3Engine, images: np.ndarray) -> dict[str, np.ndarray]:
+    """Per prompt (`finger`, `claw`), the crops' masks bit-packed along x."""
+
+    found = engine(list(images))
+    return {
+        p.split()[-1]: np.stack([np.packbits(m.astype(bool), axis=-1) for m in found[p].masks])
+        for p in PROMPTS
+    }
 
 
 def decide(crops_path: Path, masks_path: Path, config: ViewConfig = ViewConfig()) -> list[dict]:
@@ -437,6 +446,13 @@ def decide(crops_path: Path, masks_path: Path, config: ViewConfig = ViewConfig()
             }
         )
     return rows
+
+
+def view_files(directory: Path) -> list[Path]:
+    """The check's tables in a reconstruction directory: `gripper_view.parquet` (one run) and
+    `gripper_view-<job>.parquet` (one per HF job, `r4r.checks.gripper_run`)."""
+
+    return sorted([*directory.glob("gripper_view.parquet"), *directory.glob("gripper_view-*.parquet")])
 
 
 def views_of(rows: list[dict]) -> dict[int, dict[str, str]]:

@@ -116,6 +116,7 @@ SYSTEMATIC = ("jump", "pose_jump", "state_held", "gripper_lag", "action_lag", "t
               "nonfinite", "limits", "gripper_constant", "gripper_binary", "gripper_inverted")  # constant gripper channels in this share of a root's episodes: by design
 MOVING = 1e-3  # spread (rad or m) under which a joint does not move
 BLACK_GREY = 12.0  # mean grey of a black frame
+TEXTURED_GREY = 8.0  # grey standard deviation of a view with something in it
 FROZEN_GREY = 0.5  # mean absolute grey change between sampled frames of a frozen video
 ACTION_MOVE = 0.05  # rad (or m): a joint whose action spreads less is left out of the action stats
 # raw metrics copied into the output (`metric/<name>`), for audits
@@ -998,7 +999,9 @@ def sample_video(root: Path, info: JsonObject, meta_row: dict, keys: Sequence[st
             result["video_change"][key] = float(np.max(changes))
             if key == keys[0]:  # the first camera: the share of pairs that change (r4r.checks.frozen)
                 result["moving_share"] = float(np.mean(np.array(changes) > 2.0))
-            if max(changes) < FROZEN_GREY:
+            # a still, textured view (a blank one is a camera looking at nothing: a parked arm's
+            # wrist view on a white table)
+            if max(changes) < FROZEN_GREY and np.mean(stds) >= TEXTURED_GREY:
                 result["frozen_video"].append(key)
     return result
 
@@ -1742,7 +1745,7 @@ def ignored(root: Path) -> tuple[str, ...]:
     try:
         from r4r.data.priors import load_priors
 
-        raw = load_priors(root).raw.get("integrity") or {}
+        raw = load_priors(root).integrity or {}
     except Exception:
         return ()
     return tuple(raw.get("ignore", []))  # type: ignore[union-attr]

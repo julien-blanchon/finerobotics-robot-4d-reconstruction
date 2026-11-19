@@ -106,6 +106,20 @@ class Options:
     per_setup: bool = False
     agree_px: float = 8.0
     tries: int = 3  # `per_setup`: episodes of a setup fitted at most, until two agree
+    # Mask reduction and loss cap (px at 1 / scale); OpenNeo's gripper close-ups use 2 and 8
+    scale: int = SCALE
+    cap: float = CAP
+    # Half of the recall pixels drawn from the mask's moving part (pixels not in the mask in
+    # `static_share` of the episode's masked frames): a second robot, a fixture or the base that
+    # never moves cannot then pull the moving gripper onto itself (`mask_terms`)
+    moving_recall: bool = False
+    static_share: float = 0.7
+    # `per_setup` with `joint`: the camera is fitted on the pooled frames of all `tries` picks
+    # (no pairwise agreement), then each pick is held out in turn: the camera fitted on the
+    # others must draw the robot within `loo_px` (px at 512) of the joint one on the held-out
+    # frames (`judge_joint`); the loss gate applies to the joint fit
+    joint: bool = False
+    loo_px: float = 0.0
     note: str = ""  # documentation only
 
     @classmethod
@@ -211,7 +225,8 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> None:
                 logs.append({"setup": name, "camera": o.camera, "untried": True})
                 continue  # a decode or mask failure: a later run tries again
             began = time.perf_counter()
-            log = judge_setup(context, o, name, parts, fitter_for(context, o, fitters, chosen[0]))
+            judge = judge_joint if o.joint else judge_setup
+            log = judge(context, o, name, parts, fitter_for(context, o, fitters, chosen[0]))
             log |= {"fit_s": round(time.perf_counter() - began, 2), "mask_s": round(mask_s, 2)}
             logs.append(log)
             out = [
@@ -286,6 +301,56 @@ def judge_setup(
         values = [r["check_px"] for r in rows]
         log["check_px"] = None if None in values else max(values)
         log["gate"] += f", check <= {o.check_px} px at 512 on both"
+        passed = all(r["pose"] is not None for r in rows)
+    if passed:
+        log["pose"] = joint["pose"]
+    return log
+
+
+def judge_joint(
+    context: SetupContext,
+    o: Options,
+    name: str,
+    parts: list[tuple[int, dict[int, np.ndarray]]],
+    fitter: Fitter,
+) -> dict:
+    """`joint`: one setup's camera from the pooled frames of all its picks (look-at and
+    calibrated seeds); then each pick held out in turn: the camera fitted afresh on the other
+    picks must draw the robot within `loo_px` (px at 512) of the joint camera on the held-out
+    pick's frames, so a camera that only one episode's view supports, or that the episodes do
+    not pin to one place, is refused; the joint loss at most `gate_loss`; then the check gate
+    on every pick (`check_px`). `pose` is None unless every gate passed."""
+
+    h, w = fitter.size
+    k = [fitter.focal, fitter.focal, (w - 1) / 2, (h - 1) / 2]
+    episodes = [e for e, _ in parts]
+    log: dict = {"setup": name, "camera": o.camera, "episodes": episodes, "intrinsics": k}
+    log |= {"pose": None, "gate": f"loss <= {o.gate_loss}, held-out picks <= {o.loo_px} px"}
+    joint = fitter.fit_parts(parts, seed=episodes[0])
+    log |= {"loss": round(joint["loss"], 4), "candidate": joint["pose"], "held_out": []}
+    passed = joint["loss"] <= o.gate_loss and len(parts) >= 2
+    for i, (e, masks) in enumerate(parts):
+        if not passed:
+            break
+        rest = [p for j, p in enumerate(parts) if j != i]
+        alone = fitter.fit_parts(rest, seed=e + 1)
+        points = fitter.terms([(e, masks)])[0]
+        gap = fitter.agreement(points, alone["pose"], joint["pose"])
+        log["held_out"].append({"episode": e, "loss": round(alone["loss"], 4), "px": round(gap, 2)})
+        passed = gap <= o.loo_px
+    log["loo_px"] = max((x["px"] for x in log["held_out"]), default=None)
+    if passed and o.check_px > 0:
+        rows = [
+            {"episode": e, "camera": o.camera, "loss": joint["loss"], "pose": joint["pose"],
+             "gate": "", "intrinsics": k}
+            for e in episodes
+        ]  # fmt: skip
+        with _lock(context, o):
+            write(context.root, o.camera, rows)
+        confirm(context, o, rows)
+        values = [r["check_px"] for r in rows]
+        log["check_px"] = None if None in values else max(values)
+        log["gate"] += f", check <= {o.check_px} px at 512 on every pick"
         passed = all(r["pose"] is not None for r in rows)
     if passed:
         log["pose"] = joint["pose"]
@@ -597,7 +662,7 @@ class Fitter:
         height, width = next(c.size for c in first.cameras if c.name == o.camera)
         self.size = (int(height), int(width))
         # The reduction to the masks' size: SCALE at the priors' resolution
-        self.reduce = SCALE * pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
+        self.reduce = o.scale * pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
         model = compile_model(first.robot, visual=True)
         self.samples = surface_samples(model, surfaces(model, None), o.points)
         if o.seeds == "stations":
@@ -654,7 +719,8 @@ class Fitter:
         for episode, masks in parts:
             frames = sorted(masks)
             points.append(self.world(episode, frames))
-            d, p = mask_terms(masks, frames, self.size, self.o.samples, self.reduce)
+            static = self.o.static_share if self.o.moving_recall else 0.0
+            d, p = mask_terms(masks, frames, self.size, self.o.samples, self.reduce, static)
             distance.append(d)
             pixels.append(p)
         return (
@@ -714,7 +780,7 @@ class Fitter:
         w = torch.zeros(len(starts), 3, dtype=torch.float64, device=self.device, requires_grad=True)
         opt = torch.optim.Adam([t, w], lr=0.01)
         for i in range(self.o.steps):
-            cap = CAP * (3 if i < self.o.steps // 3 else 1)
+            cap = self.o.cap * (3 if i < self.o.steps // 3 else 1)
             loss = self.loss(points, distance, pixels, rot0 @ rotation(w), t, cap)[0]
             opt.zero_grad()
             loss.sum().backward()
@@ -724,7 +790,7 @@ class Fitter:
                     g["lr"] = 0.0025
         with torch.no_grad():
             r = rot0 @ rotation(w)
-            loss, precision, recall = self.loss(points, distance, pixels, r, t, CAP)
+            loss, precision, recall = self.loss(points, distance, pixels, r, t, self.o.cap)
         best = int(torch.argmin(loss))
         return {
             "loss": float(loss[best]),
@@ -755,7 +821,8 @@ class Fitter:
         keep = fa & fb & (inside(ua) | inside(ub))
         if not bool(keep.any()):
             return math.inf
-        width = w * self.reduce / SCALE  # the video width (the masks' size times SCALE)
+        scale = getattr(self, "o", Options()).scale
+        width = w * self.reduce / scale  # the video width (the masks' size times scale)
         return float((ua - ub).norm(dim=-1)[keep].median()) * 512.0 / width
 
     def screened(
@@ -776,7 +843,7 @@ class Fitter:
                 part = seeds[i : i + 256]
                 r = torch.tensor(np.array([s[0] for s in part]), device=self.device)
                 t = torch.tensor(np.array([s[1] for s in part]), device=self.device)
-                losses.append(self.loss(points, distance, pixels, r, t, CAP * 3)[0].cpu())
+                losses.append(self.loss(points, distance, pixels, r, t, self.o.cap * 3)[0].cpu())
         order = torch.argsort(torch.cat(losses))[:count].tolist()
         return [seeds[i] for i in order]
 
@@ -815,7 +882,12 @@ class Fitter:
         drawn = torch.where(visible[..., None], uv, torch.full_like(uv, 1e4))
         near = torch.cdist(pixels[None].expand(b, -1, -1, -1).nan_to_num(-1e4), drawn).amin(-1)
         known = ~pixels[None, ..., 0].isnan()
-        recall = (near.clamp(max=cap) * known).sum((1, 2)) / known.sum((1, 2)).clamp(min=1)
+        half = pixels.shape[1] // 2
+        parts = [slice(0, half), slice(half, None)] if self.o.moving_recall else [slice(None)]
+        recall = torch.zeros_like(precision)
+        for part in parts:  # the whole mask, then (`moving_recall`) its moving part
+            k = known[..., part]
+            recall = recall + (near[..., part].clamp(max=cap) * k).sum((1, 2)) / k.sum((1, 2)).clamp(min=1)
         return precision + recall, precision, recall
 
     def project(self, local: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -948,25 +1020,36 @@ def mask_terms(
     size: tuple[int, int],
     count: int,
     reduce: float = SCALE,
+    static: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Distance transforms to each mask `[F, h, w]` and `count` mask pixels per frame
-    `[F, count, 2]` (NaN for an empty mask), at 1 / `reduce` of the image `size`."""
+    `[F, count, 2]` (NaN for an empty mask), at 1 / `reduce` of the image `size`. With `static`
+    > 0 the second half of the pixels is drawn from the mask's moving part only: pixels that are
+    not in the mask in `static` of these frames (NaN where none moves)."""
 
     import cv2
     import torch
 
     h, w = (math.floor(n / reduce + 1e-6) for n in size)  # as `n // SCALE` at the priors' size
     rng = np.random.default_rng(0)
+    small = [
+        cv2.resize((masks[f] > 0).astype(np.uint8), (w, h), interpolation=cv2.INTER_AREA) > 0
+        for f in frames
+    ]
+    fixed = np.mean(small, 0) >= static if static > 0 and small else None
     distances, pixels = [], []
-    for f in frames:
-        m = cv2.resize((masks[f] > 0).astype(np.uint8), (w, h), interpolation=cv2.INTER_AREA) > 0
+    for m in small:
         distances.append(cv2.distanceTransform((~m).astype(np.uint8), cv2.DIST_L2, 3))
-        yx = np.argwhere(m)
-        if len(yx) == 0:
-            pixels.append(np.full((count, 2), np.nan))
-            continue
-        pick = rng.choice(len(yx), count, replace=len(yx) < count)
-        pixels.append(yx[pick][:, ::-1] + 0.5)
+        regions = [(m, count)] if fixed is None else [(m, count // 2), (m & ~fixed, count - count // 2)]
+        found = []
+        for region, n in regions:
+            yx = np.argwhere(region)
+            if len(yx) < (1 if fixed is None else 10):
+                found.append(np.full((n, 2), np.nan))
+                continue
+            pick = rng.choice(len(yx), n, replace=len(yx) < n)
+            found.append(yx[pick][:, ::-1] + 0.5)
+        pixels.append(np.concatenate(found))
     return (
         torch.tensor(np.array(distances), dtype=torch.float64),
         torch.tensor(np.array(pixels), dtype=torch.float64),

@@ -461,6 +461,7 @@ class Produce:
             extra = {
                 "prefetch_wait_s": round(waited, 2),
                 "prefetch_mb": round((fetch.bytes - fetched) / 2**20, 1),
+                "prefetch_skipped": fetch.skipped,
             }
             self._steps(
                 root, name, steps, (k, count), (worker, workers), out, selection, [k], extra

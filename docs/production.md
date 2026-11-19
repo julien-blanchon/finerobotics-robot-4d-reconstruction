@@ -964,14 +964,18 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 - **xvla-soft-fold** (failing in `docs/status.md`, newer records 4.7-9.4 px): cam_high and the
   right base per session (`source/group`, 20 sessions; 16 fitted by `r4r silhouette --free-body`);
   the 4 failing sessions and 242 unkeyed episodes keep the dataset camera (`fallback`).
-- **lane02** (failing, 34 px): Piper joint zeros per episode and arm (`offset.*`) derived from the
-  recorded end effector for all 16,258 episodes (scratch `fwclass.py` / `fwwrite.py`); cam_high
-  per setup (588 keys), 2,109 episodes in start-only setups NaN. Since 2026-11-18 the video lags
-  the state by 0.3 s in 15 of 20 measured setups: a per-episode `time_offset` column (frames) in
-  the episodes table, which the episode loader adds to the kinematics time offset, so `r4r
-  produce` applies it with no extra step; lag-aware silhouette cameras written for 11 gated
-  setups (9.1 h, 17.2 px fresh checked, n 77). Still failing (47.7 -> 22.8 px end to end on the
-  sample).
+- **lane02** (passing since 2026-11-19, pooled fresh checked 15.6 px, n 97): Piper joint zeros per
+  episode and arm (`offset.*`) derived from the recorded end effector for all 16,258 episodes
+  (scratch `fwclass.py` / `fwwrite.py`); cam_high per setup (590 keys); the video lags the state by
+  0.3 s in most setups: a per-episode `time_offset` column (frames) in the episodes table, added to
+  the kinematics time offset, so `r4r produce` applies it with no extra step. cam_high held on the
+  91 setups the lag-aware silhouette gate passed (fresh 14.5 px, n 55) and, since 2026-11-19, on the
+  176 gate-flagged setups at their fitted pose (fresh 16.6 px, n 42, against 66.5 px on the dataset
+  camera they had; 39.7 h); the `silhouette` stage now writes a gate-flagged fit too
+  (`write_rejected`), so a setup never tried follows the same rule. NaN (start only): the 294 setups
+  under 13 episodes (12.3 h, no two disjoint samples) and the 27 with no fit (13.7 h). The Hub copy
+  has the same video sizes and `meta/episodes` layout as the delivery: no `resolution` needed.
+  Record: `priors/onboarding/agilex__cobot_magic.md`, 'lane02 gate-flagged setups'.
 - **robocoin lane104** (failing, 22.7 px): the organize_desk_fail repo's video lags its state by 9
   frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
   Lanes 21 and 103 are in sync.

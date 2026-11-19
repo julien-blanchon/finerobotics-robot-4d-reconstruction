@@ -110,6 +110,10 @@ class Options:
     gate: Gate = Gate()
     # Setups fitted per run at most (0: all)
     limit: int = 0
+    # Write a gate-flagged setup's fitted pose anyway (held, `fitted.flagged` kept, the reason
+    # in `fitted.accepted`): for datasets where fresh clicks showed the rejected poses beat the
+    # fallback (lane02, 2026-11-19); a setup with no fit at all stays tried only
+    write_rejected: bool = False
     note: str = ""
 
     @classmethod
@@ -309,7 +313,12 @@ def _decide(
         fitted["rejected"] = {
             k: values[k] for k in ("position", "orientation", "focal") if k in values
         }
-        return {"camera": {"fitted": fitted}, "accepted": False}
+        if not (o.write_rejected and values.get("position") is not None):
+            return {"camera": {"fitted": fitted}, "accepted": False}
+        fitted["accepted"] = f"gate-flagged ({fitted['reason']}); rejected pose written (write_rejected)"
+        values |= {"position_range": 0.02, "orientation_range_deg": 2.0, "scope": "dataset"}
+        values["fitted"] = fitted
+        return {"camera": values, "bodies": row.get("bodies") or {}, "accepted": True}
     values |= {"position_range": 0.02, "orientation_range_deg": 2.0, "scope": "dataset"}
     values["fitted"] = fitted
     return {"camera": values, "bodies": row.get("bodies") or {}, "accepted": True}

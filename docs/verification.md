@@ -3783,3 +3783,13 @@ against 14.0 px on the per-episode light route (p90 22.4). Under the bar, so the
 written for all 17 runs (held 2 cm / 2 deg, `fitted.accepted` says why); those episodes now route
 fast. With the earlier 8 clicks: 35 clicks, every flagged run that was clicked under 20 px except
 auto-31449 (11.1, one click at 51.5). Archive: `archives/calibval-late-2026-11-18.tar`.
+
+## robocoin lane02 gate-flagged setups: rejected poses (2026-11-19)
+
+The 176 lane02 setups the HF silhouette gate flagged (39.7 h) kept the dataset camera. Their stored
+rejected poses on 42 fresh checked own-arm facing clicks (17 setups, 31 never-used episodes, 8 setups
+per gate reason drawn by hours): **16.6 px** (p90 87.4, 19 % > 30) against 66.5 px on the dataset
+camera. Written for all 176 (as molmoact2's); the 294 setups under 13 episodes and the 27 with no
+fit (26 h) are now cam_high NaN instead of the dataset camera. With the gate-passing set (14.5 px,
+n 55): pooled 15.6 px (n 97): lane02 passing. Details: `priors/onboarding/agilex__cobot_magic.md`,
+'lane02 gate-flagged setups'.

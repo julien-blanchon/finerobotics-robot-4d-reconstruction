@@ -89,6 +89,11 @@ class Options:
     max_deg: float = 20.0
     agree_deg: float = 1.5
     check_px: float = 0.0
+    # Which `r4r check` estimate the gate reads: `camera` (motion shift when its evidence holds,
+    # else the edge shift) or `motion` (the motion shift alone). On a head view of an aligned
+    # robot the motion evidence is weak by construction, and the edge shift then latches onto
+    # scene edges (Galbot shelves: 178 px on episodes whose clicks are 3-30 px)
+    check: str = "camera"
     batch: int = 50
     limit: int = 0
     note: str = ""
@@ -127,13 +132,59 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
         with _locked(context.target / f".setup-episode-mount-{o.camera}.lock"):
             write(context.root, o, rows)
             if o.check_px > 0 and not context.masks_only:
-                sil.confirm(context, o, rows)  # type: ignore[arg-type]
+                confirm(context, o, rows)
                 write(context.root, o, rows)
             with (context.target / f"setup-episode-mount-{o.camera}.jsonl").open("a") as log:
                 for row in rows:
                     log.write(json.dumps(row) + "\n")
         kept = sum(r.get("pose") is not None for r in rows)
         print(f"episode_mount {start + len(rows)}/{len(todo)}: {kept} of {len(rows)} kept")
+
+
+def confirm(context: SetupContext, o: Options, rows: list[dict]) -> None:
+    """The `r4r check` gate (module doc, step 4): the kept rows reconstructed with their mount
+    (already in the episodes table) and checked; an estimate (`o.check`) above `check_px` at
+    512 px wide, or none, moves the mount to `rejected`."""
+
+    from r4r.checks.episode import CheckConfig, check_episode
+    from r4r.checks.scene import scenes_from_shard
+    from r4r.cli import Reconstruct
+    from r4r.data.lerobot import frame_rate
+    from r4r.reconstruction import shard_path
+
+    kept = {r["episode"]: r for r in rows if r.get("pose") is not None}
+    if not kept:
+        return
+    work = context.target / f".setup-episode-mount-check-{o.camera}-{min(kept)}"
+    began = time.perf_counter()
+    estimates: dict[int, float] = {}
+    try:
+        Reconstruct(
+            context.dataset, work, episodes=tuple(sorted(kept)), shard_size=len(kept),
+            uncalibrated="nan",
+        ).run()  # fmt: skip
+        shard = shard_path(work / context.root.parent.parent.name / context.root.name, 0)
+        width = sil._width(context.root, o.camera)
+        for scene in scenes_from_shard(shard, set(kept), context.dataset) if shard.exists() else ():
+            try:
+                found = check_episode(scene, context.root, frame_rate(context.root), CheckConfig())
+            except Exception as error:  # one bad episode must not stop the batch
+                print(f"episode {scene.episode}: check failed: {type(error).__name__}: {error}")
+                continue
+            mine = [r for r in found if r["camera"] == o.camera and r["method"] == o.check]
+            value = mine[0]["estimate_px"] if mine else None
+            if value is not None and np.isfinite(value):
+                estimates[scene.episode] = float(value) * 512.0 / width
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    seconds = (time.perf_counter() - began) / len(kept)
+    for e, row in kept.items():
+        value = estimates.get(e)
+        row["check_px"] = None if value is None else round(value, 2)
+        row["check_s"] = round(seconds, 2)
+        row["gate"] += f", r4r check {o.check} <= {o.check_px} px at 512"
+        if value is None or value > o.check_px:
+            row["rejected"], row["pose"] = row["pose"], None
 
 
 def select(root: Path, episodes: list[int], count: int) -> tuple[dict, dict[int, str]]:

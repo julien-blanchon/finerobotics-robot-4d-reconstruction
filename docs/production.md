@@ -964,14 +964,14 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 - **xvla-soft-fold** (failing in `docs/status.md`, newer records 4.7-9.4 px): cam_high and the
   right base per session (`source/group`, 20 sessions; 16 fitted by `r4r silhouette --free-body`);
   the 4 failing sessions and 242 unkeyed episodes keep the dataset camera (`fallback`).
-- **lane02** (passing since 2026-11-19, pooled fresh checked 15.6 px, n 97): Piper joint zeros per
+- **lane02** (passing since 2026-11-19, pooled fresh checked 16.4 px, n 99, independent reader on the flagged set): Piper joint zeros per
   episode and arm (`offset.*`) derived from the recorded end effector for all 16,258 episodes
   (scratch `fwclass.py` / `fwwrite.py`); cam_high per setup (590 keys); the video lags the state by
   0.3 s in most setups: a per-episode `time_offset` column (frames) in the episodes table, added to
   the kinematics time offset, so `r4r produce` applies it with no extra step. cam_high held on the
   91 setups the lag-aware silhouette gate passed (fresh 14.5 px, n 55) and, since 2026-11-19, on the
-  176 gate-flagged setups at their fitted pose (fresh 16.6 px, n 42, against 66.5 px on the dataset
-  camera they had; 39.7 h); the `silhouette` stage now writes a gate-flagged fit too
+  176 gate-flagged setups at their fitted pose (fresh 16.6 px, n 42; an independent blind reader on
+  the same targets 17.3 px, n 44, p90 119.7, against 54.8 px on the dataset camera they had; 39.7 h); the `silhouette` stage now writes a gate-flagged fit too
   (`write_rejected`), so a setup never tried follows the same rule. NaN (start only): the 294 setups
   under 13 episodes (12.3 h, no two disjoint samples) and the 27 with no fit (13.7 h). The Hub copy
   has the same video sizes and `meta/episodes` layout as the delivery: no `resolution` needed.

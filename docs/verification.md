@@ -3793,3 +3793,24 @@ camera. Written for all 176 (as molmoact2's); the 294 setups under 13 episodes a
 fit (26 h) are now cam_high NaN instead of the dataset camera. With the gate-passing set (14.5 px,
 n 55): pooled 15.6 px (n 97): lane02 passing. Details: `priors/onboarding/agilex__cobot_magic.md`,
 'lane02 gate-flagged setups'.
+
+## hiw-500, robocoin lane02 / lane103 / lane104: fresh blind-checked clicks (2026-11-19)
+
+Fresh random never-used episodes (every earlier click, fit, training and calibration episode
+excluded), facing targets of the head view (both arms, never the first or last frame), a fresh
+blind reader agent per set (`r4r.viz.reader` pass 1 → pass 2 → apply → check → identity; nothing
+drawn), scored on the arm the identity pass saw. px at 512 (hiw-500: at 256 in brackets).
+
+| dataset | h | change | n (episodes) | before | after | p90 | > 30 px | status |
+|---|---|---|---|---|---|---|---|---|
+| hiw-500 | 378 | Dex1 in the description, TCP at the jaw tips, per-episode arm offsets (`arm_offsets` stage) | 45 (22) | 20.5 (10.3) | **8.3 (4.1)** | 27.6 | 29 → 7 % | passing (was failing) |
+| robocoin lane103 | 62 | none here: the 2026-11-18 arm bases, now on a fresh set | 93 (30) | 31.6 | **13.3** | 42.7 | 56 → 19 % | passing (was failing) |
+| robocoin lane104 | 55 | none here: the 2026-11-17 per-setup cam_head_rgb, now on a fresh set | 42 (23) | 27.3 | **18.5** | 33.7 | 43 → 17 % | passing (was close) |
+| robocoin lane02, gate-flagged setups | 39.7 of 114 | independent re-read of the fork's 84 targets | 44 (32) | 54.8 | **17.3** | 119.7 | 77 → 25 % | passing (pooled 16.4 px, n 99) |
+
+- hiw-500 is scored on the jaw line (TCP ± 5 cm; no gripper state is recorded); 8.9 px with an
+  8 cm line, 24.6 on the TCP point alone (each click is on one jaw). Development: the 2026-11-17
+  flange set 12.4 → 7.3 px at 256 (n 22). Records: `priors/onboarding/unitree__g1.md`, 'hiw-500
+  Dex1 and per-episode arm offsets'; `priors/onboarding/agilex__cobot_magic.md`, 'lane103 and
+  lane104 fresh validation', 'Independent blind re-read'. Archive:
+  `/e/project1/reformo/blanchon1/archives/rc-hiw-2026-11-19.tar`.

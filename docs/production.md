@@ -979,6 +979,15 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
 - **robocoin lane104** (passing since 2026-11-19, fresh checked facing clicks 18.5 px, n 42; per-setup cam_head_rgb held, flagged setups NaN): the organize_desk_fail repo's video lags its state by 9
   frames; `time_offset` written for its 117 episodes (same column, applied by `r4r produce`).
   Lanes 21 and 103 are in sync.
+- **hiw-500** (passing since 2026-11-19, fresh checked jaw-tip clicks 4.1 px at 256, n 45): head and
+  wrists held; Dex1 grippers in the description, TCP at the jaw tips; per-episode arm joint offsets
+  (shoulder pitch, roll, yaw, elbow of both arms) by the **setup `arm_offsets`** stage (classifier
+  `priors/hiw-500/g1-dex1-arm-parts.pt`, every episode keyed `station: all` in the new episodes
+  table, gate 12° on the odd/even halves: 34 of 36 applied on the fresh sample, gated episodes are
+  drawn without offsets); ~48 CPU-s per episode on 4 threads (DINO on the CPU), ~320 CPU-h for the
+  24,094 episodes (36 done, the fresh sample). Hub copy identical in layout and size: no
+  `resolution`. Record: `priors/onboarding/unitree__g1.md`, 'hiw-500 Dex1 and per-episode arm
+  offsets'.
 - **robocoin lane103** (passing since 2026-11-19, fresh checked facing clicks 13.3 px, n 93): fast
   route, every camera held (head and wrists from the rig, both arm bases from checked clicks of
   2026-11-18); no setup stage; the default `r4r check` and frozen-state rows. Record:

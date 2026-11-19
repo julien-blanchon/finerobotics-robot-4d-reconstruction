@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -133,7 +134,9 @@ def _urdf_visuals(source: Path, assets: Assets) -> dict[str, list[ET.Element]]:
     (a visual whose mesh is missing is left out; a link left with none shows its collision
     geometry, e.g. OBJ conversions of COLLADA visuals)."""
 
-    root = ET.parse(source).getroot()
+    # Comments dropped first: some hold `--`, which XML forbids and MuJoCo's parser accepts
+    text = re.sub(r"<!--.*?-->", "", source.read_text(), flags=re.DOTALL)
+    root = ET.fromstring(text)
     out: dict[str, list[ET.Element]] = {}
     for link in root.iter("link"):
         visuals = _copied(link.findall("visual"), source, assets)

@@ -692,7 +692,9 @@ def _write_data(
         part = part_of.get(source)
         group = None if part is None else part.group
         model = models.get(group, default)
-        robot = replay.description(robot_json, group if group in robot_json["groups"] else None)
+        # The top-level robot (or a group whose every episode failed) is named by null
+        group = group if group in robot_json["groups"] else None
+        robot = replay.description(robot_json, group)
         record = dict(records_of(part, source))
         values: dict[str, np.ndarray] = {}
         if "error" not in record and source in ours:

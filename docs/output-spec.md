@@ -144,6 +144,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/camera/<cam>/risk` | float64 | probability of an error over 30 px at 512 (scene cameras) |
 | `r4r/camera/<cam>/error_px` | float64 | `r4r check`'s estimated camera error (px at 512) |
 | `r4r/ee/<arm>/gripper_view` | string | only when the wrist-view gripper check was run (`r4r.checks.gripper_view`): `ok`, `mismatch` (the published opening does not follow the jaws in the wrist view), `unreadable`, null for an arm without a calibrated wrist view (section 'Gripper opening') |
+| `r4r/ee/<arm>/aperture_reliable` | bool | with `gripper_view`: false when the arm's channel is faulty (`gripper_fault`) or the wrist view says `mismatch`, true when `ok`, null otherwise |
 | `r4r/ee/<arm>/gripper_fault` | string | only for datasets whose priors set `gripper_faults`: `constant` or `railed` when the arm's recorded jaw opening does not follow its jaws (its gripper values NaN), null otherwise |
 | `r4r/record` | string | the episode's full r4r record as JSON (corrections with their evidence, cross-hand fit statistics, lost frames, setup keys): lossless, for audits |
 
@@ -226,7 +227,8 @@ referenced relative to the URDF.
   "effectors": {
     "left": {"type": "parallel", "link": "left_gripper", "link_from_ee": [0, 0, -0.1468, 0, 0, 0, 1],
              "pads": [{"link": "tip_left", "offset": [0, 0, 0]}, {"link": "tip_right", "offset": [0, 0, 0]}],
-             "closed": 0.0, "fingertips": {}, "aperture": "gripper", "actuation": null}
+             "closed": 0.0, "fingertips": {}, "aperture": "gripper", "opening_source": null,
+             "actuation": null}
   }
 }
 ```
@@ -308,7 +310,8 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
   map's sign, its closed and open ends and the gripper's lag are checked against the jaws seen
   by a wrist camera rigid on the gripper's arm (SAM 3 jaw masks, ~10 episodes × ~20 frames
   spread over closed, open and grasp moments); a dataset whose drawn jaws did not follow
-  the visible ones was fixed in its priors (`experiments/gripper/CHANGED.md`). `0` means
+  the visible ones was fixed in its priors (`experiments/gripper-audit/CHANGED.md`; per-dataset
+  table with vendor strokes and mm errors: `docs/production.md`, 'Gripper opening audit'). `0` means
   the recorded value at which the drawn jaws touch; the largest value is the description's
   stroke.
 - **Grasps: the opening the channel says, not the object's width.** Many grippers record the
@@ -318,11 +321,16 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
   rest on the object, and the drawn jaws pass into it. This is not corrected: a model reads
   `gripper` as the gripper's command / closure, contact from the images. Values past contact
   (the jaws drawn through each other) read 0.
+- **Which channel.** A dataset's priors may say `gripper_source` (`measured`: the jaws'
+  position, which stops at the object; `command`), exported as `meta/robot.json` effectors'
+  `opening_source` (null: not known).
 - **Per-episode check.** `r4r/ee/<arm>/gripper_view` (`r4r.checks.gripper_view`, when run):
   `mismatch` when, on the wrist view, the published opening differs from the visible jaws by
   more than max(15 mm, 20 % of the stroke) on at least 3 frames and 40 % of the readable ones
   (a frozen or inverted channel, a commanded close the jaws cannot reach), `ok`, `unreadable`
-  (jaws out of view or not segmented), null when not checked.
+  (jaws out of view or not segmented), null when not checked; with it
+  `r4r/ee/<arm>/aperture_reliable`: false for a channel fault or a `mismatch`, true for `ok`,
+  null otherwise.
 
 ## Why this layout (LeRobot conventions)
 

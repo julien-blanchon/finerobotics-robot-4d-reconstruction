@@ -33,6 +33,7 @@ from .priors import (
     IntrinsicsColumn,
     JsonObject,
     PoseColumn,
+    camera_name,
     load_episode_record,
     load_priors,
 )
@@ -49,21 +50,10 @@ if TYPE_CHECKING:
     from r4r.rago.robot import Robot
     from r4r.types import RGB, Mat3x3, Mat4x4
 
-IMAGE_PREFIX = "observation.images."
 # OpenCV camera axes (x right, y down, z forward) in x-forward, y-left, z-up camera axes
 FORWARD_LEFT_UP_FROM_OPENCV = torch.tensor(
     [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]], dtype=torch.float64
 )
-
-
-def camera_name(key: str) -> str:
-    """A camera's name: its video key without `observation.images.` (or without `observation.`
-    for roots that keep their videos as `observation.<name>`, e.g. FetchMan)."""
-
-    for prefix in (IMAGE_PREFIX, "observation."):
-        if key.startswith(prefix):
-            return key.removeprefix(prefix)
-    return key
 
 
 def video_key(keys: Sequence[str], name: str) -> str:
@@ -240,7 +230,7 @@ def load_episode(
                 tolerance = 0.5 * files.rates.get(key, 1.0) / tables.fps
                 frames = seek_frames(files.videos[key][0], times, tolerance, view=prior)
             else:
-                frames = _decode(files, key, timestamps, tables.fps)
+                frames = _decode(files, key, timestamps, tables.fps, prior)
             height, width = frames.shape[-2:]
         stream = _camera(key, info, links.get(key), prior, frames, (height, width))
         if record is not None and name in record.intrinsics:
@@ -346,16 +336,25 @@ def _world_cameras(
 
 
 def _decode(
-    files: EpisodeFiles, key: str, timestamps: list[float], fps: float
+    files: EpisodeFiles, key: str, timestamps: list[float], fps: float, prior: CameraPrior
 ) -> Tensor[[int, *RGB, int, int]]:
     """uint8 frames of video `key` at each episode timestamp `t` (seconds), each within half a
-    frame period (at the video's own rate, `EpisodeFiles.rates`)."""
+    frame period (at the video's own rate, `EpisodeFiles.rates`); at the camera's `resolution`
+    when its priors give one (their pixel values are at it, scaled from `meta/info.json`'s)."""
 
     from lerobot.datasets.video_utils import decode_video_frames
 
     tolerance = files.rates.get(key, 1.0) / fps / 2
     times = files.times(key, timestamps)
-    return decode_video_frames(files.videos[key][0], times, tolerance, "pyav", return_uint8=True)
+    path = files.videos[key][0]
+    frames = decode_video_frames(path, times, tolerance, "pyav", return_uint8=True)
+    size = (frames.shape[-1], frames.shape[-2])
+    if prior.resolution is not None and len(frames) and size != tuple(prior.resolution):
+        raise ValueError(
+            f"{path}: decodes at {size[0]}x{size[1]}, the priors' values are at"
+            f" {prior.resolution[0]}x{prior.resolution[1]} (meta/info.json's size)"
+        )
+    return frames
 
 
 def keyframes(

@@ -95,7 +95,8 @@ def settled_time(first: np.ndarray, start: float, later: float) -> float | None:
 def backgrounds(root: Path, episodes: Sequence[int], camera: str) -> dict[int, Background]:
     """`background` of each episode from its first and `LATER` frame of `camera`."""
 
-    from .lerobot import IMAGE_PREFIX, _root, seek_frames
+    from .lerobot import _root, seek_frames
+    from .priors import IMAGE_PREFIX
 
     tables = _root(root).tables
     out = {}

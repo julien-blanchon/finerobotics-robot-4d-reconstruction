@@ -7,6 +7,11 @@ gigabytes per call on a dataset of millions of episodes. Here an episode costs i
 data file that hold it (found from the row groups' `episode_index` statistics). Both are kept
 for the next episode, so consecutive episodes of a process share the reads.
 
+Renamed features: the finerobotics Hub copy of a root may keep a delivered feature under
+`publisher.<name>` (FetchMan's `observation.joint_pos`, RoboBrain-X0's `source.numeric.*`). A
+name the root lacks is read from `publisher.<name>` when that exists (`LeRobotTables.resolve`),
+so priors written against the delivery read the Hub copy unchanged.
+
 Video starts (the priors' `video_starts`, `r4r.data.video_order`) replace the delivery's
 `from_timestamp` of episodes whose video segment it misplaces.
 
@@ -29,6 +34,8 @@ import pyarrow.parquet as pq
 import torch
 from einops import rearrange
 
+from .priors import IMAGE_PREFIX
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -42,6 +49,8 @@ type Column = Tensor | list[str]
 # Columns of `meta/episodes` that locate an episode's rows and video segments
 INDEX_COLUMNS = ("episode_index", "length", "data/chunk_index", "data/file_index")
 VIDEO_COLUMNS = ("chunk_index", "file_index", "from_timestamp", "to_timestamp")
+# The prefix under which the finerobotics Hub copy keeps a delivered feature it renames
+PUBLISHER_PREFIX = "publisher."
 # A video segment longer or shorter than the episode's frames at the dataset's fps by more than
 # this share (and two frames) runs at its own rate: FineART stores 597 episodes' videos with 3x
 # timestamps (every frame present, at 90 fps); normal segments differ by under 1 %
@@ -79,11 +88,25 @@ class LeRobotTables:
             self.starts = read_starts(starts)
         self.info: JsonObject = json.loads((root / "meta" / "info.json").read_text())
         self.side = None if side is None else SideTable(side)
-        self.features: JsonObject = self.info["features"] | (
-            {} if self.side is None else self.side.features
+        own: JsonObject = self.info["features"]
+        # Delivered name -> the root's own name, for features kept as `publisher.<name>`
+        self.renamed: dict[str, str] = {
+            name.removeprefix(PUBLISHER_PREFIX): name
+            for name in own
+            if name.startswith(PUBLISHER_PREFIX) and name.removeprefix(PUBLISHER_PREFIX) not in own
+        }
+        self.features: JsonObject = (
+            own
+            | {name: own[stored] for name, stored in self.renamed.items()}
+            | ({} if self.side is None else self.side.features)
         )
         self.fps = float(self.info["fps"])
-        self.video_keys = tuple(k for k, f in self.features.items() if f["dtype"] == "video")
+        # The camera videos: those under `observation.images.` when the root has any (the Hub
+        # copy keeps other streams apart, SharpaDex's `observation.tactile.*`), else every video
+        # (FetchMan's delivery: `observation.<name>`)
+        videos = [k for k, f in own.items() if f["dtype"] == "video"]
+        images = [k for k in videos if k.startswith(IMAGE_PREFIX)]
+        self.video_keys = tuple(images or videos)
         self.total_episodes = int(self.info["total_episodes"])
         # The `meta/episodes` files (in episode order) and the (first, last) episode of those
         # whose footer was read
@@ -93,6 +116,12 @@ class LeRobotTables:
         self._episode_rows: tuple[Path, dict[str, np.ndarray]] | None = None
         # The last data file opened, with each row group's (first, last) episode
         self._data: tuple[Path, pq.ParquetFile, np.ndarray] | None = None
+
+    def resolve(self, name: str) -> str:
+        """The root's own name of feature `name` (`publisher.<name>` when the root keeps it
+        renamed; see the module doc)."""
+
+        return self.renamed.get(name, name)
 
     def files(self, episode: int) -> EpisodeFiles:
         """The data and video files of `episode`, from its row of `meta/episodes`."""
@@ -135,9 +164,10 @@ class LeRobotTables:
         _, handle, spans = self._data
         groups = np.flatnonzero((spans[:, 0] <= episode) & (spans[:, 1] >= episode)).tolist()
         wanted = list(dict.fromkeys(["episode_index", *(c for c in columns if c not in side)]))
-        table = handle.read_row_groups(groups, columns=wanted)
+        stored = [self.resolve(c) for c in wanted]
+        table = handle.read_row_groups(groups, columns=list(dict.fromkeys(stored)))
         table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
-        out = {name: _column(table[name]) for name in wanted[1:]}
+        out = {name: _column(table[own]) for name, own in zip(wanted[1:], stored[1:], strict=True)}
         if side:
             assert self.side is not None
             extra = self.side.rows(episode, side)
@@ -169,10 +199,12 @@ class LeRobotTables:
         the episode indices `[E]` and the values `[E, n]` (float64), in episode order."""
 
         episodes, values = [], []
+        feature, _, kind = stat.rpartition("/")
+        stored = f"stats/{self.resolve(feature)}/{kind}"
         for path in sorted((self.root / "meta" / "episodes").glob("*/*.parquet")):
-            table = pq.read_table(path, columns=["episode_index", f"stats/{stat}"])
+            table = pq.read_table(path, columns=["episode_index", stored])
             episodes.append(table["episode_index"].to_numpy())
-            column = table[f"stats/{stat}"].to_pylist()
+            column = table[stored].to_pylist()
             values.append(np.asarray(column, dtype=np.float64).reshape(len(column), -1))
         order = np.concatenate(episodes)
         rows = np.concatenate(values)

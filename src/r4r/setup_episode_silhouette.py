@@ -44,7 +44,10 @@ if TYPE_CHECKING:
 
 LOSS = "sil_loss."
 POSE = ("x", "y", "z", "qw", "qx", "qy", "qz")
-SCALE = 4  # masks and projections at 1 / SCALE of the image
+# Masks and projections at 1 / SCALE of the image at the priors' `resolution` (a copy of the
+# dataset at another resolution is reduced to the same size: the loss, `CAP` and `gate_loss`
+# keep their meaning)
+SCALE = 4
 CAP = 6.0  # px at 1 / SCALE: distances above this cost the same
 EDGE = 30  # frames kept away from an episode's first and last frame
 
@@ -209,7 +212,7 @@ class Fitter:
         import torch
 
         from r4r.data.lerobot import load_episode
-        from r4r.data.priors import PRIORS
+        from r4r.data.priors import PRIORS, pixel_scales
         from r4r.rago.robot import compile_model, load_robot
         from r4r.viz.overlay import surfaces
 
@@ -225,6 +228,8 @@ class Fitter:
         self.fisheye = prior.lens == "fisheye"
         height, width = next(c.size for c in first.cameras if c.name == o.camera)
         self.size = (int(height), int(width))
+        # The reduction to the masks' size: SCALE at the priors' resolution
+        self.reduce = SCALE * pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
         model = compile_model(first.robot, visual=True)
         self.samples = surface_samples(model, surfaces(model, None), o.points)
         self.seeds = [
@@ -260,7 +265,7 @@ class Fitter:
 
         frames = sorted(masks)
         points = self.world(episode, frames).to(self.device)
-        distance, pixels = mask_terms(masks, frames, self.size, self.o.samples)
+        distance, pixels = mask_terms(masks, frames, self.size, self.o.samples, self.reduce)
         distance, pixels = distance.to(self.device), pixels.to(self.device)
         rng = np.random.default_rng(episode)
         starts = jittered(self.seeds, self.o.starts, rng)
@@ -298,13 +303,13 @@ class Fitter:
         t: torch.Tensor,
         cap: float,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Per start: precision + recall (module doc), precision, recall (px at 1 / SCALE)."""
+        """Per start: precision + recall (module doc), precision, recall (px of the masks)."""
 
         import torch
 
         local = torch.einsum("bji,bfpj->bfpi", rot, points[None] - t[:, None, None])
         uv, front = self.project(local)
-        uv = (uv + 0.5) / SCALE - 0.5
+        uv = (uv + 0.5) / self.reduce - 0.5
         frames, h, w = distance.shape
         b = uv.shape[0]
         grid = torch.stack([uv[..., 0] / (w - 1) * 2 - 1, uv[..., 1] / (h - 1) * 2 - 1], -1)
@@ -382,15 +387,19 @@ def surface_samples(model: object, parts: list, total: int, seed: int = 0) -> di
 
 
 def mask_terms(
-    masks: dict[int, np.ndarray], frames: list[int], size: tuple[int, int], count: int
+    masks: dict[int, np.ndarray],
+    frames: list[int],
+    size: tuple[int, int],
+    count: int,
+    reduce: float = SCALE,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Distance transforms to each mask `[F, h, w]` and `count` mask pixels per frame
-    `[F, count, 2]` (NaN for an empty mask), at 1 / SCALE."""
+    `[F, count, 2]` (NaN for an empty mask), at 1 / `reduce` of the image `size`."""
 
     import cv2
     import torch
 
-    h, w = size[0] // SCALE, size[1] // SCALE
+    h, w = (math.floor(n / reduce + 1e-6) for n in size)  # as `n // SCALE` at the priors' size
     rng = np.random.default_rng(0)
     distances, pixels = [], []
     for f in frames:

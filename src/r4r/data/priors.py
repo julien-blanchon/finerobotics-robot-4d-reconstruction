@@ -93,7 +93,14 @@ pick a camera's 12 values out of a feature shared by several cameras. An episode
 table pose takes precedence. `crop` (x, y, width, height in the delivered video's pixels) makes
 a camera of part of a video, e.g. one eye of a side-by-side stereo video, and `size` (width,
 height) resizes it (a 4K video read at 512 px): focal, principal point and every pixel are then
-at the camera's own resolution. `role` (`wrist`, `scene`, ...) replaces the feature info's
+at the camera's own resolution. `resolution` (width, height) is the video resolution the
+camera's pixel values were found at (`focal`, `principal`, `crop`, and the episodes table's
+`fx, fy, cx, cy`), in the priors' every block (dataset, groups, stations): on a copy of the
+dataset whose videos were re-encoded at another resolution (the finerobotics Hub's 512 px
+copies of 640 px deliveries) they are scaled to its videos (`meta/info.json`) when read
+(`load_priors`, `load_episode_record`) and back when written (`write_camera`), so one priors
+file serves both copies; a camera with a `size` keeps its values (its frames are resized). The
+scale must keep the aspect ratio. `role` (`wrist`, `scene`, ...) replaces the feature info's
 `camera.role` (validation picks wrist and scene views by it). `ignore` leaves a camera out (one
 that rides on no robot body, e.g. worn by a person). `kinematics` refines the robot's
 kinematics in `r4r rig` (prior stds; absent: held): `{"joint_offset_deg": 1.0,
@@ -306,6 +313,9 @@ class CameraPrior:
     # intrinsic and image size of the camera is at the resulting resolution. None: as delivered
     crop: tuple[int, int, int, int] | None = None
     size: tuple[int, int] | None = None
+    # The video resolution (width, height) the pixel values above were found at; values of a
+    # dataset copy at another resolution are scaled on reading (module doc)
+    resolution: tuple[int, int] | None = None
     # The camera's role (`wrist`, `head`, `scene`, ...) when the feature info declares none or a
     # wrong one (kai0, FineART): the output's `camera.role`, which `r4r.viz.clicks` reads
     role: str | None = None
@@ -752,6 +762,140 @@ def _family_types(path: Path, modified: int) -> tuple[tuple[JsonObject, str], ..
     return tuple(out)
 
 
+IMAGE_PREFIX = "observation.images."
+
+
+def camera_name(key: str) -> str:
+    """A camera's name: its video key without `observation.images.` (or without `observation.`
+    for roots that keep their videos as `observation.<name>`, e.g. FetchMan)."""
+
+    for prefix in (IMAGE_PREFIX, "observation."):
+        if key.startswith(prefix):
+            return key.removeprefix(prefix)
+    return key
+
+
+def video_sizes(root: Path) -> dict[str, tuple[int, int]]:
+    """Each camera's video (width, height) in the root's `meta/info.json` (its `video.width` /
+    `video.height`, else its `shape` [height, width, channels])."""
+
+    path = root / "meta" / "info.json"
+    if not path.exists():
+        return {}
+    features = json.loads(path.read_text())["features"]
+    return {camera_name(k): video_size(f) for k, f in features.items() if f["dtype"] == "video"}
+
+
+def video_size(feature: JsonObject) -> tuple[int, int]:
+    """A video feature's (width, height): its `video.width` / `video.height`, else its `shape`
+    [height, width, channels]."""
+
+    info = feature.get("info") or {}
+    if info.get("video.width") and info.get("video.height"):
+        return int(info["video.width"]), int(info["video.height"])
+    return int(feature["shape"][1]), int(feature["shape"][0])
+
+
+# A scale's two axes may differ by this much (relative) and still count as one aspect ratio
+# (a re-encode rounds the height to even pixels)
+ASPECT_TOLERANCE = 0.01
+
+
+def pixel_scales(root: Path, raw: JsonObject | None = None) -> dict[str, tuple[float, float]]:
+    """Per camera with a `resolution` (module doc) that is not its video's, the factors (x, y)
+    from the priors' pixels to the video's: cameras resized by a `size` are left out (their
+    values are at `size` whatever the video). `raw`: the priors file's fields (read when None).
+    """
+
+    if raw is None:
+        path = priors_path(root)
+        if not path.exists():
+            return {}
+        raw = cast("JsonObject", json.loads(path.read_text()))
+    found = {n: c["resolution"] for n, c in raw.get("cameras", {}).items() if c.get("resolution")}
+    if not found:
+        return {}
+    sizes = video_sizes(root)
+    out = {}
+    for name, (width, height) in found.items():
+        if name not in sizes or raw["cameras"][name].get("size"):
+            continue
+        video = sizes[name]
+        sx, sy = video[0] / width, video[1] / height
+        if (sx, sy) == (1.0, 1.0):
+            continue
+        if abs(sx / sy - 1.0) > ASPECT_TOLERANCE:
+            raise ValueError(
+                f"{root}: camera {name}: priors at {width}x{height}, video {video[0]}x{video[1]}:"
+                " another aspect ratio, the values do not scale"
+            )
+        out[name] = (sx, sy)
+    return out
+
+
+def scaled_intrinsics(
+    values: tuple[float, float, float, float], scale: tuple[float, float]
+) -> tuple[float, float, float, float]:
+    """`fx, fy, cx, cy` at a resolution `scale` (x, y) times the given one (principal point in
+    OpenCV pixel centres: `(c + 0.5) · s − 0.5`)."""
+
+    fx, fy, cx, cy = values
+    sx, sy = scale
+    return fx * sx, fy * sy, (cx + 0.5) * sx - 0.5, (cy + 0.5) * sy - 0.5
+
+
+def _scaled_camera(block: JsonObject, scale: tuple[float, float], to_video: bool) -> JsonObject:
+    """A camera block's pixel fields (`focal`, `principal`, `crop`) at the video's resolution
+    (`to_video`) or back at the priors' (`scale`: priors → video, x and y)."""
+
+    sx, sy = scale if to_video else (1.0 / scale[0], 1.0 / scale[1])
+    out = dict(block)
+    if out.get("focal") is not None:
+        out["focal"] = float(out["focal"]) * sx
+    if out.get("principal"):
+        cx, cy = out["principal"]
+        out["principal"] = [(cx + 0.5) * sx - 0.5, (cy + 0.5) * sy - 0.5]
+    if out.get("crop"):
+        x, y, w, h = out["crop"]
+        out["crop"] = [round(x * sx), round(y * sy), round(w * sx), round(h * sy)]
+    return out
+
+
+def _rescaled(raw: JsonObject, scales: Mapping[str, tuple[float, float]], where: str) -> JsonObject:
+    """The priors' camera blocks (dataset, groups, stations) at the video resolution (module
+    doc): `scales` from `pixel_scales`. A scaled block's `resolution` becomes the video's."""
+
+    if not scales:
+        return raw
+    sizes = {
+        n: [round(r * f) for r, f in zip(raw["cameras"][n]["resolution"], scales[n], strict=True)]
+        for n in scales
+    }
+
+    def cameras(blocks: Mapping[str, JsonObject]) -> dict[str, JsonObject]:
+        out = dict(blocks)
+        for name in scales.keys() & blocks.keys():
+            own, dataset = blocks[name].get("resolution"), raw["cameras"][name]["resolution"]
+            if own is not None and list(own) != list(dataset):
+                raise ValueError(
+                    f"{where}: cameras.{name}: a block at {own}, the dataset's at {dataset}: one"
+                    " resolution per camera"
+                )
+            out[name] = _scaled_camera(blocks[name], scales[name], to_video=True)
+            if own is not None:
+                out[name]["resolution"] = sizes[name]
+        return out
+
+    out = {**raw, "cameras": cameras(raw["cameras"])}
+    for kind in ("groups", "stations"):
+        if kind in raw:
+            out[kind] = {
+                k: {**v, "cameras": cameras(v["cameras"])} if "cameras" in v else v
+                for k, v in raw[kind].items()
+            }
+    return out
+
+
 def load_priors(root: Path) -> DatasetPriors:
     """The priors of a dataset root (empty when none were written)."""
 
@@ -759,6 +903,7 @@ def load_priors(root: Path) -> DatasetPriors:
     if not path.exists():
         return DatasetPriors()
     raw = _checked(json.loads(path.read_text()), TOP_KEYS, str(path))
+    raw = _rescaled(raw, pixel_scales(root, raw), str(path))
     for group, block in raw.get("groups", {}).items():
         _checked(block, GROUP_KEYS, f"{path}: groups.{group}")
         conditions = _conditions(block.get("match", {}))
@@ -1078,6 +1223,9 @@ def _cameras(raw: Mapping[str, JsonObject], where: str) -> dict[str, CameraPrior
             size=cast("tuple[int, int]", tuple(int(v) for v in c["size"]))
             if c.get("size")
             else None,
+            resolution=cast("tuple[int, int]", tuple(int(v) for v in c["resolution"]))
+            if c.get("resolution")
+            else None,
             role=c.get("role"),
         )
         for name, c in raw.items()
@@ -1246,10 +1394,13 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
     rows = table.to_pylist()
     station = next((r["station"] for r in rows if r.get("station") is not None), None)
     pose = ("x", "y", "z", "qw", "qx", "qy", "qz")
+    scales = _table_scales(root)  # intrinsics at the priors' `resolution`, to the video's
     return EpisodeRecord(
         None if station is None else str(station),
         {
-            r["camera"]: (r["fx"], r["fy"], r["cx"], r["cy"])
+            r["camera"]: scaled_intrinsics(
+                (r["fx"], r["fy"], r["cx"], r["cy"]), scales.get(r["camera"], (1.0, 1.0))
+            )
             for r in rows
             if r.get("fx") is not None
         },
@@ -1263,6 +1414,19 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         episode_body_corrections(rows),
         next((float(r["time_offset"]) for r in rows if r.get("time_offset") is not None), 0.0),
     )
+
+
+def _table_scales(root: Path) -> dict[str, tuple[float, float]]:
+    """`pixel_scales` of a root, read once per process (again if its priors file changes)."""
+
+    path = priors_path(root)
+    return _scales_of(root, path.stat().st_mtime_ns if path.exists() else 0)
+
+
+@functools.lru_cache(maxsize=8)
+def _scales_of(root: Path, modified: int) -> dict[str, tuple[float, float]]:
+    del modified  # part of the cache key only
+    return pixel_scales(root)
 
 
 STATION_PREFIX = "station."
@@ -1406,6 +1570,9 @@ def _write(
             target = raw.setdefault("stations", {}).setdefault(station, {})
         elif group is not None:
             target = raw["groups"][group]
+        if kind == "cameras" and name in (scales := pixel_scales(root, raw)):
+            # Values found on a copy at another resolution, stored at the priors' (module doc)
+            values = _scaled_camera(dict(values), scales[name], to_video=False)
         target.setdefault(kind, {}).setdefault(name, {}).update(values)
         partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         partial.write_text(json.dumps(raw, indent=2) + "\n")

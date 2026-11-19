@@ -389,17 +389,19 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     text, _ = urdf(robot, root.name, episode.robot, bases, assets)  # type: ignore[arg-type]
 
     chain = {j for d in devices for j in d["chain"]}
+    from r4r.data.lerobot import _root
+
     info = json.loads((root / "meta" / "info.json").read_text())
     feature = state_feature(root)
+    tables = _root(root).tables
     spans: list[tuple[str, int]] = []
     side: dict[str, str] = {}
     for name in (feature,) if isinstance(feature, str) else feature:
+        name = tables.resolve(name)  # the root's own name (a Hub copy's `publisher.<name>`)
         if name in info["features"]:
             width = int(np.prod(info["features"][name]["shape"]))
         else:  # a side table's feature (`r4r ik`, upstream records): published by the export
-            from r4r.data.lerobot import _root
-
-            table = _root(root).tables.side
+            table = tables.side
             if table is None or name not in table.features:
                 raise ValueError(f"{root}: state feature {name} is in no table")
             width = int(np.prod(table.features[name]["shape"]))
@@ -446,7 +448,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             else ("thumb-index" if {"thumb", "index"} <= set(tips) else None),
             "actuation": None
             if e.actuation is None
-            else {"feature": e.actuation.feature, "index": e.actuation.index},
+            else {"feature": tables.resolve(e.actuation.feature), "index": e.actuation.index},
         }
     cameras = {}
     for key, facts in layout["cameras"].items():

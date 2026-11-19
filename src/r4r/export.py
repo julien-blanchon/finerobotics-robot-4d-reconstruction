@@ -1,0 +1,665 @@
+"""The r4r/1 export in parts, for production (docs/output-spec.md; docs/production.md
+'Production run'): the dataset `r4r merge` writes, built per delivered data file so that many
+processes or jobs share a large dataset, and in the delivered file layout: each data file is the
+delivered one with r4r's columns added (same rows, same order, same path), `meta/episodes` keeps
+the delivered files and every delivered column. A push then replaces files one for one, and the
+video references (`videos/*` of `meta/episodes`) are untouched.
+
+    python -m r4r.export context DATASET RECON           # once, after `r4r produce --finalize`
+    python -m r4r.export files DATASET RECON DEST --part i/n --workers W
+    python -m r4r.export assemble DATASET RECON DEST
+
+1. `context`: each output part's layout and record keys (`r4r.merge.record_keys`) and the
+   episode -> shard index, read once from every shard (`RECON/export-context.json`,
+   `RECON/export-index.parquet`), so every part of the export publishes the same description.
+2. `files`: per delivered data file (the files `k mod n = i`), `DEST/<data_path>` and its
+   episodes' `meta/episodes` rows (`DEST/.parts/episodes-<chunk>-<file>.parquet`, with a
+   `.json` of its counts and checks). Each episode's values come from the published replayer
+   and must be within 1e-4 m / rad of the reconstruction (`r4r.merge`); then the written file
+   and rows are read back and replayed (`r4r.replay`, as `meta/robot/replay.py` does), which
+   must give every value back within 1e-6 (`REPLAY_TOLERANCE`). Either failure stops the export.
+   Done files are skipped (resumable).
+3. `assemble`: every delivered episode present; `meta/episodes` in the delivered files (one
+   schema), `meta/info.json`, `meta/stats.json` (delivered entries; r4r's features aggregated
+   from the per-episode statistics), `meta/robot.json` + `meta/robot/`, the card
+   (`DEST/.parts/README.md`), and `DEST/.parts/summary.json`: valid, flagged and risk shares
+   per camera, the worst replay and reconstruction differences.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shutil
+import tempfile
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from r4r import replay
+from r4r.merge import (
+    INTERNAL,
+    QUANTILES,
+    MergeConfig,
+    _array,
+    _checks,
+    _column,
+    _features,
+    _nan_params,
+    _nulls,
+    _parts,
+    _provenance,
+    _published,
+    _quality,
+    _set,
+    _side_values,
+    _stats,
+    _union,
+    _verdicts,
+    _write_card,
+    _write_robot,
+    model_from_keys,
+    record_keys,
+)
+from r4r.output import LAYOUT_KEY
+from r4r.reconstruction import EPISODES_KEY
+
+if TYPE_CHECKING:
+    from r4r.data.priors import JsonObject
+    from r4r.merge import _Model
+
+REPLAY_TOLERANCE = 1e-6
+CONTEXT = "export-context.json"
+INDEX = "export-index.parquet"
+PARTS = ".parts"
+
+
+# -- 1. context --------------------------------------------------------------------------
+
+
+def context(root: Path, reconstruction: Path) -> JsonObject:
+    """Each part's layout, record keys and counts, and the episode -> shard index (module doc),
+    written beside the shards."""
+
+    parts, index_rows = [], {"episode": [], "group": [], "shard": []}
+    for group, shards in _parts(root, reconstruction):
+        layout, records = None, {}
+        for path in shards:
+            metadata = pq.read_schema(path).metadata or {}
+            if LAYOUT_KEY in metadata and layout is None:
+                layout = json.loads(metadata[LAYOUT_KEY])
+            for record in json.loads(metadata.get(EPISODES_KEY, b"[]")):
+                episode = int(record["episode"])
+                # Only what the keys need: the record's replay entries and error
+                records[episode] = {k: record[k] for k in ("error", "replay") if k in record} | {
+                    "episode": episode
+                }
+                index_rows["episode"].append(episode)
+                index_rows["group"].append(group or "")
+                index_rows["shard"].append(str(path.relative_to(reconstruction)))
+        good = [e for e, r in records.items() if "error" not in r]
+        if good and not any("replay" in r for r in records.values()):
+            raise ValueError(f"{group}: shards without replay records (reconstruct again)")
+        parts.append(
+            {
+                "group": group,
+                "directory": str(shards[0].parent.relative_to(reconstruction)),
+                "layout": layout,
+                "keys": record_keys(records) if good else None,
+                "episodes": len(records),
+                "failed": len(records) - len(good),
+            }
+        )
+    out = {"dataset": f"{root.parent.parent.name}/{root.name}", "parts": parts}
+    (reconstruction / CONTEXT).write_text(json.dumps(out) + "\n")
+    table = pa.table(index_rows)
+    pq.write_table(table, reconstruction / INDEX)
+    if len(set(index_rows["episode"])) != len(index_rows["episode"]):
+        raise ValueError("an episode is in two shards")
+    return out
+
+
+# -- shared state ------------------------------------------------------------------------
+
+
+@dataclass
+class _Part:
+    group: str | None
+    layout: JsonObject
+
+
+class State:
+    """What every export process needs: the context, the published description (staged), the
+    layout, checks and verdicts, and the delivered dataset's info."""
+
+    def __init__(self, root: Path, reconstruction: Path, robot_dir: Path | None = None) -> None:
+        from r4r.describe import Assets
+
+        self.root, self.reconstruction = root, reconstruction
+        self.context = json.loads((reconstruction / CONTEXT).read_text())
+        self.info = json.loads((root / "meta" / "info.json").read_text())
+        parts = [p for p in self.context["parts"] if p["layout"] is not None]
+        self.assets = Assets()
+        self.models: dict[str | None, _Model] = {
+            p["group"]: model_from_keys(root, p["layout"], p["keys"], self.assets)
+            for p in parts
+            if p["keys"] is not None
+        }
+        if not self.models:
+            raise ValueError("no reconstructed episode in any part")
+        self.layout = _union([_Part(p["group"], p["layout"]) for p in parts], self.models)  # type: ignore[arg-type]
+        self.features = {n: f for n, f in self.layout["features"].items() if n not in INTERNAL}
+        self.layouts = {p["group"]: p["layout"] for p in parts}
+        staging = robot_dir or Path(tempfile.mkdtemp(prefix="r4r-robot-"))
+        (staging / "meta" / "robot").mkdir(parents=True, exist_ok=True)
+        if (staging / "meta" / "robot" / "source").exists():
+            shutil.rmtree(staging / "meta" / "robot" / "source")
+        self.robot_json = _write_robot(staging, root, self.models, self.assets)
+        self.staging = staging
+        self.urdfs: dict[str, list[replay.Joint]] = {}
+        self.checks: dict[int, JsonObject] = {}
+        self.verdicts: dict[int, JsonObject] = {}
+        for p in self.context["parts"]:
+            directory = reconstruction / p["directory"]
+            self.checks |= _checks(directory)
+            self.verdicts |= _verdicts(directory)
+        index = pq.read_table(reconstruction / INDEX).to_pydict()
+        self.shard_of = {
+            int(e): (g or None, s)
+            for e, g, s in zip(index["episode"], index["group"], index["shard"], strict=True)
+        }
+        self._shards: OrderedDict[str, tuple[dict[int, JsonObject], dict[int, pa.Table]]] = (
+            OrderedDict()
+        )
+
+    def urdf(self, name: str) -> list[replay.Joint]:
+        if name not in self.urdfs:
+            self.urdfs[name] = replay.parse_urdf((self.staging / "meta" / name).read_text())
+        return self.urdfs[name]
+
+    def shard(self, name: str) -> tuple[dict[int, JsonObject], dict[int, pa.Table]]:
+        """A shard's records and per-episode rows (the last few kept)."""
+
+        if name not in self._shards:
+            path = self.reconstruction / name
+            metadata = pq.read_schema(path).metadata or {}
+            records = {int(r["episode"]): r for r in json.loads(metadata.get(EPISODES_KEY, b"[]"))}
+            from r4r.merge import _r4r_rows
+
+            rows = dict(_r4r_rows([path]))
+            self._shards[name] = (records, rows)
+            while len(self._shards) > 2:
+                self._shards.popitem(last=False)
+        return self._shards[name]
+
+
+# -- 2. data files -----------------------------------------------------------------------
+
+
+def data_files(root: Path) -> list[tuple[int, int]]:
+    """The delivered data files (chunk, file) in order, from `meta/episodes`."""
+
+    found = set()
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        table = pq.read_table(path, columns=["data/chunk_index", "data/file_index"])
+        found |= set(
+            zip(
+                table["data/chunk_index"].to_pylist(),
+                table["data/file_index"].to_pylist(),
+                strict=True,
+            )
+        )
+    return sorted((int(c), int(f)) for c, f in found)
+
+
+class _Meta:
+    """The delivered `meta/episodes` rows (every column, delivered types) per data file, read
+    one delivered `meta/episodes` file at a time (the last one kept)."""
+
+    def __init__(self, root: Path) -> None:
+        self.files: dict[tuple[int, int], list[Path]] = {}
+        for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+            keys = pq.read_table(path, columns=["data/chunk_index", "data/file_index"])
+            pairs = zip(
+                keys["data/chunk_index"].to_pylist(),
+                keys["data/file_index"].to_pylist(),
+                strict=True,
+            )
+            for pair in {(int(c), int(f)) for c, f in pairs}:
+                self.files.setdefault(pair, []).append(path)
+        self._last: tuple[Path, pa.Table] | None = None
+
+    def rows(self, chunk: int, file: int) -> pa.Table:
+        tables = []
+        for path in self.files[(chunk, file)]:
+            if self._last is None or self._last[0] != path:
+                self._last = (path, pq.read_table(path))
+            table = self._last[1]
+            mask = (np.asarray(table["data/chunk_index"]) == chunk) & (
+                np.asarray(table["data/file_index"]) == file
+            )
+            tables.append(table.filter(pa.array(mask)))
+        return pa.concat_tables(tables)
+
+
+def part_name(chunk: int, file: int) -> str:
+    return f"episodes-{chunk:03d}-{file:03d}"
+
+
+def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path) -> JsonObject:
+    """One delivered data file with r4r's columns, its episodes' rows, both replayed back."""
+
+    root, info, config = state.root, state.info, MergeConfig()
+    relative = info["data_path"].format(chunk_index=chunk, file_index=file)
+    source = pq.read_table(root / relative)
+    order = source["episode_index"].to_numpy()
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    starts = [0, *cuts.tolist()]
+    stops = [*cuts.tolist(), len(order)]
+    spans = {int(order[a]): (a, b) for a, b in zip(starts, stops, strict=True)}
+    if len(spans) != len(starts):
+        raise ValueError(f"{relative}: an episode's rows are not contiguous")
+    default = next(iter(state.models.values()))
+    # The delivered rows of the file's episodes, in the file's order
+    where = {int(e): k for k, e in enumerate(meta["episode_index"].to_pylist())}
+    if set(where) != set(spans):
+        raise ValueError(f"{relative}: episodes differ from meta/episodes")
+    meta = meta.take(pa.array([where[int(order[a])] for a in starts]))
+    pieces, extra, worst, counts = [], [], (0.0, 0.0), {"episodes": 0, "failed": 0}
+    for row in meta.to_pylist():
+        number = int(row["episode_index"])
+        start, stop = spans[number]
+        count = stop - start
+        if count != int(row["length"]):
+            raise ValueError(f"episode {number}: {count} rows, length {row['length']}")
+        base = source.slice(start, count)
+        group, shard = state.shard_of.get(number, (None, None))
+        record: JsonObject = {"episode": number, "error": "not reconstructed"}
+        ours = None
+        if shard is not None:
+            records, rows = state.shard(shard)
+            record = dict(records[number])
+            ours = rows.get(number)
+        model = state.models.get(group, default)
+        named = group if group in state.robot_json["groups"] else None
+        robot = replay.description(state.robot_json, named)
+        values: dict[str, np.ndarray] = {}
+        if "error" not in record and ours is not None:
+            frames = ours["frame_index"].to_numpy()
+            if not np.array_equal(frames, np.arange(count)):
+                raise ValueError(f"episode {number}: frames {len(frames)} of {count}")
+            side = _side_values(root, model, number, count)
+            values, params, check = _published(
+                root, model, robot, record, base, ours, state.layouts[group], side
+            )
+            if check[0] > config.check_m or check[1] > config.check_rad:
+                raise ValueError(f"episode {number}: replay differs from r4r by {check}")
+            worst = (max(worst[0], check[0]), max(worst[1], check[1]))
+        else:
+            params = _nan_params(model, robot)
+            counts["failed"] += 1
+        stats: dict[str, object] = {}
+        table = base
+        for name, f in state.features.items():
+            value = values.get(name)
+            if value is None:  # failed, or a feature of another group's robot
+                value = np.full((count, *f["shape"]), np.nan)
+            value = np.asarray(value, np.float64).reshape(count, *f["shape"])
+            table = _set(table, name, _column(value, list(f["shape"])))
+            stats |= {f"stats/{name}/{k}": v for k, v in _stats(value).items()}
+        pieces.append(table)
+        extra.append(
+            stats
+            | {"r4r/group": named}
+            | _quality(
+                record,
+                number,
+                state.checks.get(number),
+                state.verdicts.get(number),
+                model,
+            )
+            | params
+        )
+        counts["episodes"] += 1
+    out = dest / relative
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(f".{out.name}.partial")
+    writer = pq.ParquetWriter(partial, pieces[0].schema)
+    for piece in pieces:
+        writer.write_table(piece, row_group_size=max(piece.num_rows, 1))
+    writer.close()
+    rows_table = meta
+    added = pa.Table.from_pylist(extra)
+    for name in added.column_names:
+        rows_table = _set(rows_table, name, added[name])
+    parts = dest / PARTS
+    parts.mkdir(parents=True, exist_ok=True)
+    name = part_name(chunk, file)
+    pq.write_table(rows_table, parts / f".{name}.parquet.partial")
+    replayed = _replay_back(state, partial, parts / f".{name}.parquet.partial")
+    if replayed[0] > REPLAY_TOLERANCE or replayed[1] > REPLAY_TOLERANCE:
+        raise ValueError(f"{relative}: the written file replays within {replayed}, not 1e-6")
+    partial.rename(out)
+    (parts / f".{name}.parquet.partial").rename(parts / f"{name}.parquet")
+    summary = counts | {
+        "file": relative,
+        "check_m": worst[0],
+        "check_rad": worst[1],
+        "replay_m": replayed[0],
+        "replay_rad": replayed[1],
+    }
+    (parts / f"{name}.json").write_text(json.dumps(summary) + "\n")
+    return summary
+
+
+def _replay_back(state: State, data: Path, rows: Path) -> tuple[float, float]:
+    """The written data file and `meta/episodes` rows replayed (`r4r.replay`, as
+    `meta/robot/replay.py` reads them): the largest difference to the written values."""
+
+    table = pq.read_table(data)
+    order = table["episode_index"].to_numpy()
+    worst = (0.0, 0.0)
+    for row in pq.read_table(rows).to_pylist():
+        if row["r4r/route"] == "failed":
+            continue
+        robot = replay.description(state.robot_json, row.get("r4r/group"))
+        urdf = state.urdf(robot["urdf"])
+        mine = table.filter(pa.array(order == row["episode_index"]))
+        columns = {n: _array(mine[n], mine.num_rows) for n in replay.inputs(robot)}
+        values = replay.episode_values(robot, row, columns, urdf)
+        stored = {n: _array(mine[n], mine.num_rows) for n in values}
+        for d, r in replay.errors(values, stored).values():
+            worst = (max(worst[0], d), max(worst[1], r))
+    return worst
+
+
+_STATE: tuple[State, _Meta] | None = None
+
+
+def _init(root: str, reconstruction: str) -> None:
+    global _STATE
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    _STATE = (State(Path(root), Path(reconstruction)), _Meta(Path(root)))
+
+
+def _work(item: tuple[int, int, str]) -> JsonObject:
+    chunk, file, dest = item
+    assert _STATE is not None
+    state, meta = _STATE
+    return export_file(state, chunk, file, meta.rows(chunk, file), Path(dest))
+
+
+def export_files(
+    root: Path, reconstruction: Path, dest: Path, part: str = "0/1", workers: int = 1
+) -> list[JsonObject]:
+    """This part's data files (module doc), over `workers` processes; done files skipped."""
+
+    i, n = (int(v) for v in part.split("/"))
+    files = data_files(root)[i::n]
+    todo = [
+        (c, f, str(dest))
+        for c, f in files
+        if not (dest / PARTS / f"{part_name(c, f)}.json").exists()
+    ]
+    print(f"part {part}: {len(files)} data files, {len(todo)} to export", flush=True)
+    if not todo:
+        return []
+    if workers <= 1:
+        _init(str(root), str(reconstruction))
+        return [_work(t) for t in todo]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    out = []
+    with ProcessPoolExecutor(
+        workers,
+        mp_context=mp.get_context("spawn"),
+        initializer=_init,
+        initargs=(str(root), str(reconstruction)),
+    ) as pool:
+        for done in pool.map(_work, todo):
+            print(json.dumps(done), flush=True)
+            out.append(done)
+    return out
+
+
+# -- 3. assemble -------------------------------------------------------------------------
+
+
+class _Stats:
+    """LeRobot's statistics of a feature over many episodes from each episode's own (count-
+    weighted mean and pooled variance; min, max; quantiles as the count-weighted mean of the
+    episodes' quantiles, as LeRobot aggregates them)."""
+
+    def __init__(self) -> None:
+        self.count = 0.0
+        self.sums: dict[str, np.ndarray] = {}
+        self.low: np.ndarray | None = None
+        self.high: np.ndarray | None = None
+
+    def add(self, stats: dict[str, object]) -> None:
+        count = float((stats.get("count") or [0])[0])
+        if count <= 0:
+            return
+        mean = np.asarray(stats["mean"], np.float64)
+        std = np.asarray(stats["std"], np.float64)
+        if not (np.isfinite(mean).all() and np.isfinite(std).all()):
+            return  # a feature NaN in part of its components: left out
+        self.count += count
+        add = {"mean": mean * count, "square": (std**2 + mean**2) * count}
+        for q in QUANTILES:
+            key = f"q{round(q * 100):02d}"
+            add[key] = np.asarray(stats[key], np.float64) * count
+        for k, v in add.items():
+            self.sums[k] = self.sums.get(k, 0.0) + v
+        low, high = np.asarray(stats["min"], np.float64), np.asarray(stats["max"], np.float64)
+        self.low = low if self.low is None else np.fmin(self.low, low)
+        self.high = high if self.high is None else np.fmax(self.high, high)
+
+    def result(self) -> dict[str, list] | None:
+        if not self.count:
+            return None
+        mean = self.sums["mean"] / self.count
+        std = np.sqrt(np.maximum(self.sums["square"] / self.count - mean**2, 0.0))
+        out = {"min": self.low, "max": self.high, "mean": mean, "std": std}
+        for q in QUANTILES:
+            key = f"q{round(q * 100):02d}"
+            out[key] = self.sums[key] / self.count
+        result = {k: _nulls(np.asarray(v)) for k, v in out.items()}
+        result["count"] = [int(self.count)]
+        return result
+
+
+def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
+    """`meta/` of the export (module doc) from the parts `files` wrote."""
+
+    parts_dir = dest / PARTS
+    files = data_files(root)
+    missing = [f for f in files if not (parts_dir / f"{part_name(*f)}.json").exists()]
+    if missing:
+        raise SystemExit(f"{len(missing)} of {len(files)} data files not exported: {missing[:5]}")
+    state = State(root, reconstruction, robot_dir=dest)
+    summaries = [json.loads((parts_dir / f"{part_name(*f)}.json").read_text()) for f in files]
+    fragments = [parts_dir / f"{part_name(*f)}.parquet" for f in files]
+    schema = pa.unify_schemas([pq.read_schema(p) for p in fragments], promote_options="permissive")
+    schema = schema.remove_metadata()
+    holder: dict[int, int] = {}
+    for k, path in enumerate(fragments):
+        for e in pq.read_table(path, columns=["episode_index"])["episode_index"].to_pylist():
+            holder[int(e)] = k
+    total = int(state.info["total_episodes"])
+    if sorted(holder) != list(range(total)):
+        raise SystemExit(f"{len(holder)} episodes exported of {total}")
+    stats = {n: _Stats() for n in state.features}
+    tally = _Tally(list(state.robot_json["cameras"]))
+    cache: OrderedDict[int, pa.Table] = OrderedDict()
+    for source in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        wanted = pq.read_table(source, columns=["episode_index"])["episode_index"].to_numpy()
+        tables = []
+        for k in sorted({holder[int(e)] for e in wanted}):
+            if k not in cache:
+                cache[k] = pq.read_table(fragments[k])
+                while len(cache) > 8:
+                    cache.popitem(last=False)
+            t = cache[k]
+            tables.append(t.filter(pa.array(np.isin(t["episode_index"].to_numpy(), wanted))))
+        table = pa.concat_tables([_cast(t, schema) for t in tables]).sort_by(
+            [("episode_index", "ascending")]
+        )
+        if table["episode_index"].to_pylist() != wanted.tolist():
+            raise SystemExit(f"{source.name}: episodes differ from the delivered file")
+        relative = source.relative_to(root)
+        (dest / relative).parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, dest / relative)
+        for name, s in stats.items():
+            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
+            block = table.select(columns).to_pylist()
+            for row in block:
+                s.add({c.split("/")[-1]: v for c, v in row.items()})
+        tally.add(table)
+    features = _features(state.info, state.layout)
+    failed = sum(s["failed"] for s in summaries)
+    checked = (max(s["check_m"] for s in summaries), max(s["check_rad"] for s in summaries))
+    provenance = _provenance(root, total, failed, checked)
+    provenance["commit"] = os.environ.get("R4R_COMMIT") or provenance["commit"]
+    provenance["replay"] = {
+        "m": max(s["replay_m"] for s in summaries),
+        "rad": max(s["replay_rad"] for s in summaries),
+    }
+    info = {k: v for k, v in state.info.items() if k != "features"}
+    info |= {"features": features, "r4r": provenance}
+    (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")
+    delivered = root / "meta" / "stats.json"
+    out_stats = json.loads(delivered.read_text()) if delivered.exists() else {}
+    out_stats = {k: v for k, v in out_stats.items() if k in features}
+    for name, s in stats.items():
+        found = s.result()
+        if found is not None:
+            out_stats[name] = found
+    (dest / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+    _write_card(parts_dir, provenance, state.robot_json)
+    summary = {
+        "dataset": state.context["dataset"],
+        "episodes": total,
+        "failed": failed,
+        "frames": int(state.info.get("total_frames", 0)),
+        "check": {"m": checked[0], "rad": checked[1]},
+        "replay": provenance["replay"],
+        "commit": provenance["commit"],
+    } | tally.result()
+    (parts_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary), flush=True)
+    return summary
+
+
+def _cast(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    for field in schema:
+        if field.name not in table.column_names:
+            table = table.append_column(field.name, pa.nulls(table.num_rows, field.type))
+    return table.select(schema.names).cast(schema)
+
+
+class _Tally:
+    """Per-dataset quality shares (phase 4 of the production run): valid episodes, cameras
+    `ok` / `flagged` / `nan`, their reasons and the risk distribution."""
+
+    BINS = (0.0, 0.05, 0.109, 0.2, 0.5, 1.0001)
+
+    def __init__(self, cameras: list[str]) -> None:
+        self.cameras = cameras
+        self.n = 0
+        self.valid = {"true": 0, "false": 0, "none": 0}
+        self.routes: dict[str, int] = {}
+        self.flagged_episodes = 0
+        self.verdicts = {c: {} for c in cameras}
+        self.reasons: dict[str, int] = {}
+        self.risk = {c: [0] * (len(self.BINS) - 1) for c in cameras}
+
+    def add(self, table: pa.Table) -> None:
+        names = table.column_names
+        valid = table["r4r/valid"].to_pylist()
+        routes = table["r4r/route"].to_pylist()
+        self.n += len(valid)
+        for v in valid:
+            self.valid["none" if v is None else str(bool(v)).lower()] += 1
+        for r in routes:
+            self.routes[str(r)] = self.routes.get(str(r), 0) + 1
+        flagged = np.zeros(len(valid), bool)
+        for cam in self.cameras:
+            key = f"r4r/camera/{cam}/verdict"
+            if key not in names:
+                continue
+            verdicts = table[key].to_pylist()
+            for v in verdicts:
+                self.verdicts[cam][str(v)] = self.verdicts[cam].get(str(v), 0) + 1
+            flagged |= np.array([v == "flagged" for v in verdicts])
+            for reasons in table[f"r4r/camera/{cam}/reasons"].to_pylist():
+                for r in reasons or []:
+                    self.reasons[r] = self.reasons.get(r, 0) + 1
+            risk = np.array(
+                [math.nan if r is None else r for r in table[f"r4r/camera/{cam}/risk"].to_pylist()],
+                np.float64,
+            )
+            hist, _ = np.histogram(risk[np.isfinite(risk)], bins=self.BINS)
+            self.risk[cam] = [a + int(b) for a, b in zip(self.risk[cam], hist, strict=True)]
+        self.flagged_episodes += int(flagged.sum())
+
+    def result(self) -> JsonObject:
+        n = max(self.n, 1)
+        return {
+            "valid": self.valid,
+            "valid_share": round(self.valid["true"] / n, 4),
+            "invalid_share": round(self.valid["false"] / n, 4),
+            "routes": self.routes,
+            "episodes_with_flagged_camera_share": round(self.flagged_episodes / n, 4),
+            "verdicts": self.verdicts,
+            "reasons": self.reasons,
+            "risk_bins": list(self.BINS),
+            "risk": self.risk,
+        }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("context")
+    p.add_argument("dataset")
+    p.add_argument("reconstruction", type=Path)
+    p = sub.add_parser("files")
+    p.add_argument("dataset")
+    p.add_argument("reconstruction", type=Path)
+    p.add_argument("dest", type=Path)
+    p.add_argument("--part", default="0/1")
+    p.add_argument("--workers", type=int, default=1)
+    p = sub.add_parser("assemble")
+    p.add_argument("dataset")
+    p.add_argument("reconstruction", type=Path)
+    p.add_argument("dest", type=Path)
+    args = parser.parse_args()
+    from r4r.cli import dataset_root
+
+    root = dataset_root(args.dataset)
+    recon = _target_dir(args.reconstruction, root)
+    if args.command == "context":
+        print(json.dumps(context(root, recon))[:2000])
+    elif args.command == "files":
+        export_files(root, recon, args.dest, args.part, args.workers)
+    else:
+        assemble(root, recon, args.dest)
+
+
+def _target_dir(reconstruction: Path, root: Path) -> Path:
+    """The reconstruction folder `_parts` reads (the `r4r produce` output root)."""
+
+    return reconstruction
+
+
+if __name__ == "__main__":
+    main()

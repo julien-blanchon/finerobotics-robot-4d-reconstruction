@@ -331,11 +331,33 @@ def _side_widths(model: _Model) -> dict[str, int]:
     }
 
 
+def record_keys(records: dict[int, JsonObject]) -> JsonObject:
+    """What a part's description takes from its episodes' records: the first reconstructed
+    episode, the joints with replay offsets and the bodies with per-episode origins (a sharded
+    export computes them once over every record, `r4r.export`)."""
+
+    return {
+        "first": min(e for e, r in records.items() if "error" not in r),
+        "offsets": sorted(
+            {j for r in records.values() for j in r.get("replay", {}).get("joint_offsets", {})}
+        ),
+        "bodies": sorted(
+            {b for r in records.values() for b in r.get("replay", {}).get("bodies", {})}
+        ),
+    }
+
+
 def _model(
     root: Path, layout: JsonObject, records: dict[int, JsonObject], assets: object
 ) -> _Model:
     """A part's description as published (module doc of `r4r.describe`): the dataset's
     priors, or its group's for a group with its own description."""
+
+    return model_from_keys(root, layout, record_keys(records), assets)
+
+
+def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: object) -> _Model:
+    """`_model` from `record_keys` (the records themselves not needed)."""
 
     from r4r.data.lerobot import load_episode, state_feature
     from r4r.data.priors import load_priors
@@ -343,7 +365,7 @@ def _model(
     from r4r.effectors import effectors
     from r4r.rago.robot import body_mounts, load_robot
 
-    first = min(e for e, r in records.items() if "error" not in r)
+    first = int(keys["first"])
     episode = load_episode(root, first, decode=())
     priors = load_priors(root) if episode.priors.group is None else episode.priors
     robot = load_robot(episode.robot, bodies=body_mounts(priors))
@@ -382,11 +404,7 @@ def _model(
         entry |= {"clip": m.get("clip"), "play": m.get("play")}
         joints.append(entry)
     listed = {j["joint"] for j in joints}
-    extra = sorted(
-        {j for r in records.values() for j in r.get("replay", {}).get("joint_offsets", {})}
-        - listed
-        - chain
-    )
+    extra = sorted(set(keys["offsets"]) - listed - chain)
     joints += [{"joint": j, "feature": None, "index": None, "sign": 1.0} for j in extra]
 
     def point(body: int, offset: object) -> JsonObject:
@@ -422,7 +440,7 @@ def _model(
     for key, facts in layout["cameras"].items():
         cam = key.removeprefix("observation.images.").removeprefix("observation.")
         cameras[cam] = {"video": key, "lens": facts["camera.lens"], "mount": facts["camera.mount"]}
-    free = {b for r in records.values() for b in r.get("replay", {}).get("bodies", {})}
+    free = set(keys["bodies"])
     origins = {b: (robot.body(b), first_joint_name(robot, robot.body(b))) for b in sorted(free)}
     fitted = priors.kinematics
     lag = layout.get("lag_frames", {})

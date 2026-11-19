@@ -245,10 +245,11 @@ The false accepts are real 30-50 px misses that the gates do not separate (overl
 | one pass (masks + fit + reconstruction) | a10g-small | 100 | 0.446 | 4.46 |
 | one pass | rtx-pro-6000 | 200 | 0.558 | 2.79 |
 | masks only (`--masks-only`) | rtx-pro-6000 | 100 | 0.157 | 1.57 (27 % GPU use: an upper bound) |
-| fit from those masks (`--masks-from`) | cpu-upgrade | 100 | see the README | — |
+| fit from those masks (`--masks-from`) | cpu-upgrade | 100 | 0.020 | none: timed out at 40 min with no episode written (seconds per episode locally; the container reports 64 cores for 8 vCPUs, so thread oversubscription is the first suspect, not confirmed) |
 
 A first masks-only run failed on a missing folder ($0.07, fixed in `a0651db`). Pilot total: about $1.24 of the
-$2 cap. For all 15,677 Galbot episodes, the split route projects to about $25 of GPU plus the CPU pass.
+$2 cap ($1.25). For all 15,677 Galbot episodes, the measured one-pass route on rtx-pro-6000 projects to
+about $44; the split route would bring the GPU part to about $25 once its CPU pass works.
 
 ## Summary
 

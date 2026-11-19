@@ -708,9 +708,13 @@ def _own_masks(config: CrossConfig) -> dict[str, np.ndarray]:
 
     from r4r.data.priors import PRIORS
 
-    return {
-        c: cv2.imread(str(PRIORS / rel), cv2.IMREAD_GRAYSCALE) > 0 for c, rel in config.own_masks
-    }
+    out = {}
+    for camera, rel in config.own_masks:
+        image = cv2.imread(str(PRIORS / rel), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            raise FileNotFoundError(PRIORS / rel)
+        out[camera] = np.asarray(image) > 0
+    return out
 
 
 def _place_worlds(

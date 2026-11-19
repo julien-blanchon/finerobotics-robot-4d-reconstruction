@@ -38,7 +38,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from r4r.checks.scene import Scene, View
+    from r4r.crosshand import Segmenter
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,7 +274,7 @@ def fit(curve: Curve, o: Bearings, config: WorldConfig, cut: float, iters: int =
             g[i : i + 6] -= p @ d
             g[j : j + 6] += p @ d
         step = -np.linalg.solve(a + 1e-6 * np.eye(size), g)
-        curve.x = curve.x + step.reshape(-1, 6)
+        curve.x = curve.x + step.reshape(curve.count, 6)  # type: ignore[bad-assignment]  # numpy reshape loses the 2-D shape
         if np.abs(step).max() < 1e-6:
             break
     r, x, _ = curve.at(o.t)
@@ -410,7 +413,12 @@ def bearings(
         if count <= 1:
             continue
         yellow = (
-            cv2.inRange(cv2.cvtColor(image, cv2.COLOR_RGB2HSV), config.hsv_low, config.hsv_high) > 0
+            cv2.inRange(
+                cv2.cvtColor(image, cv2.COLOR_RGB2HSV),
+                np.array(config.hsv_low, np.uint8),
+                np.array(config.hsv_high, np.uint8),
+            )
+            > 0
         )
         yellow &= ~own
         world_from_camera = np.linalg.inv(view.camera_from_world[t])
@@ -611,8 +619,8 @@ def own_region(
 
 def episode(
     scene: Scene,
-    root: object,
-    segmenter: object,
+    root: Path,
+    segmenter: Segmenter,
     cameras: tuple[str, str],
     hands: tuple[str, str],
     config: WorldConfig,
@@ -638,7 +646,7 @@ def episode(
         frames = frames.permute(0, 2, 3, 1).numpy()
         clock["decode"] = clock.get("decode", 0.0) + time.perf_counter() - began
         began = time.perf_counter()
-        probability = segmenter(frames)  # type: ignore[operator]
+        probability = segmenter(frames)
         clock["segment"] = clock.get("segment", 0.0) + time.perf_counter() - began
         began = time.perf_counter()
         own = own_region(scene, camera, hands[i], steps[0], frames.shape[1:3], statics.get(camera))

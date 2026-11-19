@@ -228,14 +228,15 @@ def _verdicts(directory: Path) -> dict[int, JsonObject]:
 
 def _gripper_views(directory: Path) -> dict[int, dict[str, str]] | None:
     """Per source episode, per arm, the wrist-view gripper check's verdict
-    (`directory/gripper_view.parquet`, `r4r.checks.gripper_view`); None without the file."""
+    (`directory/gripper_view*.parquet`, `r4r.checks.gripper_view.view_files`); None without
+    one."""
 
-    from r4r.checks.gripper_view import views_of
+    from r4r.checks.gripper_view import view_files, views_of
 
-    path = directory / "gripper_view.parquet"
-    if not path.exists():
+    paths = view_files(directory)
+    if not paths:
         return None
-    return views_of(pq.read_table(path).to_pylist())
+    return views_of([r for p in paths for r in pq.read_table(p).to_pylist()])
 
 
 def verdicts_of(table_rows: list[dict]) -> dict[int, JsonObject]:

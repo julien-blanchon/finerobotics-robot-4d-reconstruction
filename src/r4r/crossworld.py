@@ -60,6 +60,9 @@ class WorldConfig:
     hsv_low: tuple[int, int, int] = (18, 90, 80)
     hsv_high: tuple[int, int, int] = (36, 255, 255)
     min_yellow: int = 6
+    # "yellow": the yellow pixels inside a component (iUMI's jaws); "centroid": the component's
+    # own centroid (grippers without a distinctive colour)
+    observe: str = "yellow"
     jaw_area: float = 0.0030  # m², the visible jaw plates (depth of the RANSAC samples)
     jump: float = 1e9  # knot steps past this many sigmas of the walk are down-weighted (Huber)
     repair: int = 3  # rounds of re-initialising windows the curve leaves unexplained
@@ -404,8 +407,11 @@ def bearings(
             component = labels[y0:y1, x0:x1] == j
             if (component & own[y0:y1, x0:x1]).sum() > 0.3 * area:  # the own gripper
                 continue
-            near = cv2.dilate(component.astype(np.uint8), kernel) > 0
-            ys, xs = np.nonzero(near & yellow[y0:y1, x0:x1])
+            if config.observe == "centroid":
+                ys, xs = np.nonzero(component & ~own[y0:y1, x0:x1])
+            else:
+                near = cv2.dilate(component.astype(np.uint8), kernel) > 0
+                ys, xs = np.nonzero(near & yellow[y0:y1, x0:x1])
             if len(xs) < config.min_yellow:
                 continue
             uv = np.array([[[xs.mean() + x0, ys.mean() + y0]]])

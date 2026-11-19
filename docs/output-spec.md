@@ -324,7 +324,8 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
 - **Which channel.** A dataset's priors may say `gripper_source` (`measured`: the jaws'
   position, which stops at the object; `command`), exported as `meta/robot.json` effectors'
   `opening_source` (null: not known).
-- **Per-episode check.** `r4r/ee/<arm>/gripper_view` (`r4r.checks.gripper_view`, when run):
+- **Per-episode check.** `r4r/ee/<arm>/gripper_view` (`r4r.checks.gripper_view`; production runs
+  it on every root with a calibrated wrist view, `docs/production.md`):
   `mismatch` when, on the wrist view, the published opening differs from the visible jaws by
   more than max(15 mm, 20 % of the stroke) on at least 3 frames and 40 % of the readable ones
   (a frozen or inverted channel, a commanded close the jaws cannot reach), `ok`, `unreadable`

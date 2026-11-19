@@ -68,6 +68,7 @@ class WorldConfig:
     observe: str = "yellow"
     jaw_area: float = 0.0030  # m², the visible jaw plates (depth of the RANSAC samples)
     jump: float = 1e9  # knot steps past this many sigmas of the walk are down-weighted (Huber)
+    damped: bool = False  # step halving when the robust cost grows (False: plain Gauss-Newton)
     repair: int = 3  # rounds of re-initialising windows the curve leaves unexplained
     gap: int = 90
     flag_split_px: float = 20.0
@@ -231,6 +232,17 @@ class Curve:
 STEP = 1e-4
 
 
+def _cost(curve: Curve, o: Bearings, config: WorldConfig, cut: float, walk: np.ndarray) -> float:
+    """The robust cost `fit` lowers: Huber on the bearing errors under `cut`, the walk prior."""
+
+    r, x, _ = curve.at(o.t)
+    e = np.linalg.norm(np.degrees(residuals(o, r, x)), axis=1)
+    h = config.huber_deg
+    rho = np.where(e < h, e**2, 2 * h * e - h**2) * (e < cut) + (e >= cut) * (2 * h * cut - h**2)
+    d = np.diff(curve.x, axis=0)
+    return float(rho.sum() + np.einsum("ki,ij,kj->", d, walk, d))
+
+
 def fit(curve: Curve, o: Bearings, config: WorldConfig, cut: float, iters: int = 20) -> np.ndarray:
     """Robust Gauss-Newton on the knots (module doc, 5); the observations' errors (deg) after."""
 
@@ -274,7 +286,19 @@ def fit(curve: Curve, o: Bearings, config: WorldConfig, cut: float, iters: int =
             g[i : i + 6] -= p @ d
             g[j : j + 6] += p @ d
         step = -np.linalg.solve(a + 1e-6 * np.eye(size), g)
-        curve.x = curve.x + step.reshape(curve.count, 6)  # type: ignore[bad-assignment]  # numpy reshape loses the 2-D shape
+        if config.damped:  # halve the step while the robust cost grows
+            before = _cost(curve, o, config, cut, walk)
+            start = curve.x.copy()
+            for _ in range(6):
+                curve.x = start + step.reshape(curve.count, 6)
+                if _cost(curve, o, config, cut, walk) <= before:
+                    break
+                step = step / 2
+            else:
+                curve.x = start
+                break
+        else:
+            curve.x = curve.x + step.reshape(curve.count, 6)  # type: ignore[bad-assignment]  # numpy reshape loses the 2-D shape
         if np.abs(step).max() < 1e-6:
             break
     r, x, _ = curve.at(o.t)

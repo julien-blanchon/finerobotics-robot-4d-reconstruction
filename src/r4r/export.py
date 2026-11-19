@@ -69,6 +69,8 @@ from r4r.merge import (
     _write_card,
     _write_robot,
     gripper_checked,
+    integrity_gripper,
+    with_integrity,
     model_from_keys,
     record_keys,
 )
@@ -197,6 +199,7 @@ class State:
         for p in self.context["parts"]:
             directory = reconstruction / p["directory"]
             self.checks |= checks_of(rows(directory / "checks.parquet"))
+            with_integrity(self.checks, rows(directory / "integrity.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
             for path in [] if is_sample(directory) else view_files(directory):
                 self.gripper_views = (self.gripper_views or {}) | views_of(rows(path))
@@ -337,6 +340,7 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
                 if not np.array_equal(frames, np.arange(count)):
                     raise ValueError(f"frames {len(frames)} of {count}")
                 side = _side_values(root, model, number, count)
+                record = record | integrity_gripper(state.checks.get(number))
                 values, params, check = _published(
                     root, model, robot, record, base, ours, state.layouts[group], side
                 )

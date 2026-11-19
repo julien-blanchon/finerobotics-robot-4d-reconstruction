@@ -1,0 +1,525 @@
+"""Cross-hand placement for bimanual handheld records whose hands live in separate worlds.
+
+Some bimanual UMI datasets track each hand in its own world frame (iUMI: one offline camera-pose
+estimate per hand, "each side uses its own independent world frame"), and the relation between
+the two worlds is not even constant over an episode: per 10 s window the best rigid transform
+differs by 5-40° and 7-60 cm (`priors/onboarding/umi.md`, 'Cross-hand global placement'). The
+second hand's world is placed in the first's per episode and over time from each wrist camera's
+view of the other gripper:
+
+1. **Frames:** both wrist cameras every `stride`-th timestep (never the first or last).
+2. **Masks:** the distilled other-gripper segmenter (`r4r.crosshand.Segmenter`, CPU).
+3. **Bearings:** per mask component outside the own gripper (drawn at its pose, dilated), the
+   yellow jaw pixels (HSV) inside it: their centroid is a bearing in the observer's world; the
+   matching point is `target`, a fixed point in the other hand's lens frame (the jaws' centre).
+4. **Initialisation:** RANSAC over 3-point samples (depth from the yellow area) on the whole
+   episode and on `starts` windows of `window` timesteps (the best ones by inlier timesteps).
+5. **Curve:** `world0_from_world1(t)` piecewise linear over knots every `knot` timesteps (a
+   rotation vector about the initial rotation and a translation per knot), fitted by robust
+   Gauss-Newton (Huber `huber_deg`, observations beyond the `cuts` dropped, tightening) with a
+   random-walk prior between knots (`walk_deg`, `walk_m` per knot step). Each initialisation is
+   fitted; the curve with the most inlier timesteps (< `inlier_deg`) is kept.
+6. **Flags:** `coverage` (share of timesteps within `gap` of an inlier), `inlier_share`,
+   `split_px` (the other gripper's TCP drawn by curves fitted on the odd and the even observed
+   timesteps, median distance at the observations, px at 512). Flagged when `split_px >
+   flag_split_px`, `coverage < min_coverage`, `inlier_share < min_inlier_share` or fewer than
+   `min_observations` inlier timesteps.
+
+The second hand's camera, `ee` and base poses (and fingertips) are rewritten as
+`world0_from_world1(t) @ pose`; the first hand's world is the episode frame.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from r4r.checks.scene import Scene, View
+
+
+@dataclass(frozen=True, slots=True)
+class WorldConfig:
+    """`worlds` of a `crosshand` entry (`placement: "worlds"`)."""
+
+    # the point of the other gripper its yellow jaw pixels are taken to look at, in its lens frame (m)
+    target: tuple[float, float, float] = (0.0, 0.03, 0.10)
+    stride: int = 10
+    knot: int = 30
+    walk_deg: float = 4.0
+    walk_m: float = 0.06
+    huber_deg: float = 2.0
+    cuts: tuple[float, ...] = (15.0, 10.0, 6.0)
+    inlier_deg: float = 4.0
+    ransac_iters: int = 1500
+    starts: int = 3
+    window: int = 300
+    hsv_low: tuple[int, int, int] = (18, 90, 80)
+    hsv_high: tuple[int, int, int] = (36, 255, 255)
+    min_yellow: int = 6
+    jaw_area: float = 0.0030  # m², the visible jaw plates (depth of the RANSAC samples)
+    jump: float = 1e9  # knot steps past this many sigmas of the walk are down-weighted (Huber)
+    repair: int = 0  # rounds of re-initialising windows the curve leaves unexplained
+    gap: int = 90
+    flag_split_px: float = 20.0
+    min_coverage: float = 0.5
+    min_inlier_share: float = 0.5
+    min_observations: int = 15
+
+    @classmethod
+    def parse(cls, raw: dict[str, object]) -> WorldConfig:
+        fields = dict(raw)
+        for key in ("target", "cuts", "hsv_low", "hsv_high"):
+            if key in fields:
+                fields[key] = tuple(fields[key])  # type: ignore[arg-type]
+        return cls(**fields)  # type: ignore[arg-type]
+
+
+# Geometry -----------------------------------------------------------------------------------
+
+
+def rotations(v: np.ndarray) -> np.ndarray:
+    """[N, 3] rotation vectors -> [N, 3, 3]."""
+
+    angle = np.linalg.norm(v, axis=1)
+    k = v / np.maximum(angle, 1e-12)[:, None]
+    cross = np.zeros((len(v), 3, 3))
+    cross[:, 0, 1], cross[:, 0, 2], cross[:, 1, 2] = -k[:, 2], k[:, 1], -k[:, 0]
+    cross[:, 1, 0], cross[:, 2, 0], cross[:, 2, 1] = k[:, 2], -k[:, 1], k[:, 0]
+    s, c = np.sin(angle)[:, None, None], np.cos(angle)[:, None, None]
+    return np.eye(3)[None] + s * cross + (1 - c) * cross @ cross
+
+
+@dataclass(slots=True)
+class Bearings:
+    """Observations: observer hand (0 sees hand 1's gripper, 1 sees hand 0's), timestep, camera
+    centre and unit bearing in the observer's world, yellow area (px), the observed point in
+    the other hand's own world."""
+
+    hand: np.ndarray
+    t: np.ndarray
+    centre: np.ndarray
+    bearing: np.ndarray
+    area: np.ndarray
+    point: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.hand)
+
+    def take(self, index: np.ndarray) -> Bearings:
+        return Bearings(*(getattr(self, k)[index] for k in self.__slots__))  # type: ignore[attr-defined]
+
+    @staticmethod
+    def join(parts: list[Bearings]) -> Bearings:
+        if not parts:
+            z = np.zeros((0, 3))
+            return Bearings(np.zeros(0, int), np.zeros(0, int), z, z, np.zeros(0), z)
+        return Bearings(*(np.concatenate([getattr(p, k) for p in parts]) for k in Bearings.__slots__))  # type: ignore[attr-defined]
+
+
+def _vectors(o: Bearings, r: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """From each observer's camera to the observed point, in the observer's world, given
+    world0_from_world1 (r [N, 3, 3], x [N, 3]) per observation."""
+
+    forward = np.einsum("nij,nj->ni", r, o.point) + x - o.centre
+    backward = np.einsum("nji,nj->ni", r, o.point - x) - o.centre
+    return np.where((o.hand == 0)[:, None], forward, backward)
+
+
+def residuals(o: Bearings, r: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """[N, 3] predicted minus observed unit bearing (≈ the angle in rad for small errors)."""
+
+    v = _vectors(o, r, x)
+    return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9) - o.bearing
+
+
+def angles(o: Bearings, r: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """[N] bearing errors in degrees."""
+
+    v = _vectors(o, r, x)
+    cos = (v * o.bearing).sum(1) / np.maximum(np.linalg.norm(v, axis=1), 1e-9)
+    return np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+
+
+def _kabsch(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """r, x minimising |r a + x - b|."""
+
+    ca, cb = a.mean(0), b.mean(0)
+    u, _, vt = np.linalg.svd((a - ca).T @ (b - cb))
+    d = np.diag([1.0, 1.0, np.sign(np.linalg.det(vt.T @ u.T))])
+    r = vt.T @ d @ u.T
+    return r, cb - r @ ca
+
+
+def ransac(
+    o: Bearings, focal: float, config: WorldConfig, iters: int, seed: int = 0, threshold: float = 3.0
+) -> tuple[int, tuple[np.ndarray, np.ndarray] | None]:
+    """One rigid world0_from_world1 from 3-observation samples (each point at the depth its
+    yellow area gives), scored by the distinct (camera, timestep) under `threshold` degrees."""
+
+    if len(o) < 3 or len(set(o.t.tolist())) < 3:
+        return 0, None
+    depth = np.clip(np.sqrt(config.jaw_area * 0.6 * focal**2 / np.maximum(o.area, 1.0)), 0.15, 2.0)
+    seen = o.centre + depth[:, None] * o.bearing
+    first = np.where((o.hand == 0)[:, None], o.point, seen)  # in world1
+    zero = np.where((o.hand == 0)[:, None], seen, o.point)  # in world0
+    rng = np.random.default_rng(seed)
+    key = o.hand * 1_000_000 + o.t
+    best, count = None, 0
+    n = len(o)
+    for _ in range(iters):
+        pick = rng.choice(n, 3, replace=False)
+        if len(set(o.t[pick].tolist())) < 3:
+            continue
+        r, x = _kabsch(first[pick], zero[pick])
+        e = angles(o, np.broadcast_to(r, (n, 3, 3)), np.broadcast_to(x, (n, 3)))
+        c = len(np.unique(key[e < threshold]))
+        if c > count:
+            best, count = (r, x), c
+    return count, best
+
+
+class Curve:
+    """world0_from_world1 over `length` timesteps from knots every `knot` timesteps: per knot a
+    rotation vector (about `base`) and a translation, linear in between."""
+
+    def __init__(self, length: int, knot: int, base: np.ndarray, translation: np.ndarray) -> None:
+        self.length, self.knot, self.base = length, knot, base
+        self.count = max(2, int(np.ceil((length - 1) / knot)) + 1)
+        self.x = np.zeros((self.count, 6))
+        self.x[:, 3:] = translation
+
+    def copy(self) -> Curve:
+        out = Curve(self.length, self.knot, self.base, np.zeros(3))
+        out.x = self.x.copy()
+        return out
+
+    def weights(self, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        u = np.asarray(t, float) / self.knot
+        k = np.clip(np.floor(u).astype(int), 0, self.count - 2)
+        return k, np.clip(u - k, 0.0, 1.0)
+
+    def at(self, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        k, w = self.weights(t)
+        x = (1 - w)[:, None] * self.x[k] + w[:, None] * self.x[k + 1]
+        return rotations(x[:, :3]) @ self.base, x[:, 3:], x
+
+    def matrices(self) -> np.ndarray:
+        r, x, _ = self.at(np.arange(self.length))
+        out = np.tile(np.eye(4), (self.length, 1, 1))
+        out[:, :3, :3], out[:, :3, 3] = r, x
+        return out
+
+
+STEP = 1e-4
+
+
+def fit(curve: Curve, o: Bearings, config: WorldConfig, cut: float, iters: int = 20) -> np.ndarray:
+    """Robust Gauss-Newton on the knots (module doc, 5); the observations' errors (deg) after."""
+
+    size = curve.count * 6
+    k, w = curve.weights(o.t)
+    pairs = ((k, 1 - w), (k + 1, w))
+    walk = np.diag(1 / np.r_[[np.radians(config.walk_deg)] * 3, [config.walk_m] * 3] ** 2)
+    columns = np.arange(6)
+    for _ in range(iters):
+        r, x, xt = curve.at(o.t)
+        res = np.degrees(residuals(o, r, x))
+        jac = np.zeros((len(o), 3, 6))
+        for j in range(6):
+            moved = xt.copy()
+            moved[:, j] += STEP
+            jac[:, :, j] = (
+                np.degrees(residuals(o, rotations(moved[:, :3]) @ curve.base, moved[:, 3:])) - res
+            ) / STEP
+        e = np.linalg.norm(res, axis=1)
+        weight = np.where(e < config.huber_deg, 1.0, config.huber_deg / np.maximum(e, 1e-9))
+        weight = weight * (e < cut)
+        a = np.zeros((size, size))
+        g = np.zeros(size)
+        for ki, wi in pairs:
+            ji = jac * wi[:, None, None]
+            for kj, wj in pairs:
+                block = np.einsum("n,nri,nrj->nij", weight, ji, jac * wj[:, None, None])
+                rows = np.broadcast_to((ki[:, None] * 6 + columns)[:, :, None], block.shape)
+                cols = np.broadcast_to((kj[:, None] * 6 + columns)[:, None, :], block.shape)
+                np.add.at(a, (rows, cols), block)
+            np.add.at(g, ki[:, None] * 6 + columns, np.einsum("n,nri,nr->ni", weight, ji, res))
+        for q in range(curve.count - 1):
+            i, j = q * 6, (q + 1) * 6
+            d = curve.x[q + 1] - curve.x[q]
+            size_d = float(np.sqrt(d @ walk @ d))  # a robust walk: a knot step past `jump` sigmas
+            p = walk * (1.0 if size_d < config.jump else config.jump / size_d)  # can break
+            a[i : i + 6, i : i + 6] += p
+            a[j : j + 6, j : j + 6] += p
+            a[i : i + 6, j : j + 6] -= p
+            a[j : j + 6, i : i + 6] -= p
+            g[i : i + 6] -= p @ d
+            g[j : j + 6] += p @ d
+        step = -np.linalg.solve(a + 1e-6 * np.eye(size), g)
+        curve.x = curve.x + step.reshape(-1, 6)
+        if np.abs(step).max() < 1e-6:
+            break
+    r, x, _ = curve.at(o.t)
+    return angles(o, r, x)
+
+
+def _inlier_steps(o: Bearings, errors: np.ndarray, threshold: float) -> int:
+    keep = errors < threshold
+    return len(set(zip(o.hand[keep].tolist(), o.t[keep].tolist(), strict=True)))
+
+
+def place(o: Bearings, length: int, focal: float, config: WorldConfig) -> tuple[Curve | None, np.ndarray]:
+    """The episode's curve (module doc, 4-5) and the observations' errors (deg); None without
+    a RANSAC solution."""
+
+    _, found = ransac(o, focal, config, config.ransac_iters)
+    if found is None:
+        return None, np.full(len(o), np.inf)
+    starts = [found]
+    if config.starts:
+        windows = []
+        half = config.window // 2
+        for s in range(0, max(1, length - half), half):
+            sel = np.flatnonzero((o.t >= s) & (o.t < s + config.window))
+            if len(set(zip(o.hand[sel].tolist(), o.t[sel].tolist(), strict=True))) >= 6:
+                n, w = ransac(o.take(sel), focal, config, config.ransac_iters // 4, seed=1)
+                if w is not None:
+                    windows.append((n, w))
+        windows.sort(key=lambda item: -item[0])
+        starts += [w for _, w in windows[: config.starts]]
+    best: tuple[int, Curve, np.ndarray] | None = None
+    for r, x in starts:
+        curve = Curve(length, config.knot, r, x)
+        errors = np.full(len(o), np.inf)
+        for cut in config.cuts:
+            errors = fit(curve, o, config, cut)
+        score = _inlier_steps(o, errors, config.inlier_deg)
+        if best is None or score > best[0]:
+            best = (score, curve, errors)
+    assert best is not None
+    _, curve, errors = best
+    for _ in range(config.repair):
+        repaired = _repair(o, curve, errors, focal, config)
+        if repaired is None:
+            break
+        curve, errors = repaired
+    return curve, errors
+
+
+def _repair(
+    o: Bearings, curve: Curve, errors: np.ndarray, focal: float, config: WorldConfig
+) -> tuple[Curve, np.ndarray] | None:
+    """The window whose observed timesteps the curve explains worst (≥ 5 outlier timesteps,
+    > 40 %), re-initialised by a RANSAC on its outliers and the whole curve refitted; kept when it
+    explains more timesteps."""
+
+    half = config.window // 2
+    worst = None
+    for s in range(0, max(1, curve.length - half), half):
+        sel = (o.t >= s) & (o.t < s + config.window)
+        steps = set(zip(o.hand[sel].tolist(), o.t[sel].tolist(), strict=True))
+        bad = sel & (errors >= config.inlier_deg)
+        good = _inlier_steps(o.take(np.flatnonzero(sel)), errors[sel], config.inlier_deg)
+        n_bad = len(steps) - good
+        if n_bad >= 5 and n_bad > 0.4 * len(steps) and (worst is None or n_bad > worst[0]):
+            worst = (n_bad, s, np.flatnonzero(bad))
+    if worst is None:
+        return None
+    _, s, bad = worst
+    n, found = ransac(o.take(bad), focal, config, config.ransac_iters // 4, seed=2)
+    if found is None or n < 5:
+        return None
+    trial = curve.copy()
+    r, x = found
+    e_new = angles(o.take(bad), np.broadcast_to(r, (len(bad), 3, 3)), np.broadcast_to(x, (len(bad), 3)))
+    span = o.t[bad][e_new < 3.0]
+    k0, k1 = int(span.min()) // curve.knot, min(curve.count - 1, int(np.ceil(span.max() / curve.knot)))
+    from_base = r @ curve.base.T
+    import cv2
+
+    trial.x[k0 : k1 + 1, :3] = cv2.Rodrigues(from_base)[0][:, 0]
+    trial.x[k0 : k1 + 1, 3:] = x
+    trial_errors = errors
+    for cut in config.cuts:
+        trial_errors = fit(trial, o, config, cut)
+    if _inlier_steps(o, trial_errors, config.inlier_deg) > _inlier_steps(o, errors, config.inlier_deg):
+        return trial, trial_errors
+    return None
+
+
+# Observations -------------------------------------------------------------------------------
+
+
+def lens_point(view: View, t: int, target: np.ndarray) -> np.ndarray:
+    """`target` (lens frame) in the world of the view's hand at timestep t."""
+
+    world_from_camera = np.linalg.inv(view.camera_from_world[t])
+    return world_from_camera[:3, :3] @ target + world_from_camera[:3, 3]
+
+
+def bearings(
+    scene: Scene,
+    camera: str,
+    other_camera: str,
+    hand: int,
+    steps: list[int],
+    frames: np.ndarray,
+    probability: np.ndarray,
+    own: np.ndarray,
+    config: WorldConfig,
+) -> Bearings:
+    """One camera's bearings (module doc, 3). `frames` RGB [N, H, W, 3]; `probability` the
+    other-gripper map per frame (any size); `own` the own gripper's region [H, W] (bool)."""
+
+    import cv2
+
+    view, other = scene.views[camera], scene.views[other_camera]
+    h, w = frames.shape[1:3]
+    target = np.asarray(config.target, float)
+    kernel = np.ones((5, 5), np.uint8)
+    rows: list[tuple[int, np.ndarray, np.ndarray, float, np.ndarray]] = []
+    for t, image, p in zip(steps, frames, probability, strict=True):
+        if not (view.calibrated(t) and other.calibrated(t)):
+            continue
+        mask = cv2.resize(p.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR) > 0.5
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+        if count <= 1:
+            continue
+        yellow = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_RGB2HSV), config.hsv_low, config.hsv_high) > 0
+        yellow &= ~own
+        world_from_camera = np.linalg.inv(view.camera_from_world[t])
+        point = lens_point(other, t, target)
+        k, d = view.intrinsics[t], view.distortion[t]
+        for j in range(1, count):
+            area = stats[j, cv2.CC_STAT_AREA]
+            if area < 20 or area > 0.15 * h * w:
+                continue
+            x0, y0, bw, bh = stats[j, :4]
+            y0, y1, x0, x1 = max(0, y0 - 3), min(h, y0 + bh + 3), max(0, x0 - 3), min(w, x0 + bw + 3)
+            component = labels[y0:y1, x0:x1] == j
+            if (component & own[y0:y1, x0:x1]).sum() > 0.3 * area:  # the own gripper
+                continue
+            near = cv2.dilate(component.astype(np.uint8), kernel) > 0
+            ys, xs = np.nonzero(near & yellow[y0:y1, x0:x1])
+            if len(xs) < config.min_yellow:
+                continue
+            uv = np.array([[[xs.mean() + x0, ys.mean() + y0]]])
+            flat = cv2.fisheye.undistortPoints(uv, k, d[:4]).reshape(2)
+            ray = np.r_[flat, 1.0]
+            ray /= np.linalg.norm(ray)
+            if not np.isfinite(ray).all():
+                continue
+            rows.append((t, world_from_camera[:3, 3], world_from_camera[:3, :3] @ ray, float(len(xs)), point))
+    if not rows:
+        return Bearings.join([])
+    return Bearings(
+        np.full(len(rows), hand),
+        np.array([r[0] for r in rows]),
+        np.array([r[1] for r in rows]),
+        np.array([r[2] for r in rows]),
+        np.array([r[3] for r in rows]),
+        np.array([r[4] for r in rows]),
+    )
+
+
+# Flags --------------------------------------------------------------------------------------
+
+
+def _tcp_pixels(scene: Scene, o: Bearings, curve: Curve, cameras: tuple[str, str], tcp: dict[int, np.ndarray]) -> np.ndarray:
+    """The other gripper's TCP [N, 2] (px) drawn with `curve` at each observation."""
+
+    from r4r.checks.render import project
+
+    r, x, _ = curve.at(o.t)
+    out = np.full((len(o), 2), np.nan)
+    for i in range(len(o)):
+        h, t = int(o.hand[i]), int(o.t[i])
+        p = tcp[1 - h][t]
+        world = r[i] @ p + x[i] if h == 0 else r[i].T @ (p - x[i])
+        view = scene.views[cameras[h]]
+        cam = view.camera_from_world[t]
+        out[i] = project(view, t, (cam[:3, :3] @ world + cam[:3, 3])[None], 1.0)[0]
+    return out
+
+
+def split_px(
+    scene: Scene,
+    o: Bearings,
+    curve: Curve,
+    config: WorldConfig,
+    cameras: tuple[str, str],
+    tcp: dict[int, np.ndarray],
+    keep: np.ndarray,
+) -> float:
+    """Median TCP displacement (px at 512) between curves refitted from `curve` on the odd and
+    the even observed timesteps (inliers `keep` only)."""
+
+    steps = np.unique(o.t[keep])
+    if len(steps) < 6:
+        return float("nan")
+    odd = np.isin(o.t, steps[1::2])
+    halves = []
+    for side in (odd, ~odd):
+        half = curve.copy()
+        part = o.take(np.flatnonzero(keep & side))
+        fit(half, part, config, config.cuts[-1])
+        halves.append(_tcp_pixels(scene, o.take(np.flatnonzero(keep)), half, cameras, tcp))
+    d = np.linalg.norm(halves[0] - halves[1], axis=1)
+    width = scene.views[cameras[0]].size[0]
+    return float(np.nanmedian(d) * 512 / width) if np.isfinite(d).any() else float("nan")
+
+
+def coverage(o: Bearings, keep: np.ndarray, length: int, gap: int) -> float:
+    steps = np.unique(o.t[keep])
+    if not len(steps):
+        return 0.0
+    grid = np.arange(length)
+    j = np.clip(np.searchsorted(steps, grid), 0, len(steps) - 1)
+    near = np.minimum(np.abs(grid - steps[j]), np.abs(grid - steps[np.maximum(j - 1, 0)]))
+    return float((near <= gap).mean())
+
+
+def statistics(
+    scene: Scene,
+    o: Bearings,
+    curve: Curve | None,
+    errors: np.ndarray,
+    config: WorldConfig,
+    cameras: tuple[str, str],
+    tcp: dict[int, np.ndarray],
+) -> dict[str, object]:
+    length = len(scene.frames)
+    keep = errors < config.inlier_deg
+    inliers = _inlier_steps(o, errors, config.inlier_deg)
+    observed = len(set(zip(o.hand.tolist(), o.t.tolist(), strict=True)))
+    share = inliers / max(observed, 1)
+    cover = coverage(o, keep, length, config.gap)
+    split = split_px(scene, o, curve, config, cameras, tcp, keep) if curve is not None else float("nan")
+    flagged = (
+        curve is None
+        or inliers < config.min_observations
+        or not np.isfinite(split)
+        or split > config.flag_split_px
+        or cover < config.min_coverage
+        or share < config.min_inlier_share
+    )
+    out: dict[str, object] = {
+        "placement": "worlds",
+        "observations": len(o),
+        "by_camera": {c: int((o.hand == i).sum()) for i, c in enumerate(cameras)},
+        "inlier_steps": inliers,
+        "inlier_share": round(share, 3),
+        "res_deg": round(float(np.median(errors[keep])), 2) if keep.any() else None,
+        "coverage": round(cover, 3),
+        "split_px": round(split, 2) if np.isfinite(split) else None,
+        "flagged": bool(flagged),
+    }
+    if curve is not None:
+        steps = np.diff(curve.x, axis=0)
+        out["max_step_deg"] = round(float(np.degrees(np.linalg.norm(steps[:, :3], axis=1)).max()), 2)
+        out["max_step_cm"] = round(float(np.linalg.norm(steps[:, 3:], axis=1).max() * 100), 2)
+    return out

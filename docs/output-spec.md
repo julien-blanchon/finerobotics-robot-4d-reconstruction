@@ -21,15 +21,20 @@ Code: `src/r4r/output.py` (columns), `src/r4r/effectors.py` (end effectors),
 Every dataset, a static arm, a mobile manipulator, a humanoid or handheld UMI grippers, is
 described the same way:
 
-- a **URDF** whose joints are driven by `observation.state` through the joint map of
-  `meta/robot.json` (no joint is driven by anything else);
+- a **URDF** whose joints are driven by joint-state features through the joint map of
+  `meta/robot.json`: `observation.state`, or `observation.joints.<name>` when the delivery
+  lacks the joints and r4r derived them (inverse kinematics of recorded end-effector poses,
+  upstream simulator records), published as features of the dataset;
 - zero or more **floating bases**: links whose pose is not forward kinematics of the state but
   given per frame by a feature (`observation.base.pose` for a mobile robot's base, recorded or
   from odometry; `observation.base.<arm>.pose` for each handheld device, from its tracker). In
   the URDF they hang from `world` by a `floating` joint. A handheld device has no joint of its
   own: its 6-DoF pose is the floating base, its jaws are ordinary joints below it;
 - cameras and end effectors rigid on URDF links (or on `world` for a static camera), with their
-  per-episode placement in `meta/episodes`.
+  per-episode placement in `meta/episodes`;
+- a dataset mixing robots (priors groups with their own description, e.g. ActionNet's GR1 /
+  GR2 / factory robots) stays one dataset: one URDF per group, `meta/robot.json` `groups`, and
+  each episode names its group (`r4r/group`).
 
 So a camera's pose at frame `t` is always
 
@@ -146,11 +151,14 @@ rule fired. Rules and error rates: [`docs/verification.md`](verification.md).
 | column | shape | content |
 |---|---|---|
 | `r4r/state_shift` | int64 | whole frames: frame t's state is row `t + state_shift` (clamped) |
+| `r4r/group` | string | the episode's robot when the dataset mixes robots (`meta/robot.json` `groups`); null: the top-level robot |
 | `r4r/time_offset` | float64 | frames, fitted, on top of `state_shift` (dataset value plus the episode's own) |
+| `r4r/time_offset_solve` | float64 | frames, a full solve's own time offset, interpolated after `time_offset` (0 on the fast and light routes) |
 | `r4r/joint_offsets` | [J] | per joint of `meta/robot.json` `joints` (same order): `δq` added after the map (rad or m) |
 | `r4r/camera/<cam>/link` | string | the URDF link the camera is rigid on (`world` for a static camera) |
 | `r4r/camera/<cam>/link_from_camera` | [7] | the camera in that link's frame (`x y z qx qy qz qw`, OpenCV axes); for `world`: its pose in the episode frame. NaN: not calibrated |
-| `r4r/ee/<arm>/link_from_ee` | [7] | the end-effector frame in its link's frame (includes any per-episode correction) |
+| `r4r/ee/<arm>/link_from_ee` | [7] | the end-effector frame in its link's frame (includes any per-episode turn) |
+| `r4r/ee/<arm>/shift` | [3] | a per-episode translation of the end effector in the episode frame (`r4r correct --arm-mode shift`), zeros when none; not applied to fingertips or the gripper |
 | `r4r/joint/<joint>/origin` | [7] | only for URDF joints whose origin r4r corrects per episode or setup (a re-placed arm base, a per-unit head): that joint's origin, replacing the URDF's |
 
 ## Per-dataset metadata
@@ -181,6 +189,7 @@ mean the same thing (`embodiment`, `up_axis`, `urdf`). The delivered file is kep
 ```text
 meta/robot.json              kinematics (below)
 meta/robot/<name>.urdf       r4r's corrected description: every link, joint, mimic and visual
+meta/robot/<name>.<group>.urdf  one per priors group with its own description
 meta/robot/assets/…          its meshes (as the URDF references them)
 meta/robot/replay.py         the replayer (numpy only)
 meta/robot/source/…          the delivered robot.json (and the MJCF r4r compiled, when the
@@ -219,7 +228,8 @@ referenced relative to the URDF.
 - **`joints`**: every URDF joint driven by the state, `q = σ x` or with a range
   `q = t0 + (σ x − s0)(t1 − t0)/(s1 − s0)`, then `play` (backlash: the joint follows only once
   more than `play/2` away, from the episode's first value), then `clip` (`[lo, hi]`). `x` is
-  column `index` of `feature` (always `observation.state`). Joints not listed stay at 0; URDF
+  column `index` of `feature` (`observation.state`, or an `observation.joints.<name>` feature
+  r4r adds; `feature` null: a joint only offset). Joints not listed stay at 0; URDF
   `mimic` joints follow their source (`q = multiplier · q_src + offset`, after offsets).
 - **`lag`**: dataset values (the per-episode effective values are in `meta/episodes`).
   `joint_time_offsets`: a regular expression over joint names (full match) → frames added to
@@ -230,6 +240,9 @@ referenced relative to the URDF.
   attached to `world` by a `floating` joint (null: a fixed base, the feature is identity).
 - **`cameras`**: per camera its video key, lens model and mount kind (its link and placement
   are per episode).
+- **`groups`**: for a dataset mixing robots, per group the same keys (`urdf`, `joints`, `lag`,
+  `joint_offsets`, `bases`, `cameras`, `effectors`), replacing the top level for the episodes
+  whose `r4r/group` names it (`replay.description`); empty otherwise.
 - **`effectors`**: per end effector the link, the dataset's `link_from_ee` (the per-episode one
   is in `meta/episodes`), jaw pad points (link + offset), `closed` (their signed distance along
   the ee y-axis when the jaws touch), named fingertip points (link + offset), what `aperture`
@@ -242,13 +255,15 @@ For episode `e` with `T` frames, raw state `x` (`observation.state`, its own row
 1. **Rows.** `r_t = clamp(t + state_shift, 0, T − 1)`.
 2. **Map.** Per listed joint `q_j(t) = map_j(x[r_t, index_j])` (sign, range, `play`, `clip`).
 3. **Lag.** Per joint the shift `δt_j = time_offset + joint_time_offsets[j]` (frames):
-   `q_j(t) ← q_j(t + δt_j)`, linear between frames, clamped to the episode.
+   `q_j(t) ← q_j(t + δt_j)`, linear between frames, clamped to the episode; then, when not 0,
+   the same with `time_offset_solve`.
 4. **Offsets.** `q_j ← q_j + r4r/joint_offsets[j]`.
 5. **Mimic.** `q_m = multiplier · q_src + offset`.
 6. **FK.** URDF forward kinematics from each floating base (or `world`), with the episode's
    `r4r/joint/<joint>/origin` overrides: `base_from_link(q_t)`.
 7. **Poses.** `pose_t = B_t · base_from_link(q_t) · link_from_x`, `B_t` the link's floating
-   base feature at `t` (identity under a fixed base). Static cameras: `link_from_camera` is the
+   base feature at `t` (identity under a fixed base); an end effector's position then moves by
+   `r4r/ee/<arm>/shift`. Static cameras: `link_from_camera` is the
    pose itself. Fingertips: `pose(link_t) · offset`. Gripper:
    `max((p_a − p_b) · y_t − closed, 0)`, `y_t` the ee y-axis with the dataset's
    `link_from_ee`, `p_a`, `p_b` the pad points. Aperture: the gripper, or
@@ -343,14 +358,3 @@ shards (float32 rounding of the shards, nothing else).
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300
 episodes; per-episode statistics of the new features, replay parameters, the JSON record) and
 the robot files once (0.02-31 MB: meshes).
-
-**Not covered yet** (the export's replay-vs-reconstruction gate, 1e-4 m / 1e-4 rad, stops on
-them rather than publish a value the replay cannot give):
-
-- `r4r correct --arm-mode shift`: a per-episode translation of an end effector in the episode
-  frame is not rigid on a link (camera turns, `r4r correct` and `--arms`, are: they land in
-  `link_from_camera` / `link_from_ee`);
-- the full route's bundle time offset, interpolated on top of the dataset's;
-- joints from an r4r side table (`r4r ik`: fractal, language-table) rather than a dataset
-  feature;
-- priors groups with their own description (ActionNet, robomind2 5b28): one export per group.

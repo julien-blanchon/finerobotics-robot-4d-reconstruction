@@ -159,7 +159,10 @@ largest of `columns`' values exceeds `above` and/or the smallest lies below `bel
 may be a list of such conditions, all of which must hold: e.g. one per arm); episodes no group
 matches keep the dataset-level priors. A group's other fields replace the dataset's
 (`cameras` and `bodies` entry by entry, as a station's); `stations` then apply on top
-(`for_episode`). Fitted values of a group's episodes are written into its block.
+(`for_episode`). A group's `base_pose` false writes its episodes' `observation.base.pose` NaN,
+as a station's does: episodes whose recorded command drives a base that has no odometry (AgiBot
+G1: `{"stat": "action/max", "columns": [20, 21], "above": 0.01}`). Fitted values of a group's
+episodes are written into its block.
 
 `stations` hold values per setup: `{"s1": {"cameras": {...}, "bodies": {...}, "kinematics": {...},
 "ee": {...}, "joints": [...], "description": "...", "base_odometry": {...}, "base_pose": false}}`,
@@ -1029,10 +1032,12 @@ JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "pl
 STATION_KEYS = frozenset(
     {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry", "base_pose"}
 )
-# What a group may set (the robot and its cameras; not stations, odometry or other groups)
+# What a group may set (the robot and its cameras, whether its base pose is known; not
+# stations, odometry or other groups)
 GROUP_KEYS = frozenset(
     {
         "match",
+        "base_pose",
         "description",
         "joints",
         "removed_joints",

@@ -2747,6 +2747,9 @@ class Correct:
     device: str = "cuda"
     # Largest rotation applied (degrees)
     max_rotation: float = 6.0
+    # Other cameras rigid on the corrected camera's link, moved with it (AgiBot G1: the head
+    # fisheyes beside top_head; `r4r.checks.parts.rotated_cameras`)
+    carry: tuple[str, ...] = ()
     # Smallest rotation applied (degrees): smaller corrections are left out (0: none)
     min_rotation: float = 0.0
     # Compute and report, without rewriting the shards
@@ -3056,7 +3059,7 @@ class Correct:
             print(f"episode {episode}: " + "; ".join(line) + f" ({seconds:.1f} s)")
         if not found_by or self.dry_run:
             return
-        table = rotated_cameras(pq.read_table(shard), self.camera, matrices)
+        table = rotated_cameras(pq.read_table(shard), self.camera, matrices, self.carry)
         table = shifted_arms(table, shifts)
         for (camera, own), by_episode in turns.items():
             table = turned_wrists(table, camera, own, by_episode)
@@ -3098,12 +3101,13 @@ class Correct:
         from r4r.output import LAYOUT_KEY
         from r4r.reconstruction import write_shard
 
-        table = parts.rotated_cameras(pq.read_table(shard), self.camera, matrices)
+        table = parts.rotated_cameras(pq.read_table(shard), self.camera, matrices, self.carry)
         for r in records:
             if int(r["episode"]) in found:
-                r["corrections"] = (r.get("corrections") or {}) | {
-                    self.camera: found[int(r["episode"])]
-                }
+                own = found[int(r["episode"])]
+                # A carried camera gets the same record, so its verdict reads the same gate
+                carried = {c: own | {"with": self.camera} for c in self.carry}
+                r["corrections"] = (r.get("corrections") or {}) | {self.camera: own} | carried
         layout = metadata.get(LAYOUT_KEY)
         write_shard(shard, [table], records, None if layout is None else layout.decode())
 

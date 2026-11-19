@@ -111,7 +111,11 @@ class Correction:
     camera: str
     train: int = 30
     max_rotation: float = 6.0
-    classifier: str | None = None  # a `parts-<camera>.pt` to copy instead of training
+    # A `parts-<camera>.pt` (path under priors/) copied instead of training: one classifier for
+    # every job of a run, not one per job trained on its own shards
+    classifier: str | None = None
+    # Cameras rigid on the same link moved with the correction (`r4r correct --carry`)
+    carry: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,10 +636,15 @@ class Produce:
             "correct", self.dataset, str(out), "--camera", correction.camera,
             "--max-rotation", str(correction.max_rotation), "--device", self.device,
         ]  # fmt: skip
+        if correction.carry:
+            base += ["--carry", *correction.carry]
         with _locked(target / f".parts-{correction.camera}.lock"):
             if not cached.exists() and correction.classifier:
-                shutil.copyfile(correction.classifier, cached)
-                print(f"classifier {correction.classifier} -> {cached}")
+                from r4r.data.priors import PRIORS
+
+                held = PRIORS / correction.classifier  # relative to priors/ (absolute: as is)
+                shutil.copyfile(held, cached)
+                print(f"classifier {held} -> {cached}")
             if not cached.exists():
                 train = [*base, "--train", str(correction.train), "--train-only"]
                 self._gpu(train, clock, onetime=True)

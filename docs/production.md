@@ -216,6 +216,76 @@ camera-episodes, each tried once: dual-franka 92,000 -> **~$66**, DROID 17,700 a
 walking: `arm_offsets` 11.4 CPU-s per episode, 1,912 episodes -> 6 CPU-h, **~$0.04**. Halving the fit's
 steps (150 -> 75) would roughly halve the CPU part; not measured for accuracy.
 
+**Cost cut and reliability (2026-11-19, camopt lane, `experiments/camopt/`).** Profiled first
+(`profile_fit.py`, dual-franka camera_right, 24 starts, 3,000 wide candidates, 4 threads, same node
+and load): **65.9 s per fit**, of which the nearest-drawn-point search of the recall term (`cdist`,
+forward and backward over 24 starts x 10 frames x 150 mask pixels x 1,838 points) was ~60 % and the
+wide screening 16 s. The search now runs without gradients (the minimum's gradient is its argument's;
+float64, a float32 search lost precision at convergence): **42.8 s, same loss** (1.089 / 1.088).
+Refreshing the nearest points only every 3 or 5 steps saved little more and moved some fits by 5-17 px
+(not used); fewer steps raised the loss (not used); a GPU fit costs more than cpu-upgrade (the lane's
+earlier number).
+
+- **dual-franka** (`robomind2/dual-franka-real-all-tasks`, camera_left / camera_right). Per setup
+  instead of per episode: the uncovered camera-episodes (63,413 right, 28,573 left) fall in **456
+  task-date setups** (331 / 125, median 195 / 221 episodes, 2 with no key); per setup 3 probes
+  (fitted, kept when two agree within 25 px), every other episode a member scored on 3 masked
+  frames at the probes' candidates (no fit), then the check gate. Pilots on HF (`dfp-fit2`: 60
+  uncovered setups, 316 camera-episodes; `dft-fit2`: 32 setups whose station is calibrated, the
+  station removed, 162 camera-episodes): **47 of 60 setups get two agreeing probes**; kept 89 of 114
+  left, 183 of 202 right. Measured per row (one vCPU): probe fit 299 s + check 58 s, member 0.5 s +
+  check 61 s. Against the removed stations: right **7.8 px median, 0 of 48 over 30 px**; left 14.8 px,
+  6 of 27 over 30 px, but the clicks show the station is what is off there (setup 0620: station
+  18-39 px from the fits, the fits 6-12 px on clicks). Fresh checked clicks on kept camera-episodes
+  (two blind readings, an independent check; 57 clicks, 57 episodes, all members): **9.2 px
+  median, > 30 px 7 of 57 (12 %)**. The misses are of two kinds: a setup whose probes split into
+  two poses (0510 right: two probes at one pose, one 0.47 m away, all kept; a member took the far
+  one, 53 px) or spread loosely (0522 right, 15 cm: 38 and 80 px); and a member of a tight setup
+  (probes within 1.6 cm) off by 48-130 px (0424 left 53656, 0617 left 69554), most likely the
+  camera moved within the day. Neither the member's verify loss (1.05-1.9, as the good ones) nor
+  its check (5-25 px) separates them. Stricter gates offline (`pilot_log.py`: agree 10-15 px,
+  check 20, verify 2; plus probes within 5 or 3 cm of their median): at best **1 of 25 over 30 px
+  (4 %) at 44 % of the kept clicks** (agree 10, check 20, verify 2, probes within 5 cm). That meets
+  the user's bar (at most 1 in 20 accepted over 30 px) only there and only on 25 clicks (one more
+  miss fails it), and the lane's 2 % target is not shown. **No-go for now**: the per-setup route
+  stays off (`production.json` keeps the per-episode route, also not run); what it needs is a
+  member-level detector of a moved camera, or that tightest setting validated on more clicks.
+
+- **DROID** (`droid/droid`). Seeds from the episode's *session*: DROID's calibration is shared by the
+  episodes of a session, and the episodes that share this episode's record of the *other* exterior
+  are its session (`mates`: 83 % of recorded episodes have their own record among their mates' as
+  the most shared one; 68 % of the uncovered camera-episodes have mates). 12 starts instead of 24.
+  Pilot on HF (`drp-fit2`, 80 fresh uncovered camera-episodes and 60 recorded ones whose record was
+  removed): the fit with the old gates (loss, check) kept 36 % of the uncovered; fresh checked clicks
+  on them (two moments per camera-episode where readable): **15.4 px median, > 30 px 7 of 40 (18 %)**
+  (uncovered alone 19.8 px, 5 of 22). The check estimate does not separate the bad ones (3-18 px on
+  clicks of 32-45 px); at check <= 10 px the hidden-record test still had 3 of 14 kept fits over 30 px.
+  What does separate them is the session: a fit that lands within 15 px of one of its session's
+  records is right (clicks 12.2 px median, **0 of 18 over 30 px**; the hidden-record test's 3 "misses"
+  there are records the clicks show wrong, e.g. 38797: record 47 px off, fit 12-19 px on clicks).
+  So DROID now keeps only those and writes the session record (`mates_px: 15`, check <= 20 px):
+  **7-8 of 80 uncovered camera-episodes (~10 %)**; the rest stay NaN. Below 2 % false accepts is
+  shown only at that coverage (n 18 clicks, 0 over 30 px; n 29 hidden records, 3 over 30 px all
+  record errors). Recorded exteriors as the reference: 6.5 px (this pilot's session-record keeps: 12.2).
+- **robointer-droid**: the same videos; DROID's outcome per exterior through the episode map
+  (`copy_from`, `priors/robointer-droid/droid-map.parquet`, `repair_exteriors.py map`: 95,186 of
+  95,378), no fit; the stage runs after DROID's. The 192 unmapped episodes are fitted as DROID's.
+- **lane100 walking**: 62 fresh checked head-view fingertip clicks on 60 walking episodes: **19.1 px
+  median, p90 66.9, > 30 px 31 %**, as standing (15.7, 32 %); the tail is the standing one (the arm
+  drawn in another posture, not a lag: the best of +-45 frames leaves it). No easy improvement
+  (`priors/onboarding/leju__kuavo-4.md`, 'lane100 walking in the base frame'): go, base pose NaN.
+
+| root | before: $ per 1k camera-episodes / full run | after: $ per 1k / full run | coverage of the uncovered (pilot) | clicks on kept (fresh, checked) | go / no-go |
+|---|---|---|---|---|---|
+| dual-franka | $0.72 / ~$66 (92,000) | $0.13 / **~$11.6** (probes $0.5, member checks $5.9, masks $5.2) | 47 of 60 setups; 272 of 316 camera-episodes | 9.2 px, > 30 px 12 % (n 57) | **no-go** (false accepts) |
+| DROID | $0.72 / ~$12.7 (17,700) | $0.31 / **~$5.5** (fit $0.11, check $0.02, masks $0.18) | ~10 % (7-8 of 80) | 12.2 px, > 30 px 0 (n 18) | go (session gate) |
+| robointer-droid | $0.72 / ~$12.7 (17,600) | **~$0.06** (DROID's outcome through the map; 192 unmapped fitted) | as DROID | as DROID | go, after DROID |
+| lane100 walking | $0.04 (1,912 episodes) | $0.04 | 1,912 (base NaN) | 19.1 px, > 30 px 31 % (n 62; standing 15.7, 32 %) | go |
+
+Costs on HF: SAM 3 masks at 1008 px on rtx-pro-6000 ($18 per 1M frames, 'SAM 3 engine'); CPU on
+cpu-upgrade ($0.03 per hour for 8 vCPU), measured per row on the pilots (`fit_s`, `check_s` in the
+stage's logs, one vCPU each). Pilot spend: **$0.66** (dual-franka $0.46, DROID $0.19, lane100 $0.01; cancelled runs $0).
+
 ## Galbot G1 head camera per episode (2026-11-19)
 
 Branch `galhead`; records in `priors/onboarding/galbot__g1.md` ('Head camera per episode') and

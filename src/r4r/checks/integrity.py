@@ -87,6 +87,8 @@ CHECKS: dict[str, tuple[str, str]] = {
 # Rules (state units after the joint map: rad, m)
 HINGE_SPEED = 10.0  # rad/s: past any arm's joint speed (UR wrists 6.3, Franka 2.6)
 SLIDE_SPEED = 3.0  # m/s
+TELEPORT = math.pi / 2  # rad in one frame: a joint step no arm makes
+TELEPORT_M = 0.25  # m in one frame (slide joints)
 JUMP_MANY = 0.01  # share of interior steps with a jump that makes the episode invalid
 LIMIT_MARGIN = (0.05, 0.02)  # rad (or m for a slide: 0.01), share of the joint's range
 LIMIT_SHARE = 0.01  # share of interior frames out of the limits that flags an episode
@@ -594,6 +596,18 @@ def _state_metrics(out, state, lay, rails, seg, starts, ends, interior, pair, fp
             over = np.where(pair[:, None] & np.isfinite(speed), speed / limit, 0.0)
             worst = over.max(1)
             out["jump_steps"] = np.bincount(seg, (worst > 1).astype(float), count)
+            # a spike: a step past the limit and the next one back (the joint returns within a
+            # quarter of the step), or one step past `TELEPORT` (no arm turns that far in a frame)
+            step = np.abs(dq)
+            nxt = np.r_[dq[1:], np.zeros((1, len(moving)))]
+            back = np.abs(dq + nxt)
+            ok = (pair & np.r_[pair[1:], False])[:, None] & np.isfinite(dq) & np.isfinite(nxt)
+            spike = ok & (over > 1) & (np.abs(nxt) * fps / limit > 1) & (np.sign(dq) != np.sign(nxt)) & (back < 0.25 * step)
+            far = pair[:, None] & np.isfinite(dq) & (step > np.where(hinge, TELEPORT, TELEPORT_M))
+            spiked = spike.any(1)
+            alone = far.any(1) & ~spiked & ~np.r_[False, spiked[:-1]]  # not a spike's way back
+            out["spike_steps"] = np.bincount(seg, spiked.astype(float), count)
+            out["teleport_steps"] = np.bincount(seg, alone.astype(float), count)
 
             ratio = _reduce(np.maximum, worst, starts)
             out["jump_ratio"] = ratio
@@ -1054,8 +1068,8 @@ def baselines(raw: pa.Table) -> dict[str, float]:
             values = col(name)
             if np.isfinite(values).any():
                 out[name] = float(np.nanmedian(values))
-                if name == "action_error":
-                    out["action_error_p90"] = float(np.nanpercentile(values, 90))
+                if name in ("action_error", "repeat_run_s"):
+                    out[f"{name}_p90"] = float(np.nanpercentile(values, 90))
     if "limit_rows" in names:
         share = col("limit_rows") / np.maximum(col("interior"), 1)
         out["limits_share"] = float(np.mean(share > LIMIT_SHARE))
@@ -1130,16 +1144,20 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
     # held rows (real datasets: a state stream that stopped updating)
     if real and "repeat_run_s" in names:
         run = col("repeat_run_s", 0)
-        typical = base.get("repeat_run_s", 0.0)
-        mark("state_held", (run >= max(HELD_SECONDS, 3 * typical)) & ~hits["state_frozen"],
+        # by design when a tenth of the root's episodes hold as long (a robot whose encoders
+        # read a still arm exactly, pauses of a teleoperated recording)
+        typical = max(base.get("repeat_run_s", 0.0) * 3, base.get("repeat_run_s_p90", 0.0) * 1.5)
+        mark("state_held", (run >= max(HELD_SECONDS, typical)) & ~hits["state_frozen"],
              lambda i: f"{run[i]:.1f} s repeated")  # fmt: skip
-    # jumps
-    if "jump_steps" in names:
-        steps = col("jump_steps", 0)
-        many = steps > np.maximum(JUMP_MANY * pairs, 2)  # a one-frame spike: out and back
+    # jumps: spikes (out and back) and teleports; a fast step alone is not one (teleoperated
+    # arms reach 25 rad/s with their action, abc-130k)
+    if "spike_steps" in names:
+        steps = col("spike_steps", 0) + col("teleport_steps", 0)
+        many = steps > np.maximum(JUMP_MANY * pairs, 2)
         joint = raw["jump_joint"].to_pylist() if "jump_joint" in names else [None] * n
         ratio = col("jump_ratio", 0)
-        text = lambda i: f"{int(steps[i])} steps, {ratio[i]:.1f}x limit ({joint[i]})"  # noqa: E731
+        text = lambda i: (f"{int(col('spike_steps')[i])} spikes, {int(col('teleport_steps')[i])} "  # noqa: E731
+                          f"teleports, up to {HINGE_SPEED * ratio[i]:.0f} rad/s ({joint[i]})")  # fmt: skip
         mark("jump_many", many, text)
         mark("jump", (steps > 0) & ~many, text)
     # limits, unless most of the root is out (a convention: a sign, an offset)

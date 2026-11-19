@@ -42,8 +42,9 @@ What most of a root's episodes do is by design. The rules compare each episode t
 - a binary gripper (the root's channels sit on two rails): no `gripper_binary`;
 - a gripper that never moves in most episodes (no gripper, suction, parked): no
   `gripper_constant`;
-- a state recorded slower than the video (repeated rows in every episode): `state_held` needs a
-  run of 2 s and three times the root's median longest run;
+- a state recorded slower than the video, or a robot whose encoders read a still arm exactly
+  (repeated rows in many episodes): `state_held` needs a run of 2 s, three times the root's
+  median longest run and 1.5 times its 90th percentile;
 - joints out of the description's limits in most episodes (a sign or zero convention): no
   `limits` (reported in the baselines);
 - the root's own action lag (commands lead the state by 4 frames on DROID): `action_lag` and
@@ -94,7 +95,7 @@ every root with a gripper channel.
 | check | rule | severity |
 |---|---|---|
 | `arm_stale` | an arm's joints exactly constant (spread 0) over the interior; real robots always (unless an unused arm), simulations only when the arm's action spreads > 0.01 | invalid |
-| `state_held` | real robots: the longest run of exactly repeated state rows ≥ max(2 s, 3 × the root's median) | flag |
+| `state_held` | real robots: the longest run of exactly repeated state rows ≥ max(2 s, 3 × the root's median, 1.5 × its 90th percentile) | flag |
 | `jump` | a step of a non-finger joint faster than 10 rad/s (hinge; wrapped when the joint is continuous) or 3 m/s (slide) on 1-2 % of steps or a single spike | nan |
 | `jump_many` | such steps on more than 1 % of interior steps (and more than two) | invalid |
 | `nonfinite` | NaN or inf in a state column the root does not pad | nan |

@@ -189,8 +189,8 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
         )
         for start in range(0, len(rest), o.batch):
             batch = rest[start : start + o.batch]
-            if not candidates:  # no agreed pose: the members alone, or left to a later run
-                if o.fallback:
+            if not candidates and not context.masks_only:  # no agreed pose
+                if o.fallback:  # the members alone, else left NaN
                     rows = run_batch(context, o, batch)
                     record(context, o, rows)
                 continue
@@ -201,6 +201,26 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
                 rows += run_batch(context, o, refused)
             record(context, o, rows)
     return loose
+
+
+def segment_masks(
+    context: SetupContext, o: Options, chosen: dict[str, dict[str, list[int]]], masks: Path,
+    work: Path,
+) -> None:  # fmt: skip
+    """SAM 3 masks (`r4r segment` on the GPU runner) of the `chosen` keys not yet in `masks`
+    (`--masks` from an earlier GPU pass: no SAM 3 needed here)."""
+
+    todo = {k: v for k, v in chosen.items() if not (masks / f"{k}.npz").exists()}
+    if not todo:
+        return
+    work.mkdir(parents=True, exist_ok=True)
+    selection = work / "selection.json"
+    selection.write_text(json.dumps(todo))
+    sam3 = os.environ.get("R4R_SAM3_PYTHON", "")
+    context.gpu(
+        ["segment", context.dataset, o.camera, str(selection), str(masks)]
+        + (["--python", sam3] if sam3 else [])
+    )
 
 
 def spread(items: list[int], count: int) -> list[int]:
@@ -294,14 +314,7 @@ def verify_batch(
         if frames:
             chosen[f"v{e}"] = {str(e): frames}
     began = time.perf_counter()
-    if chosen:
-        selection = work / "selection.json"
-        selection.write_text(json.dumps(chosen))
-        sam3 = os.environ.get("R4R_SAM3_PYTHON", "")
-        context.gpu(
-            ["segment", context.dataset, o.camera, str(selection), str(masks)]
-            + (["--python", sam3] if sam3 else [])
-        )
+    segment_masks(context, o, chosen, masks, work)
     mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
     rows: list[dict] = []
     if context.masks_only:
@@ -333,6 +346,7 @@ def verify_batch(
                 "rejected": None if kept else candidates[best],
                 "gate": f"setup {name}: candidate {best}, loss <= {limit}",
                 "setup": f"{name}: member",
+                "losses": [round(float(v), 4) for v in loss],
                 "fit_s": round(time.perf_counter() - began, 2),
                 "mask_s": round(mask_s, 2),
             }
@@ -550,15 +564,8 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
             continue
         if frames:
             chosen[f"e{e}"] = {str(e): frames}
-    selection = work / "selection.json"
-    selection.write_text(json.dumps(chosen))
     began = time.perf_counter()
-    sam3 = os.environ.get("R4R_SAM3_PYTHON", "")
-    if chosen:
-        context.gpu(
-            ["segment", context.dataset, o.camera, str(selection), str(masks)]
-            + (["--python", sam3] if sam3 else [])
-        )
+    segment_masks(context, o, chosen, masks, work)
     mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
     rows = []
     if context.masks_only:

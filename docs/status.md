@@ -4,6 +4,11 @@ Every root of the delivery (`/e/data1/datasets/playground/mmlaion/guybrush/deliv
 
 **Statuses** (bar of 2026-11-18: 20 px, was 15). *passing*: held-out click median ≤ 20 px at 512 px wide (or ≤ 3.9 % of a narrower native width) on fresh, blind-checked, representative clicks (datasets that passed the old 15 px bar on other click sets keep passing; columns *click set* and *clicks checked* say which), or a simulated dataset matching its ground truth; *close*: above the bar but ≤ 25 px (≤ 4.9 %), or under it on older, unchecked or thin clicks; *failing*: measured above 25 px (4.9 %); p90 and the share over 30 px are reported where measured; *unvalidated*: priors written (often every camera held), but no held-out click set or ground-truth check; *blocked*: a reason in the record (no joint states, commanded states, no robot in view); *not attempted*: no priors. Families of hundreds to tens of thousands of single-episode roots (RoboBrain-X0, SharpaDex, LingYu, PrimeBot) are one row per root type with the record hours of the whole family; their coverage is measured on the roots present in the delivery subset.
 
+**Published to the finerobotics repos (r4r/1, 2026-11-19):** dexmimicgen/transport,
+agibot-world/g2-cohort-03, nvidia-kitchen-demos/panda-omron-mobile, axis/sim-panda-cohort-01 (on
+main, rollback branch `pre-r4r`); the run stopped when the org's HF credits ran out
+([production run](production.md#production-run-on-hf-jobs-2026-11-19-interrupted)).
+
 ## Totals by status
 
 | status | real: datasets | real: hours | sim: datasets | sim: hours | all hours |

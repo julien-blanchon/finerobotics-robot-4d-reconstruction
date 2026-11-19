@@ -829,6 +829,43 @@ running seconds (`r4r_hf.py cost` over 27 runs) plus about $0.30 for the three j
 while running (G1 t4-small about 2,560 s, the two SAM 3-on-CPU runs) and $0.001 for four probe
 jobs. Nothing left running; the bucket keeps the pilots' runs (bundles and probe files removed).
 
+## Production run on HF Jobs (2026-11-19, interrupted)
+
+The approved production run (r4r/1 into the finerobotics dataset repos, $100 cap). Ledger, state
+and spend: `experiments/production/` (`LEDGER.md`, `ledger.csv` one row per root, `queue.json`,
+`state.json`, `spend.csv`); driver `drive.py`, plan `plan.py`, spend `spend.py`, post-check
+`postcheck.py`.
+
+- **Pipeline per root** (`jupiter/hf/r4r_hf.py`): `launch` (`r4r produce` on the Hub repo
+  mounted read-only, shards unpacked into the bucket `finerobotics/r4r-prod`), `post`
+  (`r4r produce --finalize only`, then `src/r4r/export.py`: the export in parts, each delivered
+  data file rewritten in place with r4r's columns, `meta/` rebuilt in the delivered files; every
+  episode within 1e-4 of the reconstruction and the written files replayed within 1e-6, or the
+  export stops; same values as `r4r merge`, `tests/test_export_parts.py`), phase-4 gate on
+  `.parts/summary.json`, `push` (`jupiter/hf/push.py`: branch `pre-r4r` at main before the first
+  push, data parquet + `meta/` committed to main, never videos, card tag `r4r`, `v3.0` moved to
+  the new revision), then `postcheck.py` from the Hub (`python -I meta/robot/replay.py` on 2
+  random episodes, `LeRobotDataset`). Jobs mount a repo at `pre-r4r` once it exists.
+- **Published** (every post-check: replay <= 1.3e-7, LeRobotDataset loads):
+
+  | root | repo / path | h | episodes | main after | `pre-r4r` |
+  |---|---|---|---|---|---|
+  | dexmimicgen/transport | finerobotics/dexmimicgen `datasets/transport` | 5.8 | 1,029 | ce3f689 | cd53373 |
+  | agibot-world/g2-cohort-03 | finerobotics/agibot-world `datasets/g2-cohort-03` | 5.7 | 264 | 2cedfca | 73bc4e6 |
+  | nvidia-kitchen-demos/panda-omron-mobile | finerobotics/nvidia-kitchen-demos `datasets/panda-omron-mobile` | 612 | 57,350 | df6f674 | f7eb266 |
+  | axis/sim-panda-cohort-01 | finerobotics/axis-v1 `datasets/sim-panda-cohort-01` | 3,155 | 462,121 | 1205125 | a5b885c |
+
+- **Interrupted at 03:44 CET:** every running job of the finerobotics namespace was cancelled
+  when the org's pre-paid HF credits ran out ("Pre-paid credit balance is insufficient"); new
+  jobs cannot start. Spend of our jobs up to then: about $20.6 (upper bound: cancelled jobs
+  report no running time and are counted to 03:45). 7 roots had finished `produce` (posts
+  cancelled), 12 were mid-`produce` (G1's pilot, RealOmni's 200 jobs among them). Resuming needs
+  credits (a user decision); the ledger says, per root, which run to retry.
+- **Held by phase 1** (not run): Hub copies that differ from what r4r was calibrated on
+  (fetchman features renamed, robotwin_unified / kai0 / full_folding videos re-encoded at 512 px),
+  partial routes (openneodata ur5e / arx5 / flexiv, robomind2 dual-franka), xvla-soft-fold, and the
+  many-root families sharpadex and robobrain-x0 (repacked on the Hub).
+
 ## UMI / handheld grippers (not in the generated tables)
 
 The generated tables cover `docs/status.md`'s robot roots; the UMI roots are listed here (records:

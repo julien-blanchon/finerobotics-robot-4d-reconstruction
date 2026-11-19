@@ -44,6 +44,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from r4r import replay
+from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.output import LAYOUT_KEY
 from r4r.reconstruction import EPISODES_KEY
 
@@ -116,6 +117,8 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     features = _features(info, layout)
     failed = sum(1 for e in selection if "error" in records.get(e, {"error": 1}))
     provenance = _provenance(root, len(selection), failed, checked)
+    if (gripper := summary_of([p.shards[0].parent for p in parts])) is not None:
+        provenance["gripper_view"] = gripper
     _write_info(partial, info, features, len(selection), episodes, provenance)
     _write_stats(partial, root, features, sample, layout)
     shutil.copyfile(root / "meta" / "tasks.parquet", partial / "meta" / "tasks.parquet")
@@ -234,7 +237,7 @@ def _gripper_views(directory: Path) -> dict[int, dict[str, str]] | None:
     from r4r.checks.gripper_view import view_files, views_of
 
     paths = view_files(directory)
-    if not paths:
+    if not paths or is_sample(directory):  # a sample: `meta/info.json` only
         return None
     return views_of([r for p in paths for r in pq.read_table(p).to_pylist()])
 

@@ -500,6 +500,14 @@ $H collect RUN DEST [--into priors]       # episodes: shards gathered + `--final
   held, seeds = the dataset's calibration cameras), gated on the silhouette loss; a passing pose is written
   as the episode's recorded pose (`x, y, z, qw, qx, qy, qz` in the episodes table: fast route), a failing
   episode keeps the camera NaN; `sil_loss.<camera>` marks every tried episode.
+  Since 2026-11-19 it serves any static camera re-placed between setups: `seeds: "stations"`
+  (every calibrated pose of the camera in the priors: dataset, station blocks, episodes-table
+  records; `seed_cap`), `screen` (fit only the seeds of lowest loss), `wide` (metres, degrees,
+  count: candidates far around the seeds, screened, for setups unlike every calibrated one),
+  `uncovered` (only episodes the route leaves the camera uncalibrated in), and `check_px`: a
+  second gate, `r4r check`'s camera estimate on the episode reconstructed with the new pose must be
+  finite and at most `check_px` at 512 px wide (`sil_check.<camera>`); the fit poses the robot with
+  the episode's own joint and time offsets.
 
 ### Pilots per flavour
 

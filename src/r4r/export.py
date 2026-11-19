@@ -298,7 +298,11 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
     if set(where) != set(spans):
         raise ValueError(f"{relative}: episodes differ from meta/episodes")
     meta = meta.take(pa.array([where[int(order[a])] for a in starts]))
-    pieces, extra, worst, counts = [], [], (0.0, 0.0), {"episodes": 0, "failed": 0}
+    extra, worst, counts = [], (0.0, 0.0), {"episodes": 0, "failed": 0}
+    out = dest / relative
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(f".{out.name}.partial")
+    writer = None
     for row in meta.to_pylist():
         number = int(row["episode_index"])
         start, stop = spans[number]
@@ -350,7 +354,9 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
             value = np.asarray(value, np.float64).reshape(count, *f["shape"])
             table = _set(table, name, _column(value, list(f["shape"])))
             stats |= {f"stats/{name}/{k}": v for k, v in _stats(value).items()}
-        pieces.append(table)
+        if writer is None:
+            writer = pq.ParquetWriter(partial, table.schema)
+        writer.write_table(table, row_group_size=max(table.num_rows, 1))
         extra.append(
             stats
             | {"r4r/group": named}
@@ -364,12 +370,7 @@ def export_file(state: State, chunk: int, file: int, meta: pa.Table, dest: Path)
             | params
         )
         counts["episodes"] += 1
-    out = dest / relative
-    out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_name(f".{out.name}.partial")
-    writer = pq.ParquetWriter(partial, pieces[0].schema)
-    for piece in pieces:
-        writer.write_table(piece, row_group_size=max(piece.num_rows, 1))
+    assert writer is not None
     writer.close()
     rows_table = meta
     added = pa.Table.from_pylist(extra)
@@ -401,13 +402,19 @@ def _replay_back(state: State, data: Path, rows: Path) -> tuple[float, float]:
 
     table = pq.read_table(data)
     order = table["episode_index"].to_numpy()
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    spans = {
+        int(order[a]): (a, b)
+        for a, b in zip([0, *cuts.tolist()], [*cuts.tolist(), len(order)], strict=True)
+    }
     worst = (0.0, 0.0)
     for row in pq.read_table(rows).to_pylist():
         if row["r4r/route"] == "failed":
             continue
         robot = replay.description(state.robot_json, row.get("r4r/group"))
         urdf = state.urdf(robot["urdf"])
-        mine = table.filter(pa.array(order == row["episode_index"]))
+        a, b = spans[int(row["episode_index"])]
+        mine = table.slice(a, b - a)
         columns = {n: _array(mine[n], mine.num_rows) for n in replay.inputs(robot)}
         values = replay.episode_values(robot, row, columns, urdf)
         stored = {n: _array(mine[n], mine.num_rows) for n in values}

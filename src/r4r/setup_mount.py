@@ -64,6 +64,9 @@ class Options:
     # axes); empty: the priors' camera block
     position: tuple[float, ...] = ()
     orientation: tuple[float, ...] = ()
+    # With `position`: each partner's start position (m, link frame), its orientation the
+    # camera's (a stereo pair on a start-only link); else the partners' priors blocks
+    with_positions: tuple[tuple[float, ...], ...] = ()
     # Regular expression over body names: the bodies drawn for the fit (the arms and grippers)
     bodies: str = r"^(left|right)_(arm|gripper|wrist)"
     prompt: str = "robot arm"
@@ -98,6 +101,11 @@ class Options:
         for key in ("position", "orientation", "bias"):
             if key in values:
                 values[key] = tuple(float(v) for v in values[key])  # type: ignore[union-attr]
+        if "with_positions" in values:
+            values["with_positions"] = tuple(
+                tuple(float(v) for v in p)
+                for p in values["with_positions"]  # type: ignore[union-attr]
+            )
         return cls(**values)  # type: ignore[arg-type]
 
     @property
@@ -245,10 +253,13 @@ class MountFitter:
         if not parts:
             raise ValueError(f"episode_mount: no body matches {o.bodies!r}")
         self.samples = sil.surface_samples(model, parts, o.points)
-        for name in o.cameras:
+        for i, name in enumerate(o.cameras):
             p = priors[name]
             if name == o.camera and o.position and o.orientation:
                 self.starts[name] = (_quaternion(o.orientation), np.asarray(o.position, float))
+            elif i > 0 and o.orientation and len(o.with_positions) >= i:
+                position = np.asarray(o.with_positions[i - 1], float)
+                self.starts[name] = (_quaternion(o.orientation), position)
             elif p.position is not None and p.orientation is not None:
                 self.starts[name] = (_quaternion(p.orientation), np.asarray(p.position, float))
             else:

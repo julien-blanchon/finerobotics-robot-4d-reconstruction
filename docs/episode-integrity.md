@@ -1,0 +1,166 @@
+# Episode integrity: what a corrupted episode is, and how r4r finds it
+
+A **corrupted episode** is one whose delivered record does not describe what happened: a channel
+that stopped updating, a value that cannot be physical, a video that belongs to another episode,
+a table that disagrees with itself. The fault is in the delivery (often in the upstream
+recording), not in r4r's reconstruction. Drawn as recorded, such an episode puts the robot, the
+gripper or the cameras in the wrong place, and counted as calibrated hours it inflates the
+result.
+
+`r4r integrity` (`src/r4r/checks/integrity.py`) finds these faults per episode, cheaply: the data
+parquet first (vectorised over a whole file), then `meta/episodes`, the video containers, and a
+few decoded frames of sampled episodes. It needs no calibration and no reconstruction.
+
+```bash
+r4r integrity DATASET OUT                       # one process: scan + finalize
+r4r integrity DATASET OUT --shard 0/4 --finalize no   # file shards (k mod n = i) ...
+r4r integrity DATASET OUT --finalize only       # ... then the rules over all of them
+r4r integrity DATASET OUT --checks PRODUCE_DIR  # also r4r check's sync / frozen (flags.parquet)
+```
+
+Output, per root `OUT/<family>/<dataset>/`: `integrity.parquet` (one row per episode of
+`meta/episodes`: a boolean per check, `severity`, `reasons`, a few `metric/*` columns) and
+`integrity.json` (counts, the root's baselines, layout notes, unreadable files, video-order
+evidence).
+
+## Severities and handling
+
+| severity | meaning | handling in the export |
+|---|---|---|
+| `invalid` | the episode's state or video does not describe it | `r4r/valid` false; values still written (as recorded), the episode is listed |
+| `nan` | a part of the record is wrong (a gripper channel, some frames) | those values NaN (gripper faults: gripper, aperture, fingertips; frames: the poses of those frames); the episode stays valid |
+| `flag` | suspicious, or a fault whose effect is small or unknown | flag only, in `r4r/integrity/reasons` |
+
+An episode's `severity` is its worst check. A check that did not run (no action, no tracked pose,
+video not sampled) is null, not false.
+
+## By design is not a fault
+
+What most of a root's episodes do is by design. The rules compare each episode to its root's
+**baselines** (`integrity.json` `baselines`: medians and shares over every scanned episode):
+
+- a binary gripper (the root's channels sit on two rails): no `gripper_binary`;
+- a gripper that never moves in most episodes (no gripper, suction, parked): no
+  `gripper_constant`;
+- a state recorded slower than the video (repeated rows in every episode): `state_held` needs a
+  run of 2 s and three times the root's median longest run;
+- joints out of the description's limits in most episodes (a sign or zero convention): no
+  `limits` (reported in the baselines);
+- the root's own action lag (commands lead the state by 4 frames on DROID): `action_lag` and
+  `gripper_lag` measure the departure from it;
+- state columns NaN in most episodes (padding): left out of `nonfinite`;
+- simulations: an idle robot is exactly constant; `state_frozen` and `arm_stale` need the action
+  to move (real robots: encoders always read noise, so an exactly constant arm is a stale record);
+- a real arm constant in at least 95 % of episodes and never commanded: an unused (padded) arm.
+
+A dataset can also declare a check by design in its priors: `"integrity": {"ignore": ["check",
+...], "notes": "why"}`.
+
+## The checks
+
+Every rule leaves out the episode's first and last frame. Units after the joint map (rad, m).
+Columns: the state feature (priors `state_feature`, else `meta/robot.json`), the joint map
+(`meta/robot.json` + priors), the description's joint kinds and limits (MuJoCo-compiled), arms
+and grippers from `r4r.effectors` (an arm is the chain from the root to its end effector, a
+gripper channel the one state column driving its finger joints), tracked poses from the priors'
+`floating` (else `<p>x/y/z` + `<p>qx..qw` or `<p>rot6d_0..5` names), the action when it is
+numeric (joint-absolute when `r4r.data.lerobot.joint_action` says so or its names equal the
+state's).
+
+### Gripper channel
+
+| check | rule | severity |
+|---|---|---|
+| `gripper_constant` | the channel exactly constant over the interior while its action moves (or no action), in a root where under half the episodes' channels are constant | nan |
+| `gripper_binary` | railed: under 2 % of values more than 2 % of the root's range from both rails (the root's 1st-percentile minimum and 99th-percentile maximum, `meta/episodes` stats), each rail ≥ 2 %, in a root where under 20 % are railed | nan |
+| `gripper_inverted` | Pearson r of state and action at lag 0 below −0.5, the root's median r above 0.5 | nan |
+| `gripper_lag` | best lag (state after action, ±0.5 s at ~15 Hz) more than 5 frames from the root's median lag, with r > 0.5 there | flag |
+
+RealOmni's rule (`r4r.checks.gripper`, priors `gripper_faults`, known rails 0 / 0.103) is the
+special case the export already applies; `gripper_binary` and `gripper_constant` generalise it to
+every root with a gripper channel.
+
+### Arm joints
+
+| check | rule | severity |
+|---|---|---|
+| `arm_stale` | an arm's joints exactly constant (spread 0) over the interior; real robots always (unless an unused arm), simulations only when the arm's action spreads > 0.01 | invalid |
+| `state_held` | real robots: the longest run of exactly repeated state rows ≥ max(2 s, 3 × the root's median) | flag |
+| `jump` | a step of a non-finger joint faster than 10 rad/s (hinge; wrapped when the joint is continuous) or 3 m/s (slide) on 1-2 % of steps or a single spike | nan |
+| `jump_many` | such steps on more than 1 % of interior steps (and more than two) | invalid |
+| `nonfinite` | NaN or inf in a state column the root does not pad | nan |
+| `limits` | > 1 % of interior frames beyond the description's limits by max(0.05 rad or 1 cm, 2 % of the range), unless half the root is | flag |
+
+### Whole state
+
+| check | rule | severity |
+|---|---|---|
+| `state_frozen` | every state column exactly constant over the interior (simulations: while the action moves) | invalid |
+
+### State against an absolute action
+
+Only where the action is an absolute joint target, per non-finger joint whose action spreads more
+than 0.05 rad (or m) in the episode, on a ~15 Hz series, with lags of ±8 steps:
+
+| check | rule | severity |
+|---|---|---|
+| `action_sign` | a joint with r < −0.5 at lag 0, in a root whose median r > 0.8 | flag |
+| `action_lag` | the median best lag over joints more than 5 frames from the root's median | flag |
+| `action_scale` | the median slope of state on action off the root's by more than ×2 | flag |
+| `action_mismatch` | the median \|state − action\| over joints above max(5 × the root's 90th percentile, 0.05) | flag |
+
+### Timestamps and lengths
+
+| check | rule | severity |
+|---|---|---|
+| `timestamps_order` | a timestamp step < 0 inside the episode | invalid |
+| `timestamps_gaps` | duplicate (step 0) or gapped (> 1.5 frames) steps on > 1 % of steps | flag |
+| `fps_mismatch` | mean timestamp step off 1/fps by more than 5 % | flag |
+| `index` | data rows ≠ `length`, `frame_index` not 0..L−1, `index` not contiguous from `dataset_from_index`, or no rows in its data file | invalid |
+| `video_span` | a camera's `to − from` timestamp × fps short of `length` by > 1.5 frames, or longer by a non-integer factor (FineART's 3× timestamps are by design) | flag |
+
+### Video
+
+| check | rule | severity |
+|---|---|---|
+| `video_missing` | a camera has no segment, or its file is missing, empty or unreadable | invalid |
+| `video_truncated` | the segment's end (start + length / fps) past the file's duration by > 1.5 frames | invalid |
+| `video_undecodable` | sampled: a frame at one of 6 interior moments or the last frame does not decode | invalid |
+| `video_black` | sampled: half the frames of a camera with mean grey < 12 and std < 6 | invalid |
+| `video_frozen` | sampled: the 6 interior frames of a camera all within 0.5 grey levels of each other (160 px wide) while the state moves | invalid |
+| `video_order` | the segment belongs to another episode: per video file, the order recovered from state continuity (`r4r.data.video_order.recover`) moves it, and the scene cuts at the boundaries confirm the recovered order (`cut_evidence`, gain ≥ 0.2); not flagged when the priors' `video_starts` already corrects it | invalid |
+| `sync` | `r4r check`'s sync flag of a production run (`--checks`) | invalid |
+| `frozen` | `r4r check`'s frozen row (arm still while the video moves) | invalid |
+
+Sampled episodes: 16 random, plus up to 16 the state already flags (frozen, stale, duplicate,
+span, order), up to 3 cameras each.
+
+### Metadata and duplicates
+
+| check | rule | severity |
+|---|---|---|
+| `data_unreadable` | the episode's data file cannot be read | invalid |
+| `duplicate_data` | the episode's whole state (float32 bytes) identical to another episode's, a state that moves | flag |
+| `duplicate_video` | two episodes name the same video segment (file and start) of a camera | flag |
+| root: `meta_episode_index` | `meta/episodes` rows ≠ `total_episodes`, repeated or non-contiguous episode indices | in `integrity.json` |
+| root: unreadable meta | `meta/info.json` or `meta/episodes` unreadable: the scan stops, the root is listed with the error | in the scan log |
+
+### Tracked poses (UMI)
+
+| check | rule | severity |
+|---|---|---|
+| `tracking_lost` | frames with a pose non-finite, an all-zero orientation, or its validity column false (on ≤ 50 %) | nan |
+| `tracking_lost_most` | lost on more than half the frames | invalid |
+| `pose_jump` | a step faster than 4 m/s or 6π rad/s between two tracked frames | nan |
+| `gravity` | where the device records an accelerometer: its mean gravity direction in the record's world frame (`R_t a_t`, normalised) more than 20° from the root's median for that hand | flag |
+
+## In the published dataset (r4r/1)
+
+`meta/episodes` columns (`docs/output-spec.md`): `r4r/integrity/severity` (string,
+null when nothing fired), `r4r/integrity/reasons` (list<string>, `check: detail`) and one
+`r4r/integrity/<check>` bool per check (null: not checked). `r4r/valid` is false when the
+severity is `invalid`.
+
+## Results
+
+See `experiments/integrity/SCAN.md` (every in-scope root) and the verification below.

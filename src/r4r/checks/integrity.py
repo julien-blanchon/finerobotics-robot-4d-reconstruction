@@ -1077,10 +1077,11 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         return np.asarray(raw[name].to_numpy(zero_copy_only=False), dtype=np.float64)
 
     def mark(check, mask, text):
-        mask = np.asarray(mask, bool) & ~hits[check]
-        hits[check] |= mask
+        mask = np.asarray(mask, bool)
         for i in np.flatnonzero(mask):
-            detail[check][i] = text(i) if callable(text) else text
+            said = text(i) if callable(text) else text
+            detail[check][i] = said if not hits[check][i] else f"{detail[check][i]}; {said}"
+        hits[check] |= mask
 
     interior = col("interior", 0)
     pairs = np.maximum(col("pairs", 0), np.maximum(interior - 1, 1))
@@ -1149,6 +1150,8 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         const = (spread == 0) & moving_root & ~hits["state_frozen"]
         if f"gripper_action_spread/{arm}" in names:
             const &= ~(commanded == 0)  # a gripper never commanded is still by design
+        elif not real:
+            const[:] = False  # a simulated gripper left open is by design, unless commanded
         mark("gripper_constant", const, f"{arm}: constant")
         if f"gripper_low/{arm}" in names:
             railed = _railed(col(f"gripper_low/{arm}"), col(f"gripper_high/{arm}"))
@@ -1215,6 +1218,22 @@ def _common_columns(listed: list) -> set[str]:
         for c in row or []:
             counts[c] += 1
     return {c for c, k in counts.items() if k >= DESIGN_SHARE * max(len(listed), 1)}
+
+
+# Checks whose hand's gripper, aperture and fingertips the export writes NaN, with their fault
+GRIPPER_FAULTS = {"gripper_constant": "constant", "gripper_binary": "railed", "gripper_inverted": "inverted"}
+
+
+def gripper_faults_of(details: dict[str, str | None]) -> list[str]:
+    """`arm=fault` entries from the gripper checks' details (`<arm>: ...; <arm>: ...`)."""
+
+    out = []
+    for check, text in details.items():
+        for part in str(text or "").split("; "):
+            arm = part.split(":", 1)[0].strip()
+            if arm and f"{arm}={GRIPPER_FAULTS[check]}" not in out:
+                out.append(f"{arm}={GRIPPER_FAULTS[check]}")
+    return out
 
 
 def severity(flags: dict[str, bool]) -> str | None:
@@ -1487,6 +1506,11 @@ def finalize(
             values = [None] * n
         columns[c] = pa.array(values, pa.bool_())
     columns["severity"] = pa.array(list(worst), pa.string())
+    columns["gripper_faults"] = pa.array(
+        [gripper_faults_of({c: details[c][i] for c in GRIPPER_FAULTS if flags[c][i]}) for i in range(n)]
+        if any(flags[c].any() for c in GRIPPER_FAULTS) else [[] for _ in range(n)],
+        pa.list_(pa.string()),
+    )
     columns["reasons"] = pa.array(reasons, pa.list_(pa.string()))
     for name in METRICS:
         if name in raw.column_names:

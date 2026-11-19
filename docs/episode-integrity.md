@@ -95,7 +95,7 @@ every root with a gripper channel.
 
 | check | rule | severity |
 |---|---|---|
-| `arm_stale` | an arm's joints exactly constant (spread 0) over the interior while its absolute action spreads > 0.01; or, real robots, every arm exactly constant while a sampled episode's first camera changes on ≥ half its frame pairs (> 2 grey levels, as `r4r.checks.frozen`). Constancy alone is not a fault: abc-130k's YAM arms read a parked joint exactly | invalid |
+| `arm_stale` | an arm's joints exactly constant (spread 0) over the interior while its absolute action spreads > 0.01 (an action that copies the state is no evidence); or, real robots, every arm exactly constant while a gripper channel moves (RoboMIND ur5e-real: the arm moves in the video); or, real robots, every arm exactly constant while a sampled episode's first camera changes on ≥ half its frame pairs (> 2 grey levels, as `r4r.checks.frozen`). Constancy alone is not a fault: abc-130k's parked YAM arms read exactly constant | invalid |
 | `state_held` | real robots: the longest run of exactly repeated state rows ≥ max(2 s, 3 × the root's median, 1.5 × its 90th percentile) | flag |
 | `jump` | a spike of a non-finger joint (a step faster than 10 rad/s or 3 m/s and the next step back to within a quarter of it) or a teleport (a step over π/2 rad or 0.25 m in one frame); fast steps alone are not faults (teleoperated YAM arms reach 25 rad/s with their action) | nan |
 | `jump_many` | spikes and teleports on more than 1 % of interior steps (and more than two) | invalid |

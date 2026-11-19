@@ -1168,6 +1168,14 @@ def rules(raw: pa.Table, base: dict[str, float], real: bool, ignore: Sequence[st
         const = col(name) == 0
         action = col(f"action_arm_spread/{arm}", np.nan)
         mark("arm_stale", const & (action > 0.01) & (not action_copied), f"{arm}: joints constant while commanded")
+    # real robots: every arm exactly constant while a gripper works (RoboMIND ur5e-real: 89 % of
+    # its episodes, the arm moving in the video); a parked arm's gripper does not move
+    spreads = [m for m in names if m.startswith("arm_spread/")]
+    grips = [m for m in names if m.startswith("gripper_spread/")]
+    if real and spreads and grips:
+        still = np.all([col(m) == 0 for m in spreads], axis=0)
+        working = np.any([col(m) > 0 for m in grips], axis=0)
+        mark("arm_stale", still & working, "every arm constant while a gripper moves")
     # held rows (real datasets: a state stream that stopped updating)
     if real and "repeat_run_s" in names:
         run = col("repeat_run_s", 0)

@@ -3254,7 +3254,14 @@ class Ik:
 
         from r4r.data.lerobot import _description, robot_record
         from r4r.data.priors import load_priors
-        from r4r.ik import arm_model, episode_states, ik_arms, solve_episodes, write_side_file
+        from r4r.ik import (
+            IkArm,
+            arm_model,
+            episode_states,
+            ik_arms,
+            solve_episodes,
+            write_side_file,
+        )
         from r4r.rago.ik import IkConfig
 
         torch.set_num_threads(self.threads)
@@ -3266,10 +3273,23 @@ class Ik:
         models = {name: arm_model(description, arm) for name, arm in arms.items()}
         config = IkConfig()
         paths = sorted((root / "data").glob("*/*.parquet"))
+
+        def seeds(path: Path, arm: IkArm) -> list[torch.Tensor] | None:
+            return None if arm.seed is None else episode_states(path, arm.seed[0])[1]
+
         if self.check:
             for name, arm in arms.items():
                 episodes, states = episode_states(paths[0], arm.feature)
-                solved = list(solve_episodes(models[name], arm, states[: self.check], config))
+                seed = seeds(paths[0], arm)
+                solved = list(
+                    solve_episodes(
+                        models[name],
+                        arm,
+                        states[: self.check],
+                        config,
+                        None if seed is None else seed[: self.check],
+                    )
+                )
                 errors = np.concatenate([e for _, e in solved])
                 joints = np.concatenate([j for j, _ in solved])
                 print(f"{name}: {len(solved)} episodes, {len(errors)} frames")
@@ -3300,7 +3320,7 @@ class Ik:
             episodes, lengths = None, None
             for name, arm in arms.items():
                 found, states = episode_states(path, arm.feature)
-                solved = list(solve_episodes(models[name], arm, states, config))
+                solved = list(solve_episodes(models[name], arm, states, config, seeds(path, arm)))
                 columns[f"ik.{name}"] = [j for j, _ in solved]
                 columns[f"ik.{name}.error"] = [e for _, e in solved]
                 episodes, lengths = found, [len(s) for s in states]

@@ -1853,3 +1853,31 @@ def session_poses(root: Path, camera: str, mates: str):  # noqa: ANN201
         return [seed_of(list(poses[group[0]])) for group in best]
 
     return lookup
+
+
+def apply_logs(root: Path, folder: Path) -> dict[str, int]:
+    """The stage's logs in `folder` (`setup-episode-silhouette-<camera>[-job<k>].jsonl`, an
+    `episodes` run's output) written into the episodes table of the priors in use: an
+    `episodes` job ships its shards and logs, not its priors copy, so what its stage fitted
+    and kept reaches the priors only this way (a later run then skips those episodes, and a
+    `copy_from` root reads them). Returns the rows written per camera."""
+
+    out: dict[str, int] = {}
+    prefix = "setup-episode-silhouette-"
+    for log in sorted(folder.glob(f"{prefix}*.jsonl")):
+        rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        for camera in sorted({r["camera"] for r in rows}):
+            mine = [r for r in rows if r["camera"] == camera]
+            write(root, camera, mine)
+            out[camera] = out.get(camera, 0) + len(mine)
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    from r4r.cli import dataset_root
+
+    if len(sys.argv) != 4 or sys.argv[1] != "logs":
+        raise SystemExit("python -m r4r.setup_episode_silhouette logs DATASET FOLDER")
+    print(json.dumps(apply_logs(dataset_root(sys.argv[2]), Path(sys.argv[3]))))

@@ -1044,9 +1044,18 @@ def _write_data(
     return _write_episodes(target, meta, limit), samples, worst
 
 
+# The route of an episode no shard holds: a run stopped before every shard was produced (a
+# partial export: `r4r produce --finalize only --partial`), written NaN and not valid
+NOT_PRODUCED = "not_produced"
+
+
+def not_produced(source: int) -> JsonObject:
+    return {"episode": source, "error": "not produced", "route": NOT_PRODUCED}
+
+
 def records_of(part: _Part | None, source: int) -> JsonObject:
     if part is None:
-        return {"episode": source, "error": "not reconstructed"}
+        return not_produced(source)
     return part.records[source]
 
 
@@ -1165,9 +1174,15 @@ def _quality(
     )
     out: JsonObject = {
         "r4r/source_episode_index": source,
-        "r4r/route": "failed" if "error" in record else record.get("route"),
+        "r4r/route": (
+            NOT_PRODUCED
+            if record.get("route") == NOT_PRODUCED
+            else "failed"
+            if "error" in record
+            else record.get("route")
+        ),
         "r4r/error": record.get("error"),
-        "r4r/valid": valid(checks),
+        "r4r/valid": False if record.get("route") == NOT_PRODUCED else valid(checks),
         "r4r/sync_rho": None if checks is None else checks.get("sync_rho"),
         "r4r/frozen": None if checks is None else checks.get("frozen"),
         "r4r/fit_flagged": bool(record.get("flagged", False)),

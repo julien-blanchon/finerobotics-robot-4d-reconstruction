@@ -204,6 +204,9 @@ It was perfect on dual-franka camera_left A/B/C and somewhat better on abc-640 s
   | wrist | 3 % | 10 of 16 | molmobot zed-mini, maniskill 256² wrist: 60–310 % too long | plausibility check only; leave the focal free in `r4r fit` |
 
   Other estimators: base ARROW 18 % (static); GeoCalib 43–61 %; MoGe-2 74 % (wrists).
+  DepthPro 2's focal estimator (`apple/DepthPro2-focal`) on 23 real cameras with recorded K:
+  +30 % median (6 within 10 %; wrists +20 to +51 %), pulled towards a ~60° view; no estimated
+  focal it disagreed with improved held-out clicks (`experiments/focal/DEPTHPRO.md`).
 
 ### Per-episode table: `priors/<family>/<dataset>.episodes.parquet`
 

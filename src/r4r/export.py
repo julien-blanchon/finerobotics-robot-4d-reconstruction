@@ -51,6 +51,7 @@ from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
     INTERNAL,
+    NOT_PRODUCED,
     QUANTILES,
     MergeConfig,
     _array,
@@ -73,6 +74,7 @@ from r4r.merge import (
     gripper_checked,
     integrity_gripper,
     mapping_groups,
+    not_produced,
     with_integrity,
     model_from_keys,
     record_keys,
@@ -257,20 +259,31 @@ class State:
 # -- 2. data files -----------------------------------------------------------------------
 
 
-def data_files(root: Path) -> list[tuple[int, int]]:
-    """The delivered data files (chunk, file) in order, from `meta/episodes`."""
+def data_files(root: Path, episodes: set[int] | None = None) -> list[tuple[int, int]]:
+    """The delivered data files (chunk, file) in order, from `meta/episodes`; with `episodes`,
+    only the files holding one of them."""
 
     found = set()
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
-        table = pq.read_table(path, columns=["data/chunk_index", "data/file_index"])
-        found |= set(
-            zip(
+        columns = ["episode_index", "data/chunk_index", "data/file_index"]
+        table = pq.read_table(path, columns=columns)
+        found |= {
+            (c, f)
+            for e, c, f in zip(
+                table["episode_index"].to_pylist(),
                 table["data/chunk_index"].to_pylist(),
                 table["data/file_index"].to_pylist(),
                 strict=True,
             )
-        )
+            if episodes is None or int(e) in episodes
+        }
     return sorted((int(c), int(f)) for c, f in found)
+
+
+def produced(reconstruction: Path) -> set[int]:
+    """The episodes the reconstruction's shards hold (the export index `context` wrote)."""
+
+    return {int(e) for e in pq.read_table(reconstruction / INDEX)["episode"].to_pylist()}
 
 
 class _Meta:
@@ -335,7 +348,7 @@ def export_file(
     if set(where) != set(spans):
         raise ValueError(f"{relative}: episodes differ from meta/episodes")
     meta = meta.take(pa.array([where[int(order[a])] for a in starts]))
-    extra, worst, counts = [], (0.0, 0.0), {"episodes": 0, "failed": 0}
+    extra, worst, counts = [], (0.0, 0.0), {"episodes": 0, "failed": 0, "not_produced": 0}
     out = dest / relative
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(f".{out.name}.partial")
@@ -348,7 +361,7 @@ def export_file(
             raise ValueError(f"episode {number}: {count} rows, length {row['length']}")
         base = source.slice(start, count)
         group, shard = state.shard_of.get(number, (None, None))
-        record: JsonObject = {"episode": number, "error": "not reconstructed"}
+        record: JsonObject = not_produced(number)
         ours = None
         if shard is not None:
             records, rows = state.shard(shard)
@@ -382,7 +395,7 @@ def export_file(
             counts.setdefault("refused", []).append(number)  # type: ignore[union-attr]
         if not values:
             params = _nan_params(model, robot)
-            counts["failed"] += 1
+            counts["not_produced" if record.get("route") == NOT_PRODUCED else "failed"] += 1
         stats: dict[str, object] = {}
         table = base
         for name, f in state.features.items():
@@ -491,7 +504,7 @@ def _replay_back(
     }
     worst, bad, most = (0.0, 0.0), {}, 0.0
     for row in pq.read_table(rows).to_pylist():
-        if row["r4r/route"] == "failed":
+        if row["r4r/route"] in ("failed", NOT_PRODUCED):  # NaN throughout
             continue
         robot = replay.description(state.robot_json, row.get("r4r/group"))
         urdf = state.urdf(robot["urdf"])
@@ -547,13 +560,20 @@ def _group(args: tuple[str, str, list[tuple[int, int]], str]) -> list[JsonObject
 
 
 def export_files(
-    root: Path, reconstruction: Path, dest: Path, part: str = "0/1", workers: int = 1
+    root: Path,
+    reconstruction: Path,
+    dest: Path,
+    part: str = "0/1",
+    workers: int = 1,
+    produced_only: bool = False,
 ) -> list[JsonObject]:
     """This part's data files (module doc), split over `workers` processes in contiguous
-    groups (each loads only its episodes' checks and shards); done files skipped."""
+    groups (each loads only its episodes' checks and shards); done files skipped.
+    `produced_only`: only the data files holding a produced episode (a pilot's export: its
+    other episodes `not_produced`; no `assemble` over the root follows)."""
 
     i, n = (int(v) for v in part.split("/"))
-    files = data_files(root)[i::n]
+    files = data_files(root, produced(reconstruction) if produced_only else None)[i::n]
     todo = [(c, f) for c, f in files if not (dest / PARTS / f"{part_name(c, f)}.json").exists()]
     print(f"part {part}: {len(files)} data files, {len(todo)} to export", flush=True)
     if not todo:
@@ -670,6 +690,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         tally.add(table)
     features = _features(state.info, state.layout)
     failed = sum(s["failed"] for s in summaries)
+    unproduced = sum(s.get("not_produced", 0) for s in summaries)
     refused = sorted(e for s in summaries for e in s.get("refused", []))
     checked = (max(s["check_m"] for s in summaries), max(s["check_rad"] for s in summaries))
     provenance = _provenance(root, total, failed, checked)
@@ -699,6 +720,9 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         "dataset": state.context["dataset"],
         "episodes": total,
         "failed": failed,
+        # episodes no shard holds (a partial export): NaN, `r4r/route` `not_produced`, not
+        # valid; left out of `failed` and of the valid shares
+        "not_produced": unproduced,
         # reconstructed episodes the export wrote NaN (replay off the reconstruction, or an
         # error): the reason is in each one's `r4r/error`
         "refused": len(refused),
@@ -764,8 +788,9 @@ class _Tally:
         valid = table["r4r/valid"].to_pylist()
         routes = table["r4r/route"].to_pylist()
         self.n += len(valid)
-        for v in valid:
-            self.valid["none" if v is None else str(bool(v)).lower()] += 1
+        for v, r in zip(valid, routes, strict=True):
+            if r != NOT_PRODUCED:  # a partial export's shares are of the produced episodes
+                self.valid["none" if v is None else str(bool(v)).lower()] += 1
         for r in routes:
             self.routes[str(r)] = self.routes.get(str(r), 0) + 1
         flagged = np.zeros(len(valid), bool)
@@ -837,6 +862,9 @@ def main() -> None:
     p.add_argument("dest", type=Path)
     p.add_argument("--part", default="0/1")
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument(
+        "--produced-only", action="store_true", help="only the data files of produced episodes"
+    )
     p = sub.add_parser("assemble")
     p.add_argument("dataset")
     p.add_argument("reconstruction", type=Path)
@@ -849,7 +877,7 @@ def main() -> None:
     if args.command == "context":
         print(json.dumps(context(root, recon))[:2000])
     elif args.command == "files":
-        export_files(root, recon, args.dest, args.part, args.workers)
+        export_files(root, recon, args.dest, args.part, args.workers, args.produced_only)
     else:
         assemble(root, recon, args.dest)
 

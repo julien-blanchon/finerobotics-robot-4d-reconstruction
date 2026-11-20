@@ -116,6 +116,9 @@ class RigEpisode[T: IntVar, NQ: IntVar]:
     intrinsics: dict[str, Tensor[[*Mat3x3]]] = field(default_factory=dict)
     # Known robot points seen by the cameras (camera index in the rig's names, timestep here)
     keypoints: Keypoints[int] | None = None
+    # Moving cameras whose mount turns within the episode: keyframes (timestep here, rotation
+    # vector rad, link frame), `CameraStream.turns` at this rig's stride
+    turns: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

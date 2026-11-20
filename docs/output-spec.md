@@ -134,7 +134,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | column | type | content |
 |---|---|---|
 | `r4r/source_episode_index` | int64 | the delivered episode (equal to `episode_index` unless a sample was exported) |
-| `r4r/route` | string | `fast` (held or recorded values), `light` (episode-scope unknowns solved on bursts of frames), `full` (whole rig), `failed` |
+| `r4r/route` | string | `fast` (held or recorded values), `light` (episode-scope unknowns solved on bursts of frames), `full` (whole rig), `failed`, `not_produced` (a partial export: the run stopped before this episode was produced; values NaN, `r4r/valid` false) |
 | `r4r/error` | string | why the episode failed (null otherwise) |
 | `r4r/valid` | bool | false: the state does not drive the video (`sync`), the arm state is frozen, or the integrity scan found a fault of severity `invalid`; true: sync and frozen ran and passed; null: not checked |
 | `r4r/sync_rho` | float64 | mean correlation of image change and state-predicted motion (`r4r check`) |
@@ -174,6 +174,7 @@ rule fired. Rules and error rates: [`docs/verification.md`](verification.md).
 | `r4r/joint_offsets` | [J] | per joint of `meta/robot.json` `joints` (same order): `δq` added after the map (rad or m) |
 | `r4r/camera/<cam>/link` | string | the URDF link the camera is rigid on (`world` for a static camera) |
 | `r4r/camera/<cam>/link_from_camera` | [7] | the camera in that link's frame (`x y z qx qy qz qw`, OpenCV axes); for `world`: its pose in the episode frame. NaN: not calibrated |
+| `r4r/camera/<cam>/link_turns` | [K][4] | only for cameras whose mount turns within an episode (deco50's head): keyframes `frame, rx, ry, rz` (frame index, rotation vector rad about the link's origin, link frame), `R_t` in "Kinematics"; empty: no turn |
 | `r4r/ee/<arm>/link_from_ee` | [7] | the end-effector frame in its link's frame (includes any per-episode turn) |
 | `r4r/ee/<arm>/shift` | [3] | a per-episode translation of the end effector in the episode frame (`r4r correct --arm-mode shift`), zeros when none; not applied to fingertips or the gripper |
 | `r4r/joint/<joint>/origin` | [7] | only for URDF joints whose origin r4r corrects per episode or setup (a re-placed arm base, a per-unit head): that joint's origin, replacing the URDF's |
@@ -298,7 +299,10 @@ For episode `e` with `T` frames, raw state `x` (`observation.state`, its own row
 7. **Poses.** `pose_t = B_t · base_from_link(q_t) · link_from_x`, `B_t` the link's floating
    base feature at `t` (identity under a fixed base); an end effector's position then moves by
    `r4r/ee/<arm>/shift`. Static cameras: `link_from_camera` is the
-   pose itself. Fingertips: `pose(link_t) · offset`. Gripper:
+   pose itself. A camera with `r4r/camera/<cam>/link_turns` (non-empty):
+   `pose_t = B_t · base_from_link(q_t) · R_t · link_from_camera`, `R_t` the rotation whose
+   rotation vector is each component of the keyframes' vectors interpolated linearly in the
+   frame index (held before the first and after the last keyframe). Fingertips: `pose(link_t) · offset`. Gripper:
    `max((p_a − p_b) · y_t − closed, 0)`, `y_t` the ee y-axis with the dataset's
    `link_from_ee`, `p_a`, `p_b` the pad points. Aperture: the gripper, or
    `‖p_thumb − p_index‖`.

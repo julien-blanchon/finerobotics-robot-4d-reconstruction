@@ -58,6 +58,9 @@ class CameraStream[T: IntVar, H: IntVar, W: IntVar]:
     # Recorded pose in this episode (OpenCV axes), if any: a static camera's pose in the base
     # frame, a moving camera's mount on its link
     pose: Tensor[[*Mat4x4]] | None = None
+    # A moving camera's mount turned within the episode: keyframes (frame at the dataset's
+    # rate, rotation vector rad, link frame) on top of `pose` (`EpisodeRecord.turns`)
+    turns: tuple[tuple[float, ...], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

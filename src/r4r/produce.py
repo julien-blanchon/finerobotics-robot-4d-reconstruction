@@ -331,6 +331,10 @@ class Produce:
     # Gather checks, flags and costs when done: `auto` when this process covers every shard,
     # `yes`, `no`, or `only` (gather, without running any step)
     finalize: Literal["auto", "yes", "no", "only"] = "auto"
+    # Finalize over the shards there are when some are missing (a run cancelled or cut before
+    # every shard): their episodes are left out, and the export writes them `not_produced`
+    # (NaN, not valid); without it a finalize with missing shards writes nothing
+    partial: bool = False
     # Print the resolved steps and the route counts, without running
     plan: bool = False
     # Steps left out of this run (e.g. `check frozen` to re-score clicks on the cameras alone);
@@ -378,7 +382,7 @@ class Produce:
             return
         if self.finalize in ("yes", "only") or (self.finalize == "auto" and workers == 1):
             for out, selection in parts:
-                finalize(root, _target(out, root), selection, self.shard_size, steps)
+                finalize(root, _target(out, root), selection, self.shard_size, steps, self.partial)
 
     def _selection(self, root: Path) -> list[int]:
         from r4r.data.lerobot import episode_count
@@ -989,10 +993,18 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         print(f"integrity: {type(error).__name__}: {error}")
 
 
-def finalize(root: Path, target: Path, selection: list[int], size: int, steps: Steps) -> None:
+def finalize(
+    root: Path,
+    target: Path,
+    selection: list[int],
+    size: int,
+    steps: Steps,
+    partial: bool = False,
+) -> None:
     """Gather the shards' checks (`checks.parquet`, which `r4r merge` reads), frozen flags,
     one flag row per episode (`flags.parquet`) and the measured cost (`production.json`). Says
-    which shards are missing instead when the run is not complete."""
+    which shards are missing instead when the run is not complete, unless `partial`: then over
+    the shards there are (their episodes only)."""
 
     import numpy as np
     import pyarrow as pa
@@ -1004,9 +1016,16 @@ def finalize(root: Path, target: Path, selection: list[int], size: int, steps: S
 
     expected = [shard_path(target, k) for k in shards(selection, size)]
     missing = [p.name for p in expected if not p.exists()]
-    if missing:
+    if missing and not partial:
         print(f"finalize: {len(missing)} of {len(expected)} shards missing ({missing[:5]} ...)")
         return
+    if missing:
+        expected = [p for p in expected if p.exists()]
+        selection = [int(r["episode"]) for p in expected for r in _episodes_of(p)]
+        print(f"finalize (partial): {len(expected)} shards, {len(selection)} episodes; "
+              f"{len(missing)} shards missing, their episodes not produced")  # fmt: skip
+        if not expected:
+            return
     # One check table, as `r4r check` writes it (sync, camera and frozen rows): `r4r merge`
     # reads it into `meta/r4r.json` and marks sync-flagged and frozen episodes not valid
     parts = sorted([*target.glob("checks-*.parquet"), *target.glob("frozen-*.parquet")])

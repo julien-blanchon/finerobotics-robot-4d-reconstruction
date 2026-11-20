@@ -302,6 +302,28 @@ def link_poses(
     return poses
 
 
+def turn_matrices(keys: object, count: int) -> np.ndarray:
+    """`[count, 4, 4]` rotations about a link's origin, from keyframes `[K, 4]` (frame, then a
+    rotation vector in rad, link frame): each component linear in time between keyframes,
+    held beyond the first and last (spec 'Kinematics', `link_turns`)."""
+
+    rows = [np.asarray(k, dtype=np.float64) for k in keys]  # type: ignore[union-attr]  # list or array
+    keys = np.asarray(rows, dtype=np.float64).reshape(-1, 4)
+    keys = keys[np.argsort(keys[:, 0], kind="stable")]
+    t = np.arange(count, dtype=np.float64)
+    v = np.stack([np.interp(t, keys[:, 0], keys[:, k]) for k in (1, 2, 3)], 1)
+    angle = np.linalg.norm(v, axis=1)
+    axis = v / np.where(angle > 1e-12, angle, 1.0)[:, None]
+    x, y, z = axis[:, 0], axis[:, 1], axis[:, 2]
+    k = np.zeros((count, 3, 3))
+    k[:, 0, 1], k[:, 0, 2], k[:, 1, 0] = -z, y, z
+    k[:, 1, 2], k[:, 2, 0], k[:, 2, 1] = -x, -y, x
+    s, c = np.sin(angle)[:, None, None], (1 - np.cos(angle))[:, None, None]
+    out = np.broadcast_to(np.eye(4), (count, 4, 4)).copy()
+    out[:, :3, :3] = np.eye(3) + s * k + c * (k @ k)
+    return out
+
+
 def episode_values(
     robot: dict, episode: dict, columns: dict[str, np.ndarray], urdf: list[Joint]
 ) -> dict[str, np.ndarray]:
@@ -324,7 +346,13 @@ def episode_values(
     for cam in robot["cameras"]:
         link = episode[f"r4r/camera/{cam}/link"]
         mount = pose_matrix(np.asarray(episode[f"r4r/camera/{cam}/link_from_camera"], np.float64))
-        at = np.broadcast_to(mount, (count, 4, 4)) if link == WORLD else poses[link] @ mount
+        turns = episode.get(f"r4r/camera/{cam}/link_turns")
+        if link == WORLD:
+            at = np.broadcast_to(mount, (count, 4, 4))
+        elif turns is not None and len(turns):  # a mount turned within the episode
+            at = poses[link] @ turn_matrices(turns, count) @ mount
+        else:
+            at = poses[link] @ mount
         out[f"observation.camera.{cam}.pose"] = pose_vector(at)
     for arm, e in robot["effectors"].items():
         link = poses[e["link"]]
@@ -496,7 +524,7 @@ def main(argv: list[str]) -> None:
     )
     worst: dict[str, list[float]] = {}
     for index in chosen:
-        if replay.episodes[index].get("r4r/route") == "failed":
+        if replay.episodes[index].get("r4r/route") in ("failed", "not_produced"):
             continue  # NaN throughout: nothing to replay
         for name, (d, r) in replay.check(index).items():
             w = worst.setdefault(name, [0.0, 0.0])

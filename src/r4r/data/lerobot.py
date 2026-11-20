@@ -251,7 +251,9 @@ def load_episode(
             x, y, z, *q = record.poses[name]
             rotation = se3.quaternion_to_matrix(torch.tensor(q, dtype=torch.float64))
             position = torch.tensor([x, y, z], dtype=torch.float64)
-            stream = replace(stream, pose=se3.from_rotation_translation(rotation, position))
+            # a moving camera's turns within the episode (keyframes), none when not recorded
+            pose = se3.from_rotation_translation(rotation, position)
+            stream = replace(stream, pose=pose, turns=record.turns.get(name, ()))
         elif prior.pose is not None and prior.pose.layout == "record":
             # The episode's first row: JSON text, or x, y, z, qw, qx, qy, qz
             text = cast("list[str]", every[prior.pose.column])[0]

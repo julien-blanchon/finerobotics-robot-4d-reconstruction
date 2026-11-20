@@ -119,11 +119,20 @@ def held_poses[T: IntVar](
     robot: Robot[int, int, int], episode: RigEpisode[T, int], names: tuple[str, ...]
 ) -> Tensor[[int, T, *Mat4x4]]:
     """Each camera's `world_from_camera` at every timestep with every value held (the episode
-    takes the fast path, `r4r.plan`): `W_b(q_t) · body_from_camera` (`held_mounts`)."""
+    takes the fast path, `r4r.plan`): `W_b(q_t) · body_from_camera` (`held_mounts`), or
+    `W_b(q_t) · R_t · body_from_camera` for a camera with keyframed turns (`RigEpisode.turns`)."""
+
+    from r4r.replay import turn_matrices
 
     world = moved_kinematics(robot, episode)
     bodies = [robot.camera_body[robot.camera(n)] for n in names]
-    return rearrange(world[:, bodies] @ held_mounts(robot, episode, names), "t c i j -> c t i j")
+    mounts = held_mounts(robot, episode, names)
+    poses = rearrange(world[:, bodies] @ mounts, "t c i j -> c t i j")
+    for c, name in enumerate(names):  # a mount turned within the episode (keyframes)
+        if episode.turns.get(name):
+            turn = torch.as_tensor(turn_matrices(episode.turns[name], len(world))).to(mounts)
+            poses[c] = world[:, bodies[c]] @ turn @ mounts[c]
+    return poses
 
 
 def keyframe_episode[C: IntVar, T: IntVar](

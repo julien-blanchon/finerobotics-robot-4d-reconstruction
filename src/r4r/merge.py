@@ -559,7 +559,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         feature_name, column = spans[int(m["column"])]
         entry = {"joint": m["joint"], "feature": feature_name, "index": column}
         entry |= {"sign": float(m["sign"]), "from": m["from"], "to": m["to"]}
-        entry |= {"clip": m.get("clip"), "play": m.get("play")}
+        entry |= {"clip": m.get("clip"), "play": m.get("play"), "period": m.get("period")}
         joints.append(entry)
     listed = {j["joint"] for j in joints}
     extra = sorted(set(keys["offsets"]) - listed - chain)

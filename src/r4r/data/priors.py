@@ -41,7 +41,9 @@ of corrected `from_timestamp`s for episodes whose video segment the delivery mis
 (`r4r video-order`, `r4r.data.video_order`).
 `description` replaces the delivered robot description by a corrected one kept under
 `priors/` (fixes to the URDF/MJCF itself: wrong joints, frames, meshes). `joints` add or
-replace (by URDF joint name) entries of the state mapping; `removed_joints`
+replace (by URDF joint name) entries of the state mapping (a joint's `period`, in frames,
+marks its column as a low-rate signal repeated at the frame rate: the loader and the replayer
+interpolate it between its samples, `r4r.replay.resampled`); `removed_joints`
 drops wrong ones; `state_shift` fixes a video/joint-state offset (frame t's state is taken from
 t + shift; `r4r fit --shifts` measures it). A camera's `position` and `orientation` (quaternion
 w, x, y, z of its OpenCV axes) are in the frame of `link` (moving) or of the robot base
@@ -1044,6 +1046,7 @@ def _joint_maps(raw: list[JsonObject], where: str) -> tuple[JointMap, ...]:
             tuple(j["to"]) if j.get("to") else None,
             tuple(j["clip"]) if j.get("clip") else None,
             float(j["play"]) if j.get("play") else None,
+            float(j["period"]) if j.get("period") else None,
         )
         for j in (_checked(j, JOINT_KEYS, where) for j in raw)
     )
@@ -1064,7 +1067,7 @@ def _keys(cls: type) -> frozenset[str]:
 
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
-JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play"})
+JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play", "period"})
 STATION_KEYS = frozenset(
     {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry", "base_pose"}
 )

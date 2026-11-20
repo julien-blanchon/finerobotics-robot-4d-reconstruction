@@ -213,6 +213,65 @@ def _backlash(value: np.ndarray, play: float) -> np.ndarray:
     return out
 
 
+def resampled(value: np.ndarray, period: float) -> np.ndarray:
+    """A low-rate channel repeated at the frame rate, interpolated between its samples.
+
+    The samples are the frames where the value changes (each at the frame it first appears),
+    plus the first frame. A gap longer than `1.5 · period` frames is a still channel: it gets
+    one more sample `period` frames before the next change, holding the old value, so the
+    motion starts one update before it shows. Between samples the curve is monotone cubic
+    (Fritsch–Carlson PCHIP: no overshoot past either sample, flat at a held one); after the
+    last sample the value holds. `value` `[T]`, `period` in frames (priors joint `period`).
+
+    Ref: Fritsch & Carlson, SIAM J. Numer. Anal. 17(2), 1980
+    """
+
+    count = len(value)
+    if count < 3 or not np.isfinite(value).all():
+        return value
+    knots = [0, *(np.flatnonzero(value[1:] != value[:-1]) + 1).tolist()]
+    if len(knots) == 1:
+        return value
+    step = max(1, round(period))
+    frames: list[int] = []
+    for a, b in zip(knots, [*knots[1:], None], strict=True):
+        frames.append(a)
+        if b is not None and b - a > 1.5 * period:
+            frames.append(b - step)
+    x = np.asarray(frames, np.float64)
+    y = value[np.asarray(frames)].astype(np.float64)  # an added sample holds the old value
+    h = np.diff(x)
+    slope = np.diff(y) / h
+    m = np.zeros_like(y)
+    # Interior: weighted harmonic mean of the neighbouring slopes, 0 at an extremum
+    same = slope[:-1] * slope[1:] > 0
+    w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = (w1 + w2) / (w1 / slope[:-1] + w2 / slope[1:])
+    m[1:-1] = np.where(same, mean, 0.0)
+    # Ends: the shape-preserving three-point formula (SciPy's); the slope with one segment
+    two = len(h) > 1
+    for end, near, far in ((0, 0, 1 if two else 0), (-1, -1, -2 if two else -1)):
+        d0, d1, h0, h1 = slope[near], slope[far], h[near], h[far]
+        edge = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        if np.sign(edge) != np.sign(d0):
+            edge = 0.0
+        elif np.sign(d0) != np.sign(d1) and abs(edge) > 3 * abs(d0):
+            edge = 3 * d0
+        m[end] = edge
+    # Cubic Hermite between samples, held after the last
+    t = np.arange(count, dtype=np.float64)
+    out = value.astype(np.float64).copy()
+    inside = t < x[-1]
+    k = np.clip(np.searchsorted(x, t[inside], side="right") - 1, 0, len(h) - 1)
+    s = (t[inside] - x[k]) / h[k]
+    # Hermite basis written so a held span (equal samples, zero slopes) stays exactly flat
+    h10, h01, h11 = s * (1 - s) ** 2, s**2 * (3 - 2 * s), s**2 * (s - 1)
+    out[inside] = y[k] + h01 * (y[k + 1] - y[k]) + h[k] * (h10 * m[k] + h11 * m[k + 1])
+    out[~inside] = y[-1]
+    return out
+
+
 def _shifted(value: np.ndarray, shift: float) -> np.ndarray:
     """`q(t + δt)`, linear between frames, clamped to the episode."""
 
@@ -239,10 +298,10 @@ def joint_positions(
         if j.get("feature") is None:
             value = np.zeros(count)
         else:
-            value = (
-                j["sign"]
-                * np.asarray(columns[j["feature"]], np.float64).reshape(count, -1)[rows, j["index"]]
-            )
+            raw = np.asarray(columns[j["feature"]], np.float64).reshape(count, -1)[:, j["index"]]
+            if j.get("period"):
+                raw = resampled(raw, j["period"])
+            value = j["sign"] * raw[rows]
             if j.get("from") is not None and j.get("to") is not None:
                 (s0, s1), (t0, t1) = j["from"], j["to"]
                 value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)

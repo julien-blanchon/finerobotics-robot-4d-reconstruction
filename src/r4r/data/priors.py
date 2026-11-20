@@ -1395,6 +1395,9 @@ class EpisodeRecord:
     # This episode's video/joint time offset (`time_offset` column, frames at the dataset's
     # rate), added to the priors' `kinematics.time_offset` (e.g. a lag measured per session)
     time_offset: float = 0.0
+    # Why the episode is written not valid (`offset_invalid` column, e.g. its per-episode arm
+    # offsets were not applied: `r4r.arm_offsets`), None: no such reason
+    invalid: str | None = None
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1449,6 +1452,7 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         episode_joint_offsets(rows),
         episode_body_corrections(rows),
         next((float(r["time_offset"]) for r in rows if r.get("time_offset") is not None), 0.0),
+        next((str(r["offset_invalid"]) for r in rows if r.get("offset_invalid")), None),
     )
 
 

@@ -1395,6 +1395,9 @@ class EpisodeRecord:
     # This episode's video/joint time offset (`time_offset` column, frames at the dataset's
     # rate), added to the priors' `kinematics.time_offset` (e.g. a lag measured per session)
     time_offset: float = 0.0
+    # Why the episode is written not valid (`offset_invalid` column, e.g. its per-episode arm
+    # offsets were not applied: `r4r.arm_offsets`), None: no such reason
+    invalid: str | None = None
     # Moving cameras whose mount turns within the episode (`turns` column, on the camera's row
     # with its pose): keyframes (frame at the dataset's rate, rotation vector in rad about the
     # link's origin), interpolated linearly: mount_t = R(t) · mount (`r4r.replay.turn_matrices`)
@@ -1454,6 +1457,7 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         episode_joint_offsets(rows),
         episode_body_corrections(rows),
         next((float(r["time_offset"]) for r in rows if r.get("time_offset") is not None), 0.0),
+        next((str(r["offset_invalid"]) for r in rows if r.get("offset_invalid")), None),
         {
             r["camera"]: tuple(
                 tuple(float(v) for v in r["turns"][i : i + 4]) for i in range(0, len(r["turns"]), 4)

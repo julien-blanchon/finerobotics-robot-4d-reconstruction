@@ -1196,7 +1196,11 @@ def _quality(
             else record.get("route")
         ),
         "r4r/error": record.get("error"),
-        "r4r/valid": False if record.get("route") == NOT_PRODUCED else valid(checks),
+        "r4r/valid": (
+            False
+            if record.get("route") == NOT_PRODUCED or record.get("invalid")
+            else valid(checks)
+        ),
         "r4r/sync_rho": None if checks is None else checks.get("sync_rho"),
         "r4r/frozen": None if checks is None else checks.get("frozen"),
         "r4r/fit_flagged": bool(record.get("flagged", False)),

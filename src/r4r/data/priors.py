@@ -114,6 +114,14 @@ every command (`r4r.rago.kinematics.corrected_qpos`). `joint_time_offsets` (`{"^
 joints only, on top of `time_offset` and an episode's own (e.g. hand joints whose state is the
 command, ahead of the real fingers).
 
+`record_offsets` fits joints the state does not record, per episode, from the episode's recorded
+end-effector poses (`ee_record`, every arm): `{"joints": ["idx01_body_joint1",
+"idx02_body_joint2"], "max_mm": 1.0, "max_deg": 0.1}` (`r4r.data.recorded.record_offsets`).
+Each episode's offsets are added to `kinematics.offsets` at load time, like an episodes table's
+`offset.<joint>`; an episode whose records the fitted chain misses by more than `max_mm` /
+`max_deg` (median) does not load (genie-1: the sim parks the unrecorded body lift and pitch in
+one of two poses per episode).
+
 `floating` drives floating chains with recorded 6-DoF poses (handheld UMI grippers: the
 tracked device is a body on six joints, slides along x, y, z then hinges about z, y, x of the
 record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orientation":
@@ -463,6 +471,17 @@ class KinematicsPrior:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordOffsets:
+    """Joints the state does not record, fitted per episode from its recorded end-effector
+    poses (`ee_record`), and the largest median residual (mm, deg) at which the fit is used."""
+
+    joints: tuple[str, ...]
+    max_mm: float = 1.0
+    max_deg: float = 0.1
+    frames: int = 24  # inner frames of the episode used, evenly spread
+
+
+@dataclass(frozen=True, slots=True)
 class ActuationColumn:
     """Where a suction cup's or a tool's actuation is recorded: `feature`, column `index`."""
 
@@ -516,6 +535,8 @@ class DatasetPriors:
     # Recorded end-effector poses of a dataset with joint states, checked against forward
     # kinematics by `r4r fkcheck` (`r4r.fkcheck`): per arm, the `ik` fields without the chain
     ee_record: dict[str, JsonObject] = field(default_factory=dict)
+    # Joints fitted per episode from the `ee_record` poses (module doc)
+    record_offsets: RecordOffsets | None = None
     # Recorded 6-DoF poses appended to the state as floating-chain joints (module doc)
     floating: tuple[FloatingPose, ...] = ()
     # Kinematic refinement in `r4r rig` (absent: held)
@@ -983,6 +1004,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         gripper_recovery=raw.get("gripper_recovery"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
+        record_offsets=_record_offsets(raw.get("record_offsets"), raw, str(path)),
         floating=tuple(
             FloatingPose(
                 f["feature"],
@@ -1098,6 +1120,20 @@ def _kinematics(raw: JsonObject | None, where: str) -> KinematicsPrior | None:
         {str(k): float(v) for k, v in raw.get("offsets", {}).items()},
         float(raw.get("time_offset", 0.0)),
         {str(k): float(v) for k, v in raw.get("joint_time_offsets", {}).items()},
+    )
+
+
+def _record_offsets(raw: JsonObject | None, top: JsonObject, where: str) -> RecordOffsets | None:
+    if raw is None:
+        return None
+    _checked(raw, _keys(RecordOffsets), f"{where}: record_offsets")
+    if not top.get("ee_record"):
+        raise ValueError(f"{where}: record_offsets needs an `ee_record` block")
+    return RecordOffsets(
+        tuple(raw["joints"]),
+        float(raw.get("max_mm", 1.0)),
+        float(raw.get("max_deg", 0.1)),
+        int(raw.get("frames", 24)),
     )
 
 

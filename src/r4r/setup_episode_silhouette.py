@@ -432,9 +432,37 @@ def mask_setups(
     work = context.target / f".setup-episode-silhouette-{o.camera}-masks"
     masks = work / "masks" if context.masks is None else context.masks / o.camera
     masks.mkdir(parents=True, exist_ok=True)
+    release_gpu()  # this worker's fit cache, while SAM 3 loads beside it
     segment_masks(context, o, chosen, masks, work)
     print(f"episode_silhouette {o.camera}: {len(chosen)} episodes masked for the setups")
     shutil.rmtree(work, ignore_errors=True)
+
+
+def nearest_index(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """`torch.cdist(a, b).argmin(-1)`, the same indices faster: the squared distances of cdist's
+    matrix-product path (`_euclidean_dist`: [-2a, |a|², 1] · [b, 1, |b|²]ᵀ, clamped at 0)
+    without its square root (13 % of a CPU fit), and `min(-1).indices` (first minimum, as
+    `argmin`) for `argmin` (6x faster on CPU; the argmin was 37 % of a fit)."""
+
+    import torch
+
+    a_norm = a.pow(2).sum(-1, keepdim=True)
+    b_norm = b.pow(2).sum(-1, keepdim=True)
+    left = torch.cat([a.mul(-2), a_norm, torch.ones_like(a_norm)], -1)
+    right = torch.cat([b, torch.ones_like(b_norm), b_norm], -1)
+    return left.matmul(right.mT).clamp_min_(0).min(-1).indices
+
+
+def release_gpu() -> None:
+    """Free this process's cached CUDA memory (the fits' tensors) before a SAM 3 process starts
+    on the same GPU: two workers' fit caches (~4.2 GB each) beside two SAM 3 processes (~7 GB)
+    filled an A10G's 22 GB and `r4r segment` failed (out of memory) on its batch."""
+
+    import sys
+
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
 
 
 def segment_masks(
@@ -563,6 +591,7 @@ def verify_batch(
         if frames:
             chosen[f"v{e}"] = {str(e): frames}
     began = time.perf_counter()
+    release_gpu()  # this worker's fit cache, while SAM 3 loads beside it
     segment_masks(context, o, chosen, masks, work)
     mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
     rows: list[dict] = []
@@ -1024,6 +1053,7 @@ def mask_batch(
         if frames:
             chosen[f"e{e}"] = {str(e): frames}
     began = time.perf_counter()
+    release_gpu()  # this worker's fit cache, while SAM 3 loads beside it
     segment_masks(context, o, chosen, masks, work)
     mask_s = (time.perf_counter() - began) / max(len(chosen), 1)
     out = {}
@@ -1416,7 +1446,7 @@ class Fitter:
         # gradient is its argument's): the distance search's backward was a third of the fit
         if which is None:
             with torch.no_grad():
-                which = torch.cdist(mask, drawn.detach()).argmin(-1)
+                which = nearest_index(mask, drawn.detach())
         nearest = torch.gather(drawn, 2, which[..., None].expand(-1, -1, -1, 2))
         near = (mask - nearest).norm(dim=-1)
         known = ~pixels[None, ..., 0].isnan()

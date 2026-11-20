@@ -962,11 +962,12 @@ def run_batch(context: SetupContext, o: Options, episodes: list[int]) -> list[di
         if e not in found:
             continue  # untried: a later run tries it again
         began = time.perf_counter()
-        fit = fitter_for(context, o, fitters, e).fit(e, found[e])
+        fitter = fitter_for(context, o, fitters, e)
+        fit = fitter.fit(e, found[e])
         kept = fit["loss"] <= o.gate_loss
         gate = f"loss <= {o.gate_loss}"
         if o.mates_px > 0:
-            near = session_match(fitters[group], e, sorted(frames_masks), fit["pose"])
+            near = session_match(fitter, e, sorted(found[e]), fit["pose"])
             fit["mate_px"] = None if near is None else round(near[0], 2)
             kept = kept and near is not None and near[0] <= o.mates_px
             gate += f", a session record within {o.mates_px} px (written)"

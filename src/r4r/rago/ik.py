@@ -40,6 +40,10 @@ if TYPE_CHECKING:
     from .robot import Robot
 
 
+# Weighted error (m) under which a frame counts as on its target (choosing between starts)
+SOLVED = 1e-4
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IkConfig:
     """Solver settings: rotation weight (m/rad), damping, null-space gain, iterations for an
@@ -95,43 +99,77 @@ def solve_ik[B: IntVar, T: IntVar, J: IntVar](
     lengths: Tensor[[B]],
     config: IkConfig,
     qpos: Tensor[[int]] | None = None,
+    seed: Tensor[[B, T, J]] | None = None,
 ) -> IkSolution[B, T, J]:
     """Joint trajectories of `chain` putting its tool frame on `world_from_target` (frames
-    `t ≥ lengths[b]` ignored). Joints off the chain stay at `qpos` (default zeros)."""
+    `t ≥ lengths[b]` ignored). Joints off the chain stay at `qpos` (default zeros).
+
+    `seed`, per frame, replaces the rest pose: the first frame starts from it and the null-space
+    pull goes to the frame's own seed (a commanded joint state close to the actual one, so the
+    redundancy and the branch follow the command)."""
 
     batch, frames = world_from_target.shape[:2]
     base = robot.joint_reference.new_zeros(robot.nq) if qpos is None else qpos
-    q = chain.rest.expand(batch, -1).clone()
+    rest = chain.rest.expand(batch, frames, -1) if seed is None else seed
+    q = rest[:, 0].clone()
     out = q.new_zeros(batch, frames, len(chain.joints))
     position_error = q.new_zeros(batch, frames)
     rotation_error = q.new_zeros(batch, frames)
     for t in range(frames):
         active = (t < lengths)[:, None]
         steps = config.first_iterations if t == 0 else config.iterations
-        for i in range(steps):
-            target = world_from_target[:, t]
-            error, jacobian = _error_jacobian(robot, chain, base, q, target, config)
-            # The last iterations only meet the target (the pull would hold it back a little)
-            gain = config.null_gain if i < steps - config.polish else 0.0
-            q = torch.where(active, _step(q, error, jacobian, chain, config, gain), q)
-        # Frames still off the target (a long move between frames) get more iterations, each
-        # until its error stops shrinking (an unreachable frame must not hold the batch)
-        moving = active
-        previous = torch.full_like(q[:, :1], torch.inf)
-        for _ in range(config.extra_iterations):
-            target = world_from_target[:, t]
-            error, jacobian = _error_jacobian(robot, chain, base, q, target, config)
-            size = error.norm(dim=1, keepdim=True)
-            moving = moving & (size > config.tolerance) & (size < (1 - config.stall) * previous)
-            if not moving.any():
-                break
-            previous = size
-            q = torch.where(moving, _step(q, error, jacobian, chain, config, 0.0), q)
-        error, _ = _error_jacobian(robot, chain, base, q, world_from_target[:, t], config)
+        target = world_from_target[:, t]
+        q, error = _frame(robot, chain, base, q, target, rest[:, t], active, steps, config)
+        if seed is not None and t > 0:
+            # Also from the frame's seed: the warm start can stall at a wrist singularity
+            # (two axes aligned) that the seed's branch passes. The one nearer the target wins;
+            # when both meet it (a wrist flip reaches the same pose), the one nearer the seed
+            again, other = _frame(
+                robot, chain, base, rest[:, t].clone(), target, rest[:, t], active, steps, config
+            )
+            size, other_size = error.norm(dim=1), other.norm(dim=1)
+            met = (size < SOLVED) & (other_size < SOLVED)
+            nearer = (again - rest[:, t]).abs().amax(1) < (q - rest[:, t]).abs().amax(1)
+            better = torch.where(met, nearer, other_size < size - SOLVED)[:, None]
+            q, error = torch.where(better, again, q), torch.where(better, other, error)
         out[:, t] = q
         position_error[:, t] = error[:, :3].norm(dim=1)
         rotation_error[:, t] = error[:, 3:].norm(dim=1) / config.rotation_weight
     return IkSolution(out, position_error, rotation_error)
+
+
+def _frame[B: IntVar, J: IntVar](
+    robot: Robot[int, int, int],
+    chain: Chain[J],
+    base: Tensor[[int]],
+    q: Tensor[[B, J]],
+    target: Tensor[[B, *Mat4x4]],
+    rest: Tensor[[B, J]],
+    active: Tensor[[B, 1]],
+    steps: int,
+    config: IkConfig,
+) -> tuple[Tensor[[B, J]], Tensor[[B, 6]]]:
+    """One frame's iterations from `q`: the joints and their remaining weighted error."""
+
+    for i in range(steps):
+        error, jacobian = _error_jacobian(robot, chain, base, q, target, config)
+        # The last iterations only meet the target (the pull would hold it back a little)
+        gain = config.null_gain if i < steps - config.polish else 0.0
+        q = torch.where(active, _step(q, error, jacobian, chain, rest, config, gain), q)
+    # Frames still off the target (a long move between frames) get more iterations, each
+    # until its error stops shrinking (an unreachable frame must not hold the batch)
+    moving = active
+    previous = torch.full_like(q[:, :1], torch.inf)
+    for _ in range(config.extra_iterations):
+        error, jacobian = _error_jacobian(robot, chain, base, q, target, config)
+        size = error.norm(dim=1, keepdim=True)
+        moving = moving & (size > config.tolerance) & (size < (1 - config.stall) * previous)
+        if not moving.any():
+            break
+        previous = size
+        q = torch.where(moving, _step(q, error, jacobian, chain, rest, config, 0.0), q)
+    error, _ = _error_jacobian(robot, chain, base, q, target, config)
+    return q, error
 
 
 def tool_poses[T: IntVar, J: IntVar](
@@ -236,10 +274,11 @@ def _step[B: IntVar, J: IntVar](
     error: Tensor[[B, 6]],
     jacobian: Tensor[[B, 6, J]],
     chain: Chain[J],
+    rest: Tensor[[B, J]],
     config: IkConfig,
     gain: float,
 ) -> Tensor[[B, J]]:
-    """One damped least-squares step with the null-space pull toward the rest pose."""
+    """One damped least-squares step with the null-space pull toward `rest`."""
 
     eye = torch.eye(6, dtype=q.dtype, device=q.device)
     inverse = jacobian.transpose(1, 2) @ torch.linalg.inv(
@@ -247,7 +286,7 @@ def _step[B: IntVar, J: IntVar](
     )
     task = (inverse @ error[..., None])[..., 0]
     null = torch.eye(q.shape[1], dtype=q.dtype, device=q.device) - inverse @ jacobian
-    pull = (null @ (gain * (chain.rest - q))[..., None])[..., 0]
+    pull = (null @ (gain * (rest - q))[..., None])[..., 0]
     step = task + pull
     step = step * (config.max_step / step.abs().amax(1, keepdim=True).clamp(min=config.max_step))
     return torch.minimum(torch.maximum(q + step, chain.lower), chain.upper)

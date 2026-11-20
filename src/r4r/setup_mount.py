@@ -28,8 +28,9 @@ recorded pitch does not follow the real head), one dataset mount does not fit. P
    `turns`, `Options.turns`; `margin` 0 spreads the masked frames up to `EDGE` frames from
    either end, since the mount is held beyond the first and last keyframe); with
    `stereo_deg`, the stereo partner's own masks fitted alone, its correction within that of
-   the camera's; with `tip_px`, an along-arm gate: at each keyframe the masks' far end along
-   the drawn forearm against the drawn hand's (forearm silhouettes leave that direction
+   the camera's; with `tip_px`, an along-arm gate: at each keyframe (without turns, at each
+   masked frame on the episode's one mount) the masks' far end along the drawn forearm against
+   the drawn hand's (the bodies matching `hand`; forearm silhouettes leave that direction
    free); with `check_px`, `r4r check`'s estimate (`check`: `camera`, or
    `motion`, the motion shift alone: on a head view of an aligned robot the edge shift can latch
    onto scene edges) on the episode reconstructed with the new mount (the episode's one mount,
@@ -135,7 +136,8 @@ class Options:
     # valley at different places (deco50: misses ~45 px along the forearm passed every other
     # gate). 0: off
     stereo_deg: float = 0.0
-    # Along-arm gate (with `turns`): at each keyframe, per arm whose drawn hand is inside the
+    # Along-arm gate: at each keyframe (with `turns`; else at each masked frame, on the
+    # episode's one mount), per arm whose drawn hand (the bodies matching `hand`) is inside the
     # image, the mask's extent along the drawn forearm's axis (its far end, `TIP_Q`) minus the
     # drawn hand's, less the masks' usual overreach `tip_bias` (px at 512 wide); the episode is
     # kept only when the median offset over those arm-frames is within `tip_px` and at most
@@ -145,6 +147,9 @@ class Options:
     tip_bias: float = 0.0
     tip_far: float = 30.0
     tip_share: float = 1.0
+    # Regular expression over body names: the hand's bodies of the along-arm gate (deco50's
+    # `L_` / `R_` hands; Galbot: `_gripper_`)
+    hand: str = r"^[LR]_"
     check_px: float = 0.0
     # Which `r4r check` estimate the gate reads: `camera` (motion shift when its evidence holds,
     # else the edge shift) or `motion` (the motion shift alone). On a head view of an aligned
@@ -395,7 +400,7 @@ class MountFitter:
                 else -1
             )
             side += [arm] * len(pts)
-            hand += [bool(re.match(r"^[LR]_", name))] * len(pts)
+            hand += [bool(re.search(o.hand, name))] * len(pts)
         self.side, self.hand = np.asarray(side), np.asarray(hand)
         for i, name in enumerate(o.cameras):
             p = priors[name]
@@ -575,6 +580,9 @@ class MountFitter:
                         + [round(float(v), 6) for v in relative]
                     )
             kept = kept and len(keys) >= o.min_turns * len(runs)
+        elif o.tip_px > 0:  # one mount: every masked frame judged at the episode's fit
+            for i, f in enumerate(frames):
+                tips += self.tips(points[i], masks[f], full.rotation)
         tip = along_arm(tips, o) if o.tip_px > 0 else {}
         kept = kept and (o.tip_px <= 0 or (tip["median"] <= o.tip_px and tip["far"] <= o.tip_share))
         poses = {n: self.mount(n, full) for n in o.cameras}

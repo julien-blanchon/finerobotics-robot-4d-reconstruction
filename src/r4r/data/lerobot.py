@@ -94,7 +94,12 @@ def _root(root: Path) -> _Root:
     priors = load_priors(root)
     if not (root / "meta" / "robot.json").exists() and not priors.description:
         raise ValueError(f"{root}: no meta/robot.json, so the priors must give a description")
-    tables = LeRobotTables(root, side=priors.side_directory, starts=priors.video_starts_path)
+    tables = LeRobotTables(
+        root,
+        side=priors.side_directory,
+        starts=priors.video_starts_path,
+        recovery=priors.gripper_recovery_config,
+    )
     return _Root(tables, robot, priors)
 
 
@@ -213,6 +218,7 @@ def load_episode(
     feature = priors.state_feature or _state_feature(robot)
     every = tables.rows(episode, _needed(keys, feature, priors, record))
     timestamps = cast("Tensor", every["timestamp"])[::stride].tolist()
+    priors = _with_record_offsets(root, robot, priors, every, feature)
 
     links = {c["key"]: c["urdf_link"] for c in robot.get("cameras", [])}
     files = tables.files(episode) if decode is None or decode else None
@@ -282,6 +288,31 @@ def load_episode(
     )
 
 
+def _with_record_offsets(
+    root: Path,
+    robot: JsonObject,
+    priors: DatasetPriors,
+    every: Mapping[str, Column],
+    feature: str | tuple[str, ...],
+) -> DatasetPriors:
+    """`priors` with the episode's offsets of the joints its recorded end-effector poses give
+    (priors `record_offsets`, `r4r.data.recorded.record_offsets`); unchanged without them."""
+
+    if priors.record_offsets is None:
+        return priors
+    from .recorded import record_offsets
+
+    tensors = cast("Mapping[str, Tensor]", {k: v for k, v in every.items() if torch.is_tensor(v)})
+    fitted = record_offsets(
+        tensors,
+        _columns(tensors, feature),
+        priors.joint_map(_joints(robot, priors.replaced)),
+        _description(root, robot, priors),
+        priors,
+    )
+    return priors.with_joint_offsets(fitted)
+
+
 def _world_cameras(
     cameras: list[CameraStream[int, int, int]],
     every: Mapping[str, Column],
@@ -310,8 +341,15 @@ def _world_cameras(
         offsets = {
             c.name: c.prior.pose.offset for c in cameras if c.prior.pose and c.name in measured
         }
+        kinematics = priors.kinematics
         placed = base_mounts(
-            measured, links, offsets, state, joints, _description(root, robot, priors)
+            measured,
+            links,
+            offsets,
+            state,
+            joints,
+            _description(root, robot, priors),
+            joint_offsets={} if kinematics is None else kinematics.offsets,
         )
         cameras = [replace(c, pose=placed[c.name]) if c.name in placed else c for c in cameras]
     world = {
@@ -508,6 +546,9 @@ def _needed(
     if odometry is not None:
         names += (odometry.feature,) if isinstance(odometry.feature, str) else odometry.feature
         names += [odometry.speed_feature] if odometry.speed_feature else []
+    if priors.record_offsets is not None:
+        for arm in priors.ee_record.values():
+            names += (arm["feature"],) if isinstance(arm["feature"], str) else arm["feature"]
     for key in keys:
         name = camera_name(key)
         prior = priors.cameras.get(name, CameraPrior())

@@ -27,6 +27,11 @@ the pose is and what it is, in the priors' `ik` block:
 - `joints`, `rest`: the chain IK moves and its rest pose (the redundancy is pulled there);
   `free_axis`: a tool-frame axis whose rotation the record leaves free; `limits: false` lets
   the joints past the description's limits where the record cannot be reached within them.
+- `seed` (optional): `{"feature": "observation.state", "columns": [0, 1, 2, 3, 4, 5]}`, a
+  joint state per frame in `joints` order (rad or m) that replaces `rest`: the first frame
+  starts from it and the redundancy is pulled to it frame by frame. For a dataset whose state
+  is the command and whose recorded pose is the actual end effector (RoboTwin forks), IK from
+  the pose seeded by the command gives the actual joints on the command's branch.
 
 `r4r ik <dataset>` writes, per data file of the root, a parquet file into the priors'
 `side_table` directory: `episode_index`, `frame_index`, `ik.<arm>` (float32, the joints in
@@ -85,6 +90,8 @@ class IkArm:
     # Hold the joints within the description's limits (off: the record wins where the
     # description's arm cannot reach it, e.g. a base placed slightly differently)
     limits: bool = True
+    # A per-frame joint state replacing `rest`: (feature, its columns in `joints` order)
+    seed: tuple[str, tuple[int, ...]] | None = None
 
 
 def ik_arms(raw: JsonObject) -> dict[str, IkArm]:
@@ -92,7 +99,7 @@ def ik_arms(raw: JsonObject) -> dict[str, IkArm]:
 
     allowed = {
         "feature", "position", "orientation", "rotation", "body", "joints", "rest", "scale",
-        "value", "frame", "tool", "free_axis", "limits",
+        "value", "frame", "tool", "free_axis", "limits", "seed",
     }  # fmt: skip
     arms = {}
     for name, block in raw.items():
@@ -101,6 +108,9 @@ def ik_arms(raw: JsonObject) -> dict[str, IkArm]:
             raise ValueError(f"ik.{name}: unknown keys {sorted(unknown)}")
         if len(block["rest"]) != len(block["joints"]):
             raise ValueError(f"ik.{name}: `rest` needs one value per joint")
+        seed = block.get("seed")
+        if seed is not None and len(seed["columns"]) != len(block["joints"]):
+            raise ValueError(f"ik.{name}: `seed.columns` needs one column per joint")
         position = tuple(
             float(p["value"]) if isinstance(p, dict) else int(p) for p in block["position"]
         )
@@ -120,6 +130,9 @@ def ik_arms(raw: JsonObject) -> dict[str, IkArm]:
             tool=_pose_fields(tool),
             free_axis=tuple(block["free_axis"]) if block.get("free_axis") else None,  # type: ignore[arg-type]
             limits=bool(block.get("limits", True)),
+            seed=None
+            if seed is None
+            else (seed["feature"], tuple(int(c) for c in seed["columns"])),
         )
     return arms
 
@@ -209,11 +222,16 @@ def arm_model(description: Path, arm: IkArm) -> ArmModel:
 
 
 def solve_episodes(
-    model: ArmModel, arm: IkArm, states: list[Tensor[[int, int]]], config: IkConfig
+    model: ArmModel,
+    arm: IkArm,
+    states: list[Tensor[[int, int]]],
+    config: IkConfig,
+    seeds: list[Tensor[[int, int]]] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Per episode (its state rows `[T, n]`): the joints `[T, J]` and errors `[T, 2]` (mm,
-    deg), in the order of `states`. Episodes are batched by length (`BATCH` at a time): a
-    batch runs as many frames as its longest episode."""
+    """Per episode (its state rows `[T, n]`, and its `seed` feature's rows when the arm has
+    one): the joints `[T, J]` and errors `[T, 2]` (mm, deg), in the order of `states`.
+    Episodes are batched by length (`BATCH` at a time): a batch runs as many frames as its
+    longest episode."""
 
     order = sorted(range(len(states)), key=lambda i: len(states[i]))
     out: list[tuple[np.ndarray, np.ndarray]] = [None] * len(states)  # type: ignore[list-item]
@@ -223,11 +241,20 @@ def solve_episodes(
         lengths = torch.tensor([len(s) for s in batch])
         frames = int(lengths.max())
         targets = torch.eye(4, dtype=torch.float64).repeat(len(batch), frames, 1, 1)
+        seed = None
+        if arm.seed is not None:
+            assert seeds is not None, f"{arm.body}: the arm's `seed` rows are needed"
+            seed = model.chain.rest.repeat(len(batch), frames, 1)
         for b, state in enumerate(batch):
             poses = model.world_from_frame @ frame_from_record(state, arm)
             targets[b, : len(state)] = poses
             targets[b, len(state) :] = poses[-1]
-        solution = solve_ik(model.robot, model.chain, targets, lengths, config)
+            if seed is not None:
+                assert seeds is not None and arm.seed is not None
+                rows = seeds[members[b]][:, list(arm.seed[1])]
+                seed[b, : len(rows)] = rows
+                seed[b, len(rows) :] = rows[-1]
+        solution = solve_ik(model.robot, model.chain, targets, lengths, config, seed=seed)
         for b, (index, length) in enumerate(zip(members, lengths.tolist(), strict=True)):
             joints = solution.joints[b, :length].numpy().astype(np.float32)
             error = torch.stack(

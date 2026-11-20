@@ -601,7 +601,7 @@ spec](output-spec.md)). Calibration against checked clicks:
 | agibot-world/g2-cohort-02 | close | 20 | 45 % | 9 % (35 %) | 9 % (20 %) | 51.7 | 0.054 | 12,759 | 0.69 |
 | deco50/body35 | close | 9 | 89 % | 0 % (22 %) | 0 % (11 %) | 4.0 | 0.004 | 7,100 | 0.03 |
 | hiw-500/hiw-500 | close | 22 | 55 % | 30 % (18 %) | 0 % (0 %) | 2.4 | 0.003 | 24,094 | 0.06 |
-| humanoid-everyday/h1 | close | 8 | 88 % | 100 % (25 %) | 0 % (12 %) | 10.8 | 0.011 | 4,885 | 0.05 |
+| humanoid-everyday/h1 | passing (shift-fixes-5 left-arm offsets: held-out fingertips 7.1 px median, p90 10.5, 31 never-used episodes) | 8 | 88 % | 100 % (25 %) | 0 % (12 %) | 10.8 | 0.011 | 4,885 | 0.05 |
 | robocoin/lane02-agilex-cobot-magic | close | 80 | 38 % | 28 % (50 %) | 14 % (28 %) | 3.7 | 0.004 | 16,258 | 0.06 |
 | robocoin/lane100-leju-kuavo-4 | close | 14 | 100 % | — (100 %) | — (50 %) | 9.7 | 0.010 | 16,485 | 0.17 |
 | robocoin/lane104-agilex-cobot-magic | close | 38 | 50 % | 42 % (37 %) | 16 % (16 %) | 3.3 | 0.003 | 8,537 | 0.03 |

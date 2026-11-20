@@ -18,12 +18,16 @@ images, no clicks:
    body's drawn centroid moved by θ (bilinear on S; the lane's vertical silhouette bias added),
    with a Gaussian prior of `prior_deg`: L-BFGS `steps` iterations from zero, then again on the
    even and on the odd frames apart (`warm_steps`, from θ). **Gate:** the two halves agree within
-   `gate` degrees (largest joint difference), else the offsets are not applied.
+   `gate` degrees (largest joint difference), else the offsets are not applied (`gated`). A fit
+   whose line search accepts no step returns its start, θ = 0 exactly: `no_step`, not applied
+   either (hiw-500: 18 of 120 pilot episodes, their arms 150-250 px off in the head view).
+   With `not_applied_invalid`, an episode whose offsets are not applied is written not valid.
 
 `r4r produce` runs it as the setup stage `arm_offsets` (`priors/production.json`): every
 standing episode of this worker without a recorded attempt is fitted and written into the
 episodes table under a lock: `offset.<joint>` (rad) when it passes the gate, and per episode
-`offset_fit` (`applied`, `gated`, `no view`, `failed: ...`) and `offset_spread` (degrees), so a
+`offset_fit` (`applied`, `gated`, `no_step`, `no view`, `failed: ...`), `offset_spread`
+(degrees) and, with `not_applied_invalid`, `offset_invalid` (the reason), so a
 later run tries it no more. Ported from the lane01 HF refit (2026-11-18,
 `/e/project1/reformo/blanchon1/archives/kuavo-lane01-hf-refit-2026-11-18.tar`: `hfroll.py`,
 `kroll2.py`, `kgather.py`, `kopt.py`): same crops, classifier, score maps and fit.
@@ -53,6 +57,7 @@ if TYPE_CHECKING:
 
 STATUS = "offset_fit"
 SPREAD = "offset_spread"
+INVALID = "offset_invalid"  # with `not_applied_invalid`: why the episode is not valid
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +97,11 @@ class OffsetConfig:
     gate: float = 4.0
     # Episodes table stations that are fitted (others: not tried)
     stations: tuple[str, ...] = ("standing",)
+    # An episode whose offsets are not applied (gated, no_step, no view, failed) keeps the
+    # priors' arm zeros: with this, it is also written not valid (`offset_invalid` in the
+    # episodes table, `r4r/valid` false), not published as good (hiw-500: a no_step episode's
+    # arms were drawn 150-250 px off in the head view)
+    not_applied_invalid: bool = False
     device: str = "cpu"
 
     @classmethod
@@ -536,9 +546,11 @@ def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]
     except Exception as error:  # e.g. no arm body in one half: recorded, not applied
         return out | {"status": f"failed: fit {type(error).__name__} {error}"}
     spread = float(np.degrees((halves[0] - halves[1]).abs().max()))
-    applied = spread <= config.gate
+    # L-BFGS whose line search accepts no step returns its start: no fit, not an offset of 0
+    moved = bool(theta.abs().max() > 0)
+    status = "no_step" if not moved else "applied" if spread <= config.gate else "gated"
     return out | {
-        "status": "applied" if applied else "gated",
+        "status": status,
         "deg": np.degrees(theta.numpy()).round(3).tolist(),
         "spread": round(spread, 2),
         "cpu": round(time.process_time() - began_cpu, 2),
@@ -568,6 +580,14 @@ def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
     }
     values[STATUS] = (pa.string(), {e: r.get("status") for e, r in by.items()})
     values[SPREAD] = (pa.float64(), {e: r.get("spread") for e, r in by.items()})
+    if config.not_applied_invalid:
+        values[INVALID] = (
+            pa.string(),
+            {
+                e: None if r.get("status") == "applied" else f"arm offsets {r.get('status')}"
+                for e, r in by.items()
+            },
+        )
     for name, (kind, new) in values.items():
         old = table[name].to_pylist() if name in table.column_names else [None] * len(episodes)
         array = pa.array([new.get(e, v) for e, v in zip(episodes, old, strict=True)], kind)

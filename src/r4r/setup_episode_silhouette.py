@@ -1329,7 +1329,7 @@ class Fitter:
         near = (mask - nearest).norm(dim=-1)
         known = ~pixels[None, ..., 0].isnan()
         half = pixels.shape[1] // 2
-        moving = getattr(self.o, "moving_recall", False)  # MountFitter borrows this method
+        moving = getattr(getattr(self, "o", None), "moving_recall", False)  # also MountFitter
         parts = [slice(0, half), slice(half, None)] if moving else [slice(None)]
         recall = torch.zeros_like(precision)
         for part in parts:  # the whole mask, then (`moving_recall`) its moving part

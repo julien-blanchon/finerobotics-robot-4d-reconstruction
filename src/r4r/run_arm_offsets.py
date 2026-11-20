@@ -113,6 +113,8 @@ class RunConfig:
     min_tip: float = 8.0
     max_tip: float = 10.0  # |distal-end difference| after the fit (px)
     elbow: str = "{side}_lower_arm_pitch_link"
+    # Runs flagged whatever their fit (validation found them over the bar): "run|reason"
+    flag_runs: tuple[str, ...] = ()
     hand_prompt: str | None = None
     hand_bodies: str = r"^{S}_"
     hand_weight: float = 1.0
@@ -754,6 +756,9 @@ def write(table_path: Path, root: Path, results: list[dict], config: RunConfig) 
                 values[f"offset.{joint}"] = round(math.radians(d), 6) if ok and d is not None else None
             if not ok and arm.get("status") != "zero":
                 flags.append(f"{side} arm offsets not applied ({arm.get('status', r['status'])})")
+        extra = {k: v for k, _, v in (x.partition("|") for x in config.flag_runs)}
+        if r["run"] in extra:
+            flags.append(extra[r["run"]] or "run flagged")
         values[FLAG] = "; ".join(flags) or None
         for e, _ in every.get(r["run"], []):
             by_episode[e] = values

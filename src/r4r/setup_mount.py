@@ -21,7 +21,9 @@ recorded pitch does not follow the real head), one dataset mount does not fit. P
    around the start, Adam (CPU: ~3-20 s per episode);
 4. gates, all needed: the loss at most `gate_loss`; the correction's angle at most `max_deg`;
    two-sample agreement: the fit repeated on the even and on the odd frames alone (from the
-   full fit), their rotations within `agree_deg`; with `check_px`, `r4r check`'s estimate
+   full fit), their rotations within `agree_deg`; with `segments` > 1, a drift gate: the fit
+   repeated on that many runs of consecutive frames, each within `segment_deg` of the full one
+   (a head that leaves the recorded angles within the episode: deco50); with `check_px`, `r4r check`'s estimate
    (`check`: `camera`, or `motion`, the motion shift alone: on a head view of an aligned robot
    the edge shift can latch onto scene edges) on the episode reconstructed with the new mount
    at most `check_px` at 512 px wide (`confirm`). A passing episode gets the mount as the
@@ -34,7 +36,7 @@ recorded pitch does not follow the real head), one dataset mount does not fit. P
    (`--uncalibrated nan`).
 
 Built for the Galbot G1 head cameras (`priors/onboarding/galbot__g1.md`, 'Head camera per
-episode'; `experiments/galhead/`).
+episode'; `experiments/galhead/`); tried on deco50 body35 (`experiments/deco50head/README.md`).
 `r4r produce --masks DIR` keeps the masks in `DIR/<camera>`.
 """
 
@@ -95,6 +97,12 @@ class Options:
     gate_loss: float = 3.0
     max_deg: float = 20.0
     agree_deg: float = 1.5
+    # Drift gate: the fit repeated on `segments` runs of consecutive frames (from the full fit);
+    # the episode is kept only when every run's rotation is within `segment_deg` of the full
+    # one (a head that moves away from the recorded angles within the episode is not one
+    # mount: deco50). 0: off
+    segments: int = 0
+    segment_deg: float = 8.0
     check_px: float = 0.0
     # Which `r4r check` estimate the gate reads: `camera` (motion shift when its evidence holds,
     # else the edge shift) or `motion` (the motion shift alone). On a head view of an aligned
@@ -449,9 +457,20 @@ class MountFitter:
                 p, dist, pix = points[half], distance[half], pixels[half]
             halves.append(self.fit(p, dist, pix, start, o.steps // 2).rotation)
         agree = angle(halves[0], halves[1]) if len(halves) == 2 else math.inf
+        drift = 0.0
+        if o.segments > 1:
+            runs = [r for r in np.array_split(np.arange(len(frames)), o.segments) if len(r)]
+            drift = max(
+                angle(
+                    full.rotation,
+                    self.fit(points[r], distance[r], pixels[r], start, o.steps // 2).rotation,
+                )
+                for r in (torch.as_tensor(r) for r in runs)
+            )
         # The correction's size beyond the silhouettes' usual one on this robot (`bias`)
         size = math.degrees(np.linalg.norm(rotation_vector(full.rotation @ self.bias)))
         kept = full.loss <= o.gate_loss and size <= o.max_deg and agree <= o.agree_deg
+        kept = kept and (o.segments <= 1 or drift <= o.segment_deg)
         poses = {n: self.mount(n, full) for n in o.cameras}
         return {
             "episode": episode,
@@ -465,10 +484,12 @@ class MountFitter:
             "shift": [round(float(v), 5) for v in full.shift],
             "angle_deg": round(size, 3),
             "agree_deg": round(agree, 3),
+            **({"segment_deg": round(drift, 3)} if o.segments > 1 else {}),
             "pose": poses[o.camera] if kept else None,
             "rejected": None if kept else poses[o.camera],
             "poses": poses,
-            "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg",
+            "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg"
+            + (f", {o.segments} segments <= {o.segment_deg} deg" if o.segments > 1 else ""),
             "fit_s": round(time.perf_counter() - began, 2),
         }
 

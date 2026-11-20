@@ -140,6 +140,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | `r4r/sync_rho` | float64 | mean correlation of image change and state-predicted motion (`r4r check`) |
 | `r4r/frozen` | bool | the recorded arm state never moves while the video does |
 | `r4r/fit_flagged` | bool | the light route's fit check flagged the episode's records |
+| `r4r/arm_flag` | str or null | why the episode's arm joint offsets were not applied when its run's fit was gated (`r4r.run_arm_offsets`, episodes table `offset_flag`); null: applied or not fitted |
 | `r4r/median_px` | float64 | the solve's or fit check's median reprojection error (px) |
 | `r4r/camera/<cam>/source` | string | `recorded`, `held calibration`, `light solve`, `full solve`, `not calibrated`, `ignored` |
 | `r4r/camera/<cam>/verdict` | string | the automatic QA verdict: `ok`, `flagged`, `unchecked`, `nan` (below); null when no QA ran |

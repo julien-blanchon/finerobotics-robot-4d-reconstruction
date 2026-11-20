@@ -1219,6 +1219,7 @@ def _quality(
         "r4r/sync_rho": None if checks is None else checks.get("sync_rho"),
         "r4r/frozen": None if checks is None else checks.get("frozen"),
         "r4r/fit_flagged": bool(record.get("flagged", False)),
+        "r4r/arm_flag": record.get("arm_flag"),
         "r4r/median_px": None if px is None else float(px),
         "r4r/record": json.dumps(record | {"checks": checks, "qa": verdicts}),
     }

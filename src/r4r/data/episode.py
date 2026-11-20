@@ -30,7 +30,10 @@ class JointMap:
     `[lo, hi]` (e.g. a gripper motor that keeps closing past finger contact on a spring: the
     fingers stop at contact). `play` (backlash, in joint units): the joint follows the mapped
     value only once it is more than `play / 2` away, starting at the episode's first value (a
-    recorded neck command whose small changes leave the camera still: deco50).
+    recorded neck command whose small changes leave the camera still: deco50). `period`: the
+    column is a low-rate signal repeated at the frame rate, updating every `period` frames; the
+    loader interpolates it between its samples on the episode's full-rate rows
+    (`r4r.replay.resampled`, AgiBot G1's 2.4 Hz grippers).
     """
 
     name: str
@@ -40,6 +43,7 @@ class JointMap:
     target: tuple[float, float] | None = None
     clip: tuple[float, float] | None = None
     play: float | None = None
+    period: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

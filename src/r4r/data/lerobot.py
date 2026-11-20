@@ -260,10 +260,10 @@ def load_episode(
             stream = replace(stream, pose=recorded_pose(text, prior.pose))
         cameras.append(stream)
     cameras = _world_cameras(cameras, every, priors, record, robot, root, feature)
-    state, base_motion = _measurements(every, priors, feature, stride)
+    joints = priors.joint_map(_joints(robot, priors.replaced))
+    state, base_motion = _measurements(every, priors, feature, stride, joints)
     if priors.base_odometry is not None and priors.base_odometry.kind == "legged":
         description = _description(root, robot, priors)
-        joints = priors.joint_map(_joints(robot, priors.replaced))
         odometry = legged_odometry(every, priors, description, joints, feature)
         if odometry.flags:
             raise ValueError(f"legged odometry flagged: {'; '.join(odometry.flags)}")
@@ -272,7 +272,7 @@ def load_episode(
         name=f"{root.name}/episode_{episode:06d}",
         fps=tables.fps / stride,
         state=state,
-        joints=priors.joint_map(_joints(robot, priors.replaced)),
+        joints=joints,
         robot=_description(root, robot, priors),
         cameras=tuple(cameras),
         priors=priors,
@@ -519,12 +519,18 @@ def _needed(
 
 
 def _measurements(
-    every: Mapping[str, Column], priors: DatasetPriors, feature: str | tuple[str, ...], stride: int
+    every: Mapping[str, Column],
+    priors: DatasetPriors,
+    feature: str | tuple[str, ...],
+    stride: int,
+    joints: tuple[JointMap, ...] = (),
 ) -> tuple[Tensor[[int, int]], Tensor[[int, *Mat4x4]] | None]:
     """The robot's state and base motion at every `stride`-th frame of the episode `every`.
 
     Both are measured with the joints: frame t's come from frame t + `state_shift` (a known
     video/joint-state offset, in frames at the dataset's rate whatever the stride), clamped.
+    A low-rate column (a joint map's `period`) is first interpolated between its samples over
+    the episode's every row (`r4r.replay.resampled`, as the replayer does).
     """
 
     index = _measured_steps(every, priors, stride)
@@ -532,7 +538,15 @@ def _measurements(
     rows = {name: column[index] for name, column in every.items() if torch.is_tensor(column)}
     odometry = priors.base_odometry
     recorded = odometry is not None and odometry.kind != "legged"  # legged: `legged_odometry`
-    state = _columns(rows, feature)
+    state = _columns(every, feature)
+    periods = {j.index: j.period for j in joints if j.period}
+    if periods:
+        from r4r.replay import resampled
+
+        state = state.clone()
+        for column, period in periods.items():
+            state[:, column] = torch.from_numpy(resampled(state[:, column].numpy(), period))
+    state = state[index]
     for pose in priors.floating:
         state = torch.cat([state, _floating(every, pose, index)], dim=1)
     return state, _base_motion(priors, rows) if recorded else None

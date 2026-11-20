@@ -208,6 +208,7 @@ def state_mapping(
         }
         | ({"clip": by_name[j].clip} if by_name[j].clip is not None else {})
         | ({"play": by_name[j].play} if by_name[j].play else {})
+        | ({"period": by_name[j].period} if by_name[j].period else {})
         for j in joints
     )
 

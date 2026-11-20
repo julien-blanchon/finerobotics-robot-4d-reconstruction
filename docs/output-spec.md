@@ -245,7 +245,7 @@ referenced relative to the URDF.
   "joints": [
     {"joint": "left_joint1", "feature": "observation.state", "index": 0, "sign": 1.0},
     {"joint": "left_joint7", "feature": "observation.state", "index": 6, "sign": 1.0,
-     "from": [0.0012, 0.9997], "to": [-0.04695, 0.0], "clip": null, "play": null}
+     "from": [0.0012, 0.9997], "to": [-0.04695, 0.0], "clip": null, "play": null, "period": null}
   ],
   "lag": {"state_shift": 0, "time_offset": 0.0, "joint_time_offsets": {}},
   "joint_offsets": {"left_joint2": 0.0123},
@@ -264,7 +264,13 @@ referenced relative to the URDF.
   `q = t0 + (σ x − s0)(t1 − t0)/(s1 − s0)`, then `play` (backlash: the joint follows only once
   more than `play/2` away, from the episode's first value), then `clip` (`[lo, hi]`). `x` is
   column `index` of `feature` (`observation.state`, or an `observation.joints.<name>` feature
-  r4r adds; `feature` null: a joint only offset). Joints not listed stay at 0; URDF
+  r4r adds; `feature` null: a joint only offset). `period` (frames, when not null): the column
+  is a low-rate signal repeated at the video rate (AgiBot G1's grippers update every ~12.5
+  frames); before the rows are taken, `x` is interpolated over the episode's own rows between
+  its samples (`replay.resampled`: a sample is a frame where the value changes, at that frame;
+  a gap over `1.5 · period` gets a sample `period` frames before the next change holding the
+  old value; monotone cubic (PCHIP) between samples, held after the last). The delivered
+  column is not changed. Joints not listed stay at 0; URDF
   `mimic` joints follow their source (`q = multiplier · q_src + offset`, after offsets).
 - **`lag`**: dataset values (the per-episode effective values are in `meta/episodes`).
   `joint_time_offsets`: a regular expression over joint names (full match) → frames added to
@@ -288,7 +294,8 @@ referenced relative to the URDF.
 For episode `e` with `T` frames, raw state `x` (`observation.state`, its own rows):
 
 1. **Rows.** `r_t = clamp(t + state_shift, 0, T − 1)`.
-2. **Map.** Per listed joint `q_j(t) = map_j(x[r_t, index_j])` (sign, range, `play`, `clip`).
+2. **Map.** Per listed joint `q_j(t) = map_j(x[r_t, index_j])` (sign, range, `play`, `clip`),
+   `x` resampled first where the joint has a `period`.
 3. **Lag.** Per joint the shift `δt_j = time_offset + joint_time_offsets[j]` (frames):
    `q_j(t) ← q_j(t + δt_j)`, linear between frames, clamped to the episode; then, when not 0,
    the same with `time_offset_solve`.

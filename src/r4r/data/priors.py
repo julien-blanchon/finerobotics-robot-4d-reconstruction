@@ -1455,6 +1455,9 @@ class EpisodeRecord:
     # with its pose): keyframes (frame at the dataset's rate, rotation vector in rad about the
     # link's origin), interpolated linearly: mount_t = R(t) · mount (`r4r.replay.turn_matrices`)
     turns: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
+    # Why the episode is flagged without being invalid (`offset_flag` column, e.g. its run's arm
+    # offsets were gated: `r4r.run_arm_offsets`), None: not flagged; exported `r4r/arm_flag`
+    flag: str | None = None
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1518,6 +1521,7 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
             for r in rows
             if r.get("turns") and all(r.get(k) is not None for k in pose)
         },
+        next((str(r["offset_flag"]) for r in rows if r.get("offset_flag")), None),
     )
 
 

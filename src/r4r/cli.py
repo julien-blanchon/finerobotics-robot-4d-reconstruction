@@ -1433,6 +1433,8 @@ class Reconstruct:
             summary["time_offset"] = record.time_offset
         if record is not None and record.invalid:  # written not valid (`r4r/valid` false)
             summary["invalid"] = record.invalid
+        if record is not None and record.flag:  # flagged, still valid (`r4r/arm_flag`)
+            summary["arm_flag"] = record.flag
         lacking = uncalibrated_cameras(unknowns, rig.names)
         if self.solve or (unknowns.route == "full" and self.uncalibrated == "solve"):
             return self._solved(number, summary | {"missing": list(unknowns.missing)})

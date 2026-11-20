@@ -94,6 +94,7 @@ STEPS = ("setup", "reconstruct", "nan_cameras", "crosshand", "correct", "check",
 # `function(context, options)` (`SetupContext`), imported only when a dataset uses it
 SETUP_STAGES = {
     "arm_offsets": "r4r.arm_offsets:produce_stage",
+    "run_arm_offsets": "r4r.run_arm_offsets:produce_stage",
     "silhouette": "r4r.setup_silhouette:produce_stage",
     "lag": "r4r.setup_lag:produce_stage",
     "legged_odometry": "r4r.odometry.setup:produce_stage",

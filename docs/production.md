@@ -267,6 +267,22 @@ earlier number).
   **7-8 of 80 uncovered camera-episodes (~10 %)**; the rest stay NaN. Below 2 % false accepts is
   shown only at that coverage (n 18 clicks, 0 over 30 px; n 29 hidden records, 3 over 30 px all
   record errors). Recorded exteriors as the reference: 6.5 px (this pilot's session-record keeps: 12.2).
+  **Validated (2026-11-20, `camval`, held removed):** two fresh pilots on never-used episodes,
+  the stage as in `production.json` (`drv`: 200 uncovered camera-episodes that have a session
+  record plus 50 recorded ones with the record hidden; `drv2`: 320 uncovered with a session
+  record). Kept 11 of 200 and 27 of 320 uncovered (5-8 %; ~10 % of the uncovered have no session
+  record and are never kept), 22 of 50 hidden-record. Fresh checked clicks (two blind readings
+  where needed, an independent check): 40 new, 31 camera-episodes, **12.7 px median**; with the
+  pilot's 18: **58 clicks, 44 accepted camera-episodes, 12.5 px median, p90 27.0, 2 over 30 px
+  (4.5 %)**; uncovered alone 12.7 px, 1 of 25. Both over 30 px are reader errors the checks
+  passed (76198 exterior_2: the click on the end of a marker the gripper holds, 44 px; 43612
+  exterior_1, second moment: the click on the wall beside a pot, 47 px, its first moment 15 px);
+  the drawn jaws sit on the real ones in both. Kept hidden-record fits against their own record:
+  median 0 px (the session record is the record), one at 330 px (1800 exterior_2: its clicks put
+  the session record at 15 px, the hidden record is the wrong one). HF spend $0.66 (masks
+  $0.40, fits $0.24, failed launches included). The camopt merge had broken the
+  `mates_px` gate (`NameError` on every fit); fixed, with a test. Overlays and click sets:
+  `/tmp/blanchon1/ovn/drv*/overlays`, `checked.json`, `scores.json`.
 - **robointer-droid**: the same videos; DROID's outcome per exterior through the episode map
   (`copy_from`, `priors/robointer-droid/droid-map.parquet`, `repair_exteriors.py map`: 95,186 of
   95,378), no fit; the stage runs after DROID's. The 192 unmapped episodes are fitted as DROID's.
@@ -278,7 +294,7 @@ earlier number).
 | root | before: $ per 1k camera-episodes / full run | after: $ per 1k / full run | coverage of the uncovered (pilot) | clicks on kept (fresh, checked) | go / no-go |
 |---|---|---|---|---|---|
 | dual-franka | $0.72 / ~$66 (92,000) | $0.13 / **~$11.6** (probes $0.5, member checks $5.9, masks $5.2) | 47 of 60 setups; 272 of 316 camera-episodes | 9.2 px, > 30 px 12 % (n 57) | **no-go** (false accepts) |
-| DROID | $0.72 / ~$12.7 (17,700) | $0.31 / **~$5.5** (fit $0.11, check $0.02, masks $0.18) | ~10 % (7-8 of 80) | 12.2 px, > 30 px 0 (n 18) | go (session gate) |
+| DROID | $0.72 / ~$12.7 (17,700) | $0.31 / **~$5.5** (fit $0.11, check $0.02, masks $0.18) | 5-10 % (7-8 of 80; 38 of 520 fresh) | 12.5 px, > 30 px 2 of 44 camera-episodes (n 58, 2026-11-20) | **go**: held removed |
 | robointer-droid | $0.72 / ~$12.7 (17,600) | **~$0.06** (DROID's outcome through the map; 192 unmapped fitted) | as DROID | as DROID | go, after DROID |
 | lane100 walking | $0.04 (1,912 episodes) | $0.04 | 1,912 (base NaN) | 19.1 px, > 30 px 31 % (n 62; standing 15.7, 32 %) | go |
 

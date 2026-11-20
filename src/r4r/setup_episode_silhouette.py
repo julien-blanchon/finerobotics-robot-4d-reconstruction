@@ -94,7 +94,7 @@ class Options:
     uncovered: bool = False  # only episodes whose camera the route leaves uncalibrated
     check_px: float = 0.0  # >0: `r4r check`'s camera estimate (px at 512) must be below
     # A route waiting for validation: the stage does nothing (the camera stays as the route
-    # leaves it, NaN where uncovered); DROID's new route before 30 fresh clicks on kept fits
+    # leaves it, NaN where uncovered), e.g. a route still short of its fresh clicks
     held: bool = False
     # (metres, degrees, count): `count` candidates jittered that far around the seeds, added to
     # them before `screen` (a setup unlike every calibrated one: a camera much nearer the arm)

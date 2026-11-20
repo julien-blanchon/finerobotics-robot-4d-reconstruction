@@ -207,6 +207,8 @@ if TYPE_CHECKING:
     import numpy as np
     import pyarrow as pa
 
+    from r4r.gripper_recovery import GripperRecovery
+
 # The priors tree: the checkout's `priors/`, or `$R4R_PRIORS` (an installed wheel, e.g. an HF Job)
 PRIORS = Path(os.environ.get("R4R_PRIORS") or Path(__file__).resolve().parents[3] / "priors")
 
@@ -550,6 +552,9 @@ class DatasetPriors:
     # commanded / leader value: during a grasp it reads closed while the jaws rest on the
     # object), None: not known. Written to `meta/robot.json` effectors as `opening_source`
     gripper_source: Literal["measured", "command"] | None = None
+    # A binary gripper command turned back into joint angles (`r4r.gripper_recovery`: raw
+    # fields; None: off), adding the features `r4r/gripper.state` and `r4r/gripper.action`
+    gripper_recovery: JsonObject | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -559,6 +564,14 @@ class DatasetPriors:
         """The side table's directory (`side_table`, relative to `priors/` unless absolute)."""
 
         return None if self.side_table is None else PRIORS / self.side_table
+
+    @property
+    def gripper_recovery_config(self) -> GripperRecovery | None:
+        """`gripper_recovery` parsed (`r4r.gripper_recovery.parse`; `stops` under `priors/`)."""
+
+        from r4r.gripper_recovery import parse
+
+        return parse(self.gripper_recovery, PRIORS, "priors gripper_recovery")
 
     @property
     def video_starts_path(self) -> Path | None:
@@ -967,6 +980,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         gripper_faults=raw.get("gripper_faults"),
         integrity=raw.get("integrity"),
         gripper_source=_gripper_source(raw.get("gripper_source"), str(path)),
+        gripper_recovery=raw.get("gripper_recovery"),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         floating=tuple(

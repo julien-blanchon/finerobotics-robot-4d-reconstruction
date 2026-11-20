@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
     from torch import Tensor
 
+    from r4r.gripper_recovery import GripperRecovery
+
     from .priors import JsonObject
 
 # A column of an episode's rows: a tensor with one row per frame, or text (e.g. JSON records)
@@ -79,7 +81,13 @@ class EpisodeFiles:
 class LeRobotTables:
     """A LeRobot v3 root's `meta/info.json`, `meta/episodes` and `data` tables, read lazily."""
 
-    def __init__(self, root: Path, side: Path | None = None, starts: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        side: Path | None = None,
+        starts: Path | None = None,
+        recovery: GripperRecovery | None = None,
+    ) -> None:
         self.root = root
         # The read caches below are shared by the threads of a process (SAM 3 decode threads,
         # `r4r.sam3_engine.stream`): reads that fill or use them hold this lock
@@ -92,6 +100,15 @@ class LeRobotTables:
             self.starts = read_starts(starts)
         self.info: JsonObject = json.loads((root / "meta" / "info.json").read_text())
         self.side = None if side is None else SideTable(side)
+        # Features computed from the command column (`r4r.gripper_recovery`)
+        self.recovery = recovery
+        self._stops = None
+        derived: JsonObject = {}
+        if recovery is not None:
+            from r4r.gripper_recovery import StopTable, features
+
+            self._stops = StopTable(recovery.stops)
+            derived = features(recovery)
         own: JsonObject = self.info["features"]
         # Delivered name -> the root's own name, for features kept as `publisher.<name>`
         self.renamed: dict[str, str] = {
@@ -103,7 +120,9 @@ class LeRobotTables:
             own
             | {name: own[stored] for name, stored in self.renamed.items()}
             | ({} if self.side is None else self.side.features)
+            | derived
         )
+        self.derived = frozenset(derived)
         self.fps = float(self.info["fps"])
         # The camera videos: those under `observation.images.` when the root has any (the Hub
         # copy keeps other streams apart, SharpaDex's `observation.tactile.*`), else every video
@@ -172,6 +191,19 @@ class LeRobotTables:
         """`columns` of `episode`'s frames, in file order: numbers as tensors `[T, ...]` of the
         stored dtype (vectors and matrices flattened to `[T, n]`), text as lists."""
 
+        derived = [c for c in columns if c in self.derived]
+        if derived:
+            from r4r.gripper_recovery import columns as recovered
+
+            assert self.recovery is not None and self._stops is not None
+            rest = [c for c in columns if c not in self.derived]
+            got = self.rows(episode, list(dict.fromkeys([*rest, self.recovery.feature])))
+            command = got[self.recovery.feature]
+            assert torch.is_tensor(command)
+            signal = command[:, self.recovery.index].double().numpy()
+            values = recovered(signal, self._stops(episode), self.recovery)
+            out = {c: got[c] for c in rest} | {c: torch.from_numpy(values[c]) for c in derived}
+            return {name: out[name] for name in columns}
         with self._lock:
             side = [] if self.side is None else [c for c in columns if c in self.side.features]
             path = self.files(episode).data

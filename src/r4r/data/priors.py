@@ -1395,6 +1395,10 @@ class EpisodeRecord:
     # This episode's video/joint time offset (`time_offset` column, frames at the dataset's
     # rate), added to the priors' `kinematics.time_offset` (e.g. a lag measured per session)
     time_offset: float = 0.0
+    # Moving cameras whose mount turns within the episode (`turns` column, on the camera's row
+    # with its pose): keyframes (frame at the dataset's rate, rotation vector in rad about the
+    # link's origin), interpolated linearly: mount_t = R(t) · mount (`r4r.replay.turn_matrices`)
+    turns: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1412,8 +1416,9 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
     like `station`), optional joint offsets `offset.<joint>` (episode-level, rad or m, added to
     `kinematics.offsets`), optional root corrections `root.<body>` (episode-level, 7 values
     x, y, z, qw, qx, qy, qz of a free body, after its fitted correction), an optional time
-    offset `time_offset` (episode-level, frames, added to `kinematics.time_offset`) and
-    optional pose columns `x, y, z, qw, qx, qy, qz`; null values mean unknown (a row may carry
+    offset `time_offset` (episode-level, frames, added to `kinematics.time_offset`), optional
+    pose columns `x, y, z, qw, qx, qy, qz` and, with a moving camera's pose, optional `turns`
+    (flat keyframes: frame, rotation vector, ...); null values mean unknown (a row may carry
     only a pose, or only intrinsics).
     """
 
@@ -1449,7 +1454,30 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
         episode_joint_offsets(rows),
         episode_body_corrections(rows),
         next((float(r["time_offset"]) for r in rows if r.get("time_offset") is not None), 0.0),
+        {
+            r["camera"]: tuple(
+                tuple(float(v) for v in r["turns"][i : i + 4]) for i in range(0, len(r["turns"]), 4)
+            )
+            for r in rows
+            if r.get("turns") and all(r.get(k) is not None for k in pose)
+        },
     )
+
+
+def turned_cameras(root: Path) -> tuple[str, ...]:
+    """Cameras with keyframed turns (`turns`) in some episode of the root's episodes table:
+    their published `link_turns` column exists in every episode."""
+
+    path = episode_table_path(root)
+    if not path.exists():
+        return ()
+    table, _ = _episode_table(path, path.stat().st_mtime_ns)
+    if "turns" not in table.column_names:
+        return ()
+    found = {
+        c for c, t in zip(table["camera"].to_pylist(), table["turns"].to_pylist(), strict=True) if t
+    }
+    return tuple(sorted(found))
 
 
 def _table_scales(root: Path) -> dict[str, tuple[float, float]]:

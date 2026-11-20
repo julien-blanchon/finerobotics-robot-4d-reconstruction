@@ -388,6 +388,8 @@ class _Model:
     joint_offsets: dict[str, float]
     # Joint features r4r adds (a side table the delivery lacks): published name → its name there
     side: dict[str, str]
+    # Cameras whose mount turns within some episode (`r4r/camera/<cam>/link_turns`)
+    turned: tuple[str, ...] = ()
 
     @property
     def parsed(self) -> list[replay.Joint]:
@@ -505,7 +507,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     """`_model` from `record_keys` (the records themselves not needed)."""
 
     from r4r.data.lerobot import load_episode, state_feature
-    from r4r.data.priors import load_priors
+    from r4r.data.priors import load_priors, turned_cameras
     from r4r.describe import first_joint_name, urdf
     from r4r.effectors import effectors
     from r4r.rago.robot import body_mounts, load_robot
@@ -609,6 +611,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         },
         joint_offsets={} if fitted is None else {k: float(v) for k, v in fitted.offsets.items()},
         side=side,
+        turned=turned_cameras(root),
     )
 
 
@@ -688,13 +691,18 @@ def _column(values: np.ndarray, shape: list[int]) -> pa.Array:
     return flat
 
 
-def _mount(link: np.ndarray | None, pose: np.ndarray) -> tuple[np.ndarray, float]:
+def _mount(
+    link: np.ndarray | None, pose: np.ndarray, turns: np.ndarray | None = None
+) -> tuple[np.ndarray, float]:
     """`link_from_x` from an entity's poses `[T, 7]` and its link's `[T, 4, 4]` (None: the
     entity is the mount itself), at the middle finite frame, and its spread over the episode
-    (m + rad: a correction that is not rigid on the link shows here)."""
+    (m + rad: a correction that is not rigid on the link shows here); `turns` `[T, 4, 4]`: the
+    camera's keyframed turns about the link's origin, taken out first."""
 
     at = replay.pose_matrix(pose)
     relative = at if link is None else np.linalg.inv(link) @ at
+    if turns is not None:
+        relative = np.swapaxes(turns, -1, -2) @ relative
     finite = np.flatnonzero(np.isfinite(relative).all((1, 2)))
     if not len(finite):
         return np.full((4, 4), np.nan), 0.0
@@ -728,6 +736,9 @@ def _params(
         ).tolist()
     for cam, link in links.items():
         out[f"r4r/camera/{cam}/link"] = link
+    turns = rp.get("camera_turns", {})
+    for cam in model.turned:
+        out[f"r4r/camera/{cam}/link_turns"] = [list(map(float, k)) for k in turns.get(cam, [])]
     return out
 
 
@@ -742,6 +753,7 @@ def _nan_params(model: _Model, robot_json: JsonObject) -> JsonObject:
     out |= {f"r4r/joint/{j}/origin": nan7 for _, j in model.origins.values()}
     out |= {f"r4r/camera/{c}/link": None for c in model.cameras}
     out |= {f"r4r/camera/{c}/link_from_camera": nan7 for c in model.cameras}
+    out |= {f"r4r/camera/{c}/link_turns": [] for c in model.turned}
     out |= {f"r4r/ee/{a}/link_from_ee": nan7 for a in model.effectors}
     out |= {f"r4r/ee/{a}/shift": [math.nan] * 3 for a in model.effectors}
     return out
@@ -896,7 +908,9 @@ def _published(
     spread: dict[str, float] = {}
     for cam, link in links.items():
         pose = stored[f"observation.camera.{cam}.pose"]
-        mount, spread[cam] = _mount(None if link == replay.WORLD else poses[link], pose)
+        keys = params.get(f"r4r/camera/{cam}/link_turns")
+        turns = replay.turn_matrices(keys, count) if keys and link != replay.WORLD else None
+        mount, spread[cam] = _mount(None if link == replay.WORLD else poses[link], pose, turns)
         params[f"r4r/camera/{cam}/link_from_camera"] = replay.pose_vector(mount).tolist()
     shifts = _shifts(record, list(model.effectors))
     for arm, e in model.effectors.items():

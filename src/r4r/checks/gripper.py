@@ -17,7 +17,10 @@ the state alone (never the first or the last frame):
   holding at least `rail_share` of them.
 
 A dataset opts in with `gripper_faults` in its priors (`{"rails": [lo, hi], ...}` in the state's
-units): other datasets record binary grippers on purpose. The export (`r4r.merge._published`)
+units): other datasets record binary grippers on purpose. `constant_at` limits `constant` to
+channels held at those values, `railed: false` turns `railed` off (robocoin lane104: an idle
+arm's channel held at 0, closed, while its jaws stay open; idle channels held at 1 are right,
+and working channels toggle between 0 and 1 on purpose). The export (`r4r.merge._published`)
 writes a faulty hand's gripper, aperture and fingertips NaN (its finger joints'
 `r4r/joint_offsets` NaN, so the published replayer gives NaN too) and names the fault in
 `r4r/ee/<arm>/gripper_fault`.
@@ -44,10 +47,16 @@ class GripperFaults:
     between: float = 0.02
     # Smallest share of values on each rail in a railed channel
     rail_share: float = 0.02
+    # A constant channel is a fault only at these values (None: at any value). robocoin lane104:
+    # an idle arm's channel held at 0 (closed) while its jaws stay open; held at 1 it is right
+    constant_at: tuple[float, ...] | None = None
+    # Look for railed channels
+    railed: bool = True
 
     @staticmethod
     def parse(raw: JsonObject) -> GripperFaults:
-        unknown = set(raw) - {"rails", "tolerance", "between", "rail_share", "notes"}
+        known = {"rails", "tolerance", "between", "rail_share", "constant_at", "railed", "notes"}
+        unknown = set(raw) - known
         if unknown:
             raise ValueError(f"gripper_faults: unknown keys {sorted(unknown)}")
         lo, hi = (float(v) for v in raw["rails"])  # type: ignore[union-attr]
@@ -56,6 +65,10 @@ class GripperFaults:
             tolerance=float(raw.get("tolerance", 0.002)),  # type: ignore[arg-type]
             between=float(raw.get("between", 0.02)),  # type: ignore[arg-type]
             rail_share=float(raw.get("rail_share", 0.02)),  # type: ignore[arg-type]
+            constant_at=None
+            if raw.get("constant_at") is None
+            else tuple(float(v) for v in raw["constant_at"]),  # type: ignore[union-attr]
+            railed=bool(raw.get("railed", True)),
         )
 
 
@@ -67,7 +80,13 @@ def fault(values: np.ndarray, config: GripperFaults) -> str | None:
     if len(inner) < 3:
         return None
     if inner.min() == inner.max():
-        return "constant"
+        if config.constant_at is None or any(
+            abs(inner[0] - v) <= config.tolerance for v in config.constant_at
+        ):
+            return "constant"
+        return None
+    if not config.railed:
+        return None
     lo, hi = config.rails
     low = np.abs(inner - lo) <= config.tolerance
     high = np.abs(inner - hi) <= config.tolerance

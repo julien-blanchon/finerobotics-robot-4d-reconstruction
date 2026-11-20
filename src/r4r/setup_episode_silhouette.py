@@ -1009,11 +1009,16 @@ def untried(root: Path, camera: str, episodes: tuple[int, ...] | list[int]) -> l
 
 
 def pick_frames(
-    state: np.ndarray, count: int, moving: tuple[int, ...], degrees: float
+    state: np.ndarray,
+    count: int,
+    moving: tuple[int, ...],
+    degrees: float,
+    margin: float = 0.05,
 ) -> list[int]:
     """`count` frame indices spread in time over the frames whose `moving` columns leave the
     rest pose by more than `degrees` (all interior frames when none is given or none moves),
-    never within `EDGE` frames of the ends."""
+    never within `EDGE` frames of the ends; the first and last at the `margin` and
+    1 - `margin` quantiles of those frames (0: the first and last of them)."""
 
     n = len(state)
     inner = np.arange(min(EDGE, n // 4) + 1, max(n - min(EDGE, n // 4) - 1, 2))
@@ -1024,7 +1029,7 @@ def pick_frames(
     if moving:
         away = inner[np.abs(state[inner][:, list(moving)]).max(1) > degrees]
         pool = away if len(away) else inner
-    targets = np.quantile(pool, np.linspace(0.05, 0.95, count))
+    targets = np.quantile(pool, np.linspace(margin, 1.0 - margin, count))
     return sorted({int(pool[np.argmin(np.abs(pool - x))]) for x in targets})
 
 

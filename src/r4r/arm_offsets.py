@@ -28,7 +28,8 @@ later run tries it no more. Ported from the lane01 HF refit (2026-11-18,
 `/e/project1/reformo/blanchon1/archives/kuavo-lane01-hf-refit-2026-11-18.tar`: `hfroll.py`,
 `kroll2.py`, `kgather.py`, `kopt.py`): same crops, classifier, score maps and fit.
 
-    python -m r4r.arm_offsets DATASET EPISODE... [--option value]   # fit, print, write nothing
+    python -m r4r.arm_offsets DATASET EPISODE... [--option name=json]   # fit, print, write nothing
+                                                # (the dataset's production options by default)
 """
 
 from __future__ import annotations
@@ -620,6 +621,22 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
             results = []
 
 
+def dataset_options(root: Path) -> dict[str, Any]:
+    """The dataset's `arm_offsets` stage options from `priors/production.json` (none: {}), so
+    that the command line fits as `r4r produce` does (hiw-500's Dex1 bodies and classifier;
+    the defaults are Kuavo's)."""
+
+    from r4r.produce import steps_for
+
+    steps = steps_for(f"{root.parent.parent.name}/{root.name}")
+    found = next((s for s in steps.setup if s.stage == "arm_offsets"), None)
+    return {} if found is None else {k: _plain(v) for k, v in found.options}
+
+
+def _plain(value: Any) -> Any:
+    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
 def main(argv: list[str] | None = None) -> None:
     import sys
 
@@ -633,7 +650,7 @@ def main(argv: list[str] | None = None) -> None:
         options[key] = json.loads(raw)
         del args[i : i + 2]
     root = dataset_root(args[0])
-    config = OffsetConfig.from_options(options)
+    config = OffsetConfig.from_options(dataset_options(root) | options)
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "4")))
     for number in (int(a) for a in args[1:]):
         with contextlib.suppress(KeyboardInterrupt):

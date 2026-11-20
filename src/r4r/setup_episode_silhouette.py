@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    import pyarrow as pa
     import torch
 
     from r4r.produce import SetupContext
@@ -358,11 +359,10 @@ def tight_setup(
     if distance <= o.probe_spread and all(tuple(p) in agreed for p in kept.values()):
         return candidates
     if kept:
-        import pyarrow.parquet as pq
 
         from r4r.data.priors import episode_table_path
 
-        t = pq.read_table(episode_table_path(context.root)).to_pandas()
+        t = read_episodes(episode_table_path(context.root)).to_pandas()
         t = t[(t.camera == o.camera) & t.episode.isin(list(kept))].set_index("episode")
         gate = (
             f"setup {name}: probes spread {distance:.3f} m (<= {o.probe_spread}) "
@@ -466,6 +466,23 @@ def spread(items: list[int], count: int) -> list[int]:
     return [items[i] for i in picks]
 
 
+def read_episodes(path: Path) -> pa.Table:
+    """The episodes table at `path`, read again after a short wait when the read fails: other
+    workers of the run replace it while this one reads (an unlocked read failed with `Couldn't
+    deserialize thrift`, dual-franka local run, 2026-11-20)."""
+
+    import pyarrow.parquet as pq
+
+    for attempt in range(5):
+        try:
+            return pq.read_table(path)
+        except OSError:
+            if attempt == 4:
+                raise
+            time.sleep(0.5 * (attempt + 1))
+    raise AssertionError  # unreachable
+
+
 def tried_poses(root: Path, camera: str) -> dict[int, list[float] | None]:
     """Episodes this stage tried for `camera` (a `sil_loss.<camera>`): their written pose, or
     None where it was refused."""
@@ -477,7 +494,7 @@ def tried_poses(root: Path, camera: str) -> dict[int, list[float] | None]:
     path = episode_table_path(root)
     if not path.exists() or LOSS + camera not in pq.read_schema(path).names:
         return {}
-    t = pq.read_table(path)
+    t = read_episodes(path)
     columns = [t[k].to_pylist() for k in POSE] if set(POSE) <= set(t.column_names) else None
     out: dict[int, list[float] | None] = {}
     for i, (e, c, v) in enumerate(
@@ -884,7 +901,6 @@ def _episode_keys(
     """Per episode of the episodes table: its station, per-camera stations and the cameras
     with a recorded pose (as `r4r.plan._record_groups` reads them)."""
 
-    import pyarrow.parquet as pq
 
     from r4r.data.priors import STATION_PREFIX, episode_table_path
     from r4r.plan import _not_null
@@ -892,7 +908,7 @@ def _episode_keys(
     path = episode_table_path(root)
     if not path.exists():
         return {}
-    table = pq.read_table(path)
+    table = read_episodes(path)
     columns = set(table.column_names)
     number = table["episode"].to_pylist()
     camera = table["camera"].to_pylist() if "camera" in columns else [None] * len(number)
@@ -940,14 +956,13 @@ def _group_lookup(root: Path, priors: object):  # noqa: ANN202
 def untried(root: Path, camera: str, episodes: tuple[int, ...] | list[int]) -> list[int]:
     """`episodes` with no `sil_loss.<camera>` value in the episodes table."""
 
-    import pyarrow.parquet as pq
 
     from r4r.data.priors import episode_table_path
 
     path = episode_table_path(root)
     if not path.exists():
         return list(episodes)
-    table = pq.read_table(path)
+    table = read_episodes(path)
     column = LOSS + camera
     if column not in table.column_names:
         return list(episodes)
@@ -1479,14 +1494,13 @@ def calibrated_poses(root: Path, camera: str, cap: int) -> list[tuple[np.ndarray
 def _table_poses(root: Path, camera: str) -> np.ndarray:
     """`[n, 7]` (x, y, z, qw, qx, qy, qz) of the episodes table's finite poses of `camera`."""
 
-    import pyarrow.parquet as pq
 
     from r4r.data.priors import episode_table_path
 
     path = episode_table_path(root)
     if not path.exists():
         return np.zeros((0, 7))
-    table = pq.read_table(path)
+    table = read_episodes(path)
     if not set(POSE) <= set(table.column_names) or "camera" not in table.column_names:
         return np.zeros((0, 7))
     mine = np.array([c == camera for c in table["camera"].to_pylist()])

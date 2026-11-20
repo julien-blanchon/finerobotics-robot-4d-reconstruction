@@ -250,6 +250,22 @@ earlier number).
   miss fails it), and the lane's 2 % target is not shown. **No-go for now**: the per-setup route
   stays off (`production.json` keeps the per-episode route, also not run); what it needs is a
   member-level detector of a moved camera, or that tightest setting validated on more clicks.
+  **Validated at the tightest setting (2026-11-20, `camval`): go.** `probe_spread` (new): a setup
+  is placed only when at least two probes are kept, every kept probe is a candidate (agrees with
+  another within `agree_px`) and their camera positions lie within 5 cm of their median; else its
+  probes are refused again and its members stay NaN. With agree 10 px, check 20 px, verify 2.0,
+  on 80 fresh setups never used before (`dfv`: 40 per camera, 4 random members each; probes are
+  the stage's), run on the login node (the HF run timed out, then the budget closed): the
+  members' episodes touched 76 camera_right and 46 camera_left setups; **44 and 21 placed**,
+  holding 61 % and 47 % of those setups' uncovered episodes; inside placed setups 170 of 182 and
+  69 of 88 members kept (~57 % and ~37 % of the uncovered camera-episodes get a pose). Fresh
+  checked clicks on kept members (two blind readings, an independent check): **96 clicks, 96
+  camera-episodes, 7.2 px median, p90 13.3, 1 over 30 px (31.0 px, 1 %)**; camera_left 37
+  clicks, 6.5 px, 1 over; camera_right 59, 8.7 px, none over (max 23.4). The stages are on in
+  `production.json`. Cost at most the per-setup estimate above (~$11.6; refused setups skip
+  their member checks). A worker crashed reading the episodes table while another replaced it
+  (`Couldn't deserialize thrift`); unlocked reads now retry (`read_episodes`). Overlays and click
+  sets: `/tmp/blanchon1/ovn/dfv/overlays`, `checked_a.json`, `checked_b.json`, `scores_*.json`.
 
 - **DROID** (`droid/droid`). Seeds from the episode's *session*: DROID's calibration is shared by the
   episodes of a session, and the episodes that share this episode's record of the *other* exterior
@@ -293,7 +309,7 @@ earlier number).
 
 | root | before: $ per 1k camera-episodes / full run | after: $ per 1k / full run | coverage of the uncovered (pilot) | clicks on kept (fresh, checked) | go / no-go |
 |---|---|---|---|---|---|
-| dual-franka | $0.72 / ~$66 (92,000) | $0.13 / **~$11.6** (probes $0.5, member checks $5.9, masks $5.2) | 47 of 60 setups; 272 of 316 camera-episodes | 9.2 px, > 30 px 12 % (n 57) | **no-go** (false accepts) |
+| dual-franka | $0.72 / ~$66 (92,000) | $0.13 / **<= ~$11.6** (probes $0.5, member checks $5.9, masks $5.2) | tight probes (2026-11-20): 65 of 122 setups; ~57 % / ~37 % of the uncovered camera-episodes (right / left) | 7.2 px, > 30 px 1 of 96 (2026-11-20; loose gates: 9.2 px, 12 %, n 57) | **go** at agree 10, check 20, verify 2, probes within 5 cm |
 | DROID | $0.72 / ~$12.7 (17,700) | $0.31 / **~$5.5** (fit $0.11, check $0.02, masks $0.18) | 5-10 % (7-8 of 80; 38 of 520 fresh) | 12.5 px, > 30 px 2 of 44 camera-episodes (n 58, 2026-11-20) | **go**: held removed |
 | robointer-droid | $0.72 / ~$12.7 (17,600) | **~$0.06** (DROID's outcome through the map; 192 unmapped fitted) | as DROID | as DROID | go, after DROID |
 | lane100 walking | $0.04 (1,912 episodes) | $0.04 | 1,912 (base NaN) | 19.1 px, > 30 px 31 % (n 62; standing 15.7, 32 %) | go |

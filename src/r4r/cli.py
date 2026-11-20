@@ -459,6 +459,11 @@ def _prepare_rig(
                 if c.name in names and c.intrinsics is not None
             },
             None if found is None else found.to(intrinsics),
+            {
+                c.name: tuple((f / stride, *v) for f, *v in c.turns)
+                for c in e.cameras
+                if c.name in names and c.turns
+            },
         )
         for e, found, k in zip(loaded, keypoints, fitted, strict=True)
     ]
@@ -1538,6 +1543,9 @@ class Reconstruct:
         replay["time_offset_solve"] = float(solve.get("time_offset", 0.0))
         for joint, value in solve.get("joint_offsets", {}).items():
             replay["joint_offsets"][joint] = replay["joint_offsets"].get(joint, 0.0) + value
+        turned = {c.name: [list(k) for k in c.turns] for c in loaded.cameras if c.turns}
+        if turned:  # frames at the dataset's rate (spec `r4r/camera/<cam>/link_turns`)
+            replay["camera_turns"] = turned
         summary["replay"] = replay
         return frame_table(layout, values), summary, layout.to_json()
 

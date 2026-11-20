@@ -20,16 +20,19 @@ recorded pitch does not follow the real head), one dataset mount does not fit. P
    precision + recall at a quarter of the image size, `starts` starts jittered by `jitter_deg`
    around the start, Adam (CPU: ~3-20 s per episode);
 4. gates, all needed: the loss at most `gate_loss`; the correction's angle at most `max_deg`;
-   two-sample agreement: the fit repeated on the even and on the odd frames alone (from the
-   full fit), their rotations within `agree_deg`; with `segments` > 1, a drift gate: the fit
-   repeated on that many runs of consecutive frames, each within `segment_deg` of the full one
-   (a head that leaves the recorded angles within the episode: deco50); with `check_px`, `r4r check`'s estimate
-   (`check`: `camera`, or `motion`, the motion shift alone: on a head view of an aligned robot
-   the edge shift can latch onto scene edges) on the episode reconstructed with the new mount
-   at most `check_px` at 512 px wide (`confirm`). A passing episode gets the mount as the
-   camera's recorded pose in the episodes table (`x, y, z, qw, qx, qy, qz`: a moving camera's
-   record is its mount on its link; held, the fast route), and so do the cameras of `with` (a
-   stereo partner on the same link: the same link-frame correction applied to its own start,
+   two-sample agreement: the fit repeated on the even and on the odd frames alone (from the full
+   fit), their rotations within `agree_deg`; with `segments` > 1, a drift gate: the fit repeated
+   on that many runs of consecutive frames, each within `segment_deg` of the full one (a head
+   that leaves the recorded angles within the episode: deco50); with `turns`, a keyframe per run
+   of that many frames instead (the mount interpolated between them, written as the camera's
+   `turns`, `Options.turns`); with `check_px`, `r4r check`'s estimate (`check`: `camera`, or
+   `motion`, the motion shift alone: on a head view of an aligned robot the edge shift can latch
+   onto scene edges) on the episode reconstructed with the new mount (the episode's one mount,
+   without turns: the motion shift needs pairs of frames with the camera still) at most
+   `check_px` at 512 px wide (`confirm`). A passing episode gets the mount as the camera's
+   recorded pose in the episodes table (`x, y, z, qw, qx, qy, qz`: a moving camera's record is
+   its mount on its link; held, the fast route), and so do the cameras of `with` (a stereo
+   partner on the same link: the same link-frame correction applied to its own start,
    `with_positions`). Every tried episode gets `sil_loss.<camera>` (a later run does not try it
    again) and the attempt in `setup-episode-mount-<camera>.jsonl`. A failing episode keeps no
    record: with the camera's dataset block left without a mount the camera is NaN there
@@ -103,6 +106,14 @@ class Options:
     # mount: deco50). 0: off
     segments: int = 0
     segment_deg: float = 8.0
+    # Turns within the episode: the fit repeated on every run of `turns` consecutive masked
+    # frames (from the full fit); each run's rotation relative to the full one is a keyframe at
+    # the run's mean frame, written as the camera's `turns` (`EpisodeRecord.turns`: the mount
+    # interpolated between keyframes). A run whose loss exceeds `turn_loss` gives no keyframe;
+    # with fewer than `min_turns` of the runs left the episode is not kept. 0: off (one mount)
+    turns: int = 0
+    turn_loss: float = 4.0
+    min_turns: float = 0.6
     check_px: float = 0.0
     # Which `r4r check` estimate the gate reads: `camera` (motion shift when its evidence holds,
     # else the edge shift) or `motion` (the motion shift alone). On a head view of an aligned
@@ -151,10 +162,12 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     for start in range(0, len(todo), o.batch):
         rows = run_batch(context, o, todo[start : start + o.batch])
         with _locked(context.target / f".setup-episode-mount-{o.camera}.lock"):
-            write(context.root, o, rows)
+            # The check gate reads the episode's one mount: turns move the camera in every
+            # frame, and `r4r check`'s motion shift needs pairs of frames with the camera still
+            write(context.root, o, rows, turns=False)
             if o.check_px > 0 and not context.masks_only:
                 confirm(context, o, rows)
-                write(context.root, o, rows)
+            write(context.root, o, rows)
             with (context.target / f"setup-episode-mount-{o.camera}.jsonl").open("a") as log:
                 for row in rows:
                     log.write(json.dumps(row) + "\n")
@@ -471,6 +484,24 @@ class MountFitter:
         size = math.degrees(np.linalg.norm(rotation_vector(full.rotation @ self.bias)))
         kept = full.loss <= o.gate_loss and size <= o.max_deg and agree <= o.agree_deg
         kept = kept and (o.segments <= 1 or drift <= o.segment_deg)
+        keys: list[list[float]] = []
+        if o.turns > 0:
+            runs = [
+                r
+                for r in np.array_split(np.arange(len(frames)), math.ceil(len(frames) / o.turns))
+                if len(r)
+            ]
+            both = np.vstack([start, np.zeros((1, 3))])
+            for r in runs:
+                index = torch.as_tensor(r)
+                part = self.fit(points[index], distance[index], pixels[index], both, o.steps)
+                if part.loss <= o.turn_loss:
+                    relative = rotation_vector(part.rotation @ full.rotation.T)
+                    keys.append(
+                        [float(np.mean([frames[i] for i in r]))]
+                        + [round(float(v), 6) for v in relative]
+                    )
+            kept = kept and len(keys) >= o.min_turns * len(runs)
         poses = {n: self.mount(n, full) for n in o.cameras}
         return {
             "episode": episode,
@@ -485,11 +516,13 @@ class MountFitter:
             "angle_deg": round(size, 3),
             "agree_deg": round(agree, 3),
             **({"segment_deg": round(drift, 3)} if o.segments > 1 else {}),
+            **({"turns": keys} if o.turns > 0 else {}),
             "pose": poses[o.camera] if kept else None,
             "rejected": None if kept else poses[o.camera],
             "poses": poses,
             "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg"
-            + (f", {o.segments} segments <= {o.segment_deg} deg" if o.segments > 1 else ""),
+            + (f", {o.segments} segments <= {o.segment_deg} deg" if o.segments > 1 else "")
+            + (f", keyframes (loss <= {o.turn_loss}) >= {o.min_turns}" if o.turns > 0 else ""),
             "fit_s": round(time.perf_counter() - began, 2),
         }
 
@@ -550,7 +583,7 @@ def angle(a: np.ndarray, b: np.ndarray) -> float:
     return math.degrees(math.acos(c))
 
 
-def write(root: Path, o: Options, rows: list[dict]) -> None:
+def write(root: Path, o: Options, rows: list[dict], turns: bool = True) -> None:
     """The rows into the episodes table: every camera of `o.cameras` gets the row's mount where
     kept, `sil_loss.<camera>` on each (`setup_episode_silhouette.write`)."""
 
@@ -565,3 +598,37 @@ def write(root: Path, o: Options, rows: list[dict]) -> None:
             for r in rows
         ]
         sil.write(root, name, mine)
+        if o.turns > 0:
+            keys = {r["episode"]: r.get("turns") if r["pose"] and turns else None for r in rows}
+            write_turns(root, name, keys)
+
+
+def write_turns(root: Path, camera: str, turns: dict[int, list[list[float]] | None]) -> None:
+    """The episodes' keyframes into the camera's rows of the episodes table (`turns`: flat
+    frame, rotation vector, ...; null where not kept), after `setup_episode_silhouette.write`
+    added the rows."""
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from r4r.data.priors import episode_table_path
+
+    path = episode_table_path(root)
+    table = pq.read_table(path)
+    old = table["turns"].to_pylist() if "turns" in table.column_names else [None] * len(table)
+    values = [
+        ([v for k in turns[e] for v in k] if turns[e] else None)
+        if c == camera and e in turns
+        else v
+        for e, c, v in zip(
+            table["episode"].to_pylist(), table["camera"].to_pylist(), old, strict=True
+        )
+    ]
+    array = pa.array(values, pa.list_(pa.float64()))
+    if "turns" in table.column_names:
+        table = table.set_column(table.column_names.index("turns"), "turns", array)
+    else:
+        table = table.append_column("turns", array)
+    tmp = path.with_suffix(".parquet.tmp")
+    pq.write_table(table, tmp)
+    tmp.replace(path)

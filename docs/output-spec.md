@@ -134,7 +134,7 @@ statistics) and r4r's own, all named `r4r/...` (slash-separated like LeRobot's o
 | column | type | content |
 |---|---|---|
 | `r4r/source_episode_index` | int64 | the delivered episode (equal to `episode_index` unless a sample was exported) |
-| `r4r/route` | string | `fast` (held or recorded values), `light` (episode-scope unknowns solved on bursts of frames), `full` (whole rig), `failed` |
+| `r4r/route` | string | `fast` (held or recorded values), `light` (episode-scope unknowns solved on bursts of frames), `full` (whole rig), `failed`, `not_produced` (a partial export: the run stopped before this episode was produced; values NaN, `r4r/valid` false) |
 | `r4r/error` | string | why the episode failed (null otherwise) |
 | `r4r/valid` | bool | false: the state does not drive the video (`sync`), the arm state is frozen, or the integrity scan found a fault of severity `invalid`; true: sync and frozen ran and passed; null: not checked |
 | `r4r/sync_rho` | float64 | mean correlation of image change and state-predicted motion (`r4r check`) |

@@ -496,7 +496,7 @@ def main(argv: list[str]) -> None:
     )
     worst: dict[str, list[float]] = {}
     for index in chosen:
-        if replay.episodes[index].get("r4r/route") == "failed":
+        if replay.episodes[index].get("r4r/route") in ("failed", "not_produced"):
             continue  # NaN throughout: nothing to replay
         for name, (d, r) in replay.check(index).items():
             w = worst.setdefault(name, [0.0, 0.0])

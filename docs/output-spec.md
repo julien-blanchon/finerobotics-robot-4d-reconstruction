@@ -351,6 +351,15 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
   rest on the object, and the drawn jaws pass into it. This is not corrected: a model reads
   `gripper` as the gripper's command / closure, contact from the images. Values past contact
   (the jaws drawn through each other) read 0.
+- **A binary command recovered (priors `gripper_recovery`, `r4r.gripper_recovery`).** A
+  simulated dataset that records its gripper only as the open/close command (InternData-A1
+  franka-5c46641bda) gets two features r4r computes from that command, published under their own
+  names next to the delivered columns, which stay as delivered: `r4r/gripper.state` (the
+  gripper's driven joints, rad: the simulator's velocity-limited close and first-order open,
+  stopping at each grasp's stop read in the wrist view) and `r4r/gripper.action` (the next
+  frame's `r4r/gripper.state`). `meta/robot.json` maps the gripper joints from
+  `r4r/gripper.state`, so the jaws, `gripper`, `aperture` and fingertips follow it; the features'
+  `info` names the method and its parameters.
 - **Which channel.** A dataset's priors may say `gripper_source` (`measured`: the jaws'
   position, which stops at the object; `command`), exported as `meta/robot.json` effectors'
   `opening_source` (null: not known).

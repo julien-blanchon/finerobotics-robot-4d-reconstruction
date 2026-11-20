@@ -21,7 +21,9 @@ replays exactly. Episodes the reconstruction covers in full are exported with ev
 episode (failed ones NaN); a sample is renumbered from 0 (`r4r/source_episode_index`). Videos are
 linked file by file. A dataset whose priors groups bring their own descriptions stays one
 dataset: one URDF per group (`robot.json` `groups`, `r4r/group` per episode). Joint features the
-delivery lacks (an `r4r ik` or upstream side table) are published as `observation.joints.*`.
+delivery lacks (an `r4r ik` or upstream side table) are published as `observation.joints.*`;
+features r4r computes on load (`r4r.gripper_recovery`: `r4r/gripper.state`, `r4r/gripper.action`)
+under their own names, next to the delivered columns they are computed from.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import math
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -390,6 +392,9 @@ class _Model:
     side: dict[str, str]
     # Cameras whose mount turns within some episode (`r4r/camera/<cam>/link_turns`)
     turned: tuple[str, ...] = ()
+    # Features r4r computes on load (`r4r.gripper_recovery`), published under their own names:
+    # name → their `info.json` declaration
+    derived: dict[str, JsonObject] = field(default_factory=dict)
 
     @property
     def parsed(self) -> list[replay.Joint]:
@@ -467,6 +472,7 @@ def _union(parts: list[_Part], models: dict[str | None, _Model]) -> JsonObject:
                 "names": None,
                 "info": {"source": "r4r: joint states the delivery lacks (IK, upstream records)"},
             }
+        features |= {n: dict(f) for n, f in model.derived.items()}
     return {"features": features, "cameras": cameras}
 
 
@@ -535,6 +541,9 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         name = tables.resolve(name)  # the root's own name (a Hub copy's `publisher.<name>`)
         if name in info["features"]:
             width = int(np.prod(info["features"][name]["shape"]))
+        elif name in tables.derived:  # computed on load (`r4r.gripper_recovery`): own name
+            width = int(np.prod(tables.features[name]["shape"]))
+            side[name] = name
         else:  # a side table's feature (`r4r ik`, upstream records): published by the export
             table = tables.side
             if table is None or name not in table.features:
@@ -610,8 +619,9 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             "joint_time_offsets": dict(lag.get("joint_time_offsets", {})),
         },
         joint_offsets={} if fitted is None else {k: float(v) for k, v in fitted.offsets.items()},
-        side=side,
+        side=side | {n: n for n in tables.derived if n not in side},
         turned=turned_cameras(root),
+        derived={n: dict(tables.features[n]) for n in sorted(tables.derived)},
     )
 
 
@@ -1080,9 +1090,14 @@ def _side_values(root: Path, model: _Model, episode: int, count: int) -> dict[st
         return {}
     from r4r.data.lerobot import _root
 
-    table = _root(root).tables.side
-    assert table is not None
-    found = table.rows(episode, list(model.side.values()))
+    tables = _root(root).tables
+    names = list(model.side.values())
+    computed = [n for n in names if n in tables.derived]
+    found = tables.rows(episode, computed) if computed else {}
+    stored = [n for n in names if n not in tables.derived]
+    if stored:
+        assert tables.side is not None
+        found |= tables.side.rows(episode, stored)
     out = {}
     for published, name in model.side.items():
         value = np.asarray(found[name], np.float32).astype(np.float64).reshape(count, -1)

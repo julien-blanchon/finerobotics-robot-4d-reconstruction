@@ -259,20 +259,31 @@ class State:
 # -- 2. data files -----------------------------------------------------------------------
 
 
-def data_files(root: Path) -> list[tuple[int, int]]:
-    """The delivered data files (chunk, file) in order, from `meta/episodes`."""
+def data_files(root: Path, episodes: set[int] | None = None) -> list[tuple[int, int]]:
+    """The delivered data files (chunk, file) in order, from `meta/episodes`; with `episodes`,
+    only the files holding one of them."""
 
     found = set()
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
-        table = pq.read_table(path, columns=["data/chunk_index", "data/file_index"])
-        found |= set(
-            zip(
+        columns = ["episode_index", "data/chunk_index", "data/file_index"]
+        table = pq.read_table(path, columns=columns)
+        found |= {
+            (c, f)
+            for e, c, f in zip(
+                table["episode_index"].to_pylist(),
                 table["data/chunk_index"].to_pylist(),
                 table["data/file_index"].to_pylist(),
                 strict=True,
             )
-        )
+            if episodes is None or int(e) in episodes
+        }
     return sorted((int(c), int(f)) for c, f in found)
+
+
+def produced(reconstruction: Path) -> set[int]:
+    """The episodes the reconstruction's shards hold (the export index `context` wrote)."""
+
+    return {int(e) for e in pq.read_table(reconstruction / INDEX)["episode"].to_pylist()}
 
 
 class _Meta:
@@ -549,13 +560,20 @@ def _group(args: tuple[str, str, list[tuple[int, int]], str]) -> list[JsonObject
 
 
 def export_files(
-    root: Path, reconstruction: Path, dest: Path, part: str = "0/1", workers: int = 1
+    root: Path,
+    reconstruction: Path,
+    dest: Path,
+    part: str = "0/1",
+    workers: int = 1,
+    produced_only: bool = False,
 ) -> list[JsonObject]:
     """This part's data files (module doc), split over `workers` processes in contiguous
-    groups (each loads only its episodes' checks and shards); done files skipped."""
+    groups (each loads only its episodes' checks and shards); done files skipped.
+    `produced_only`: only the data files holding a produced episode (a pilot's export: its
+    other episodes `not_produced`; no `assemble` over the root follows)."""
 
     i, n = (int(v) for v in part.split("/"))
-    files = data_files(root)[i::n]
+    files = data_files(root, produced(reconstruction) if produced_only else None)[i::n]
     todo = [(c, f) for c, f in files if not (dest / PARTS / f"{part_name(c, f)}.json").exists()]
     print(f"part {part}: {len(files)} data files, {len(todo)} to export", flush=True)
     if not todo:
@@ -844,6 +862,9 @@ def main() -> None:
     p.add_argument("dest", type=Path)
     p.add_argument("--part", default="0/1")
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument(
+        "--produced-only", action="store_true", help="only the data files of produced episodes"
+    )
     p = sub.add_parser("assemble")
     p.add_argument("dataset")
     p.add_argument("reconstruction", type=Path)
@@ -856,7 +877,7 @@ def main() -> None:
     if args.command == "context":
         print(json.dumps(context(root, recon))[:2000])
     elif args.command == "files":
-        export_files(root, recon, args.dest, args.part, args.workers)
+        export_files(root, recon, args.dest, args.part, args.workers, args.produced_only)
     else:
         assemble(root, recon, args.dest)
 

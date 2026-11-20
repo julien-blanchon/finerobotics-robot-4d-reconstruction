@@ -17,8 +17,13 @@ run from the run's own images, no clicks:
    projected through the route's camera and lens) and that arm's mask, compared by their centre
    lines (skeletons: the description's shells are thinner than the real arm's), each distance clipped
    at `clip` px, plus a Gaussian prior of `prior_deg`; Nelder-Mead from zero.
-5. **Gates** (per arm): at least `min_frames` usable frames; the fitted chamfer at most
-   `max_chamfer` px and better than at zero by `min_gain` px; every offset within `max_deg`;
+   Plus the along-the-arm term (`tip_weight`): the arm masks' distal end against the drawn
+   arm's along the drawn forearm (outline chamfers barely see an arm drawn slid along itself;
+   a real end beyond the drawn one is down-weighted, `tip_back`: often a held object).
+5. **Gates** (per arm): an arm whose chamfer at zero is under `min_before` and whose drawn end
+   is within `min_tip` of the real one is left at zero, not flagged; else at least
+   `min_frames` usable frames; the fitted chamfer at most `max_chamfer` px, the ends within
+   `max_tip`, and better than at zero (chamfer + end) by `min_gain` px; every offset within `max_deg`;
    the fits on the even and on the odd episodes alone put the wrist within `agree_px` of
    each other on every frame (median). An arm that fails keeps zero offsets.
 
@@ -93,6 +98,25 @@ class RunConfig:
     # links) and isotropically by `inflate_hand` (hand and fingers), for a description whose
     # shells are thinner than the real robot's
     match: str = "outline"
+    # A second SAM 3 prompt for the hands (None: arms only): the drawn hand (`hand_bodies`) is
+    # matched to that arm's hand mask with weight `hand_weight`, and the trigger (`min_before`)
+    # is on the hand's chamfer at zero (the arm masks' outline matches the drawing even when
+    # the hand is drawn 30-70 px off, e.g. along a foreshortened arm)
+    # Along-the-arm term: the arm's distal end (98th percentile of the arm's mask pixels along
+    # the drawn forearm, elbow to wrist) against the drawn arm's; outline chamfers barely see a
+    # drawing slid along the arm (the forearm shell is long and straight). `tip_weight` x the
+    # mean |difference| is added to the fit's cost; `min_tip` (px, median |difference| at zero)
+    # also triggers a fit
+    tip_weight: float = 1.0
+    # a real end beyond the drawn one is often a held object in the mask: weighted down
+    tip_back: float = 0.25
+    min_tip: float = 8.0
+    max_tip: float = 10.0  # |distal-end difference| after the fit (px)
+    elbow: str = "{side}_lower_arm_pitch_link"
+    hand_prompt: str | None = None
+    hand_bodies: str = r"^{S}_"
+    hand_weight: float = 1.0
+    min_before_hand: float = 6.0
     inflate: float = 1.7
     inflate_hand: float = 1.25
 
@@ -163,7 +187,8 @@ def _arms(route: Any, config: RunConfig) -> _Arms:
     from r4r.viz.overlay import surfaces
 
     rig = route.rig
-    key = f"{rig.loaded[0].robot} {config.bodies} {config.points} {config.inflate} {config.inflate_hand}"
+    key = (f"{rig.loaded[0].robot} {config.bodies} {config.points} {config.inflate} "
+           f"{config.inflate_hand} {config.hand_prompt} {config.hand_bodies}")
     if key in _ARMS:
         return _ARMS[key]
     mounts = tuple(CameraMount.from_prior(c.name, c.prior, c.mount, c.moving) for c in rig.streams)
@@ -185,10 +210,15 @@ def _arms(route: Any, config: RunConfig) -> _Arms:
                 p = _inflated(p, config.inflate_hand if name[0].isupper() else config.inflate,
                               hand=name[0].isupper())  # fmt: skip
                 points[s].append((int(b), p))
+    if config.hand_prompt:
+        for s in config.sides:
+            pattern = re.compile(config.hand_bodies.format(side=s, S=s[0].upper()))
+            points[f"{s}:hand"] = [(b, p) for b, p in points[s] if pattern.search(robot.body_names[b])]
     joints = {
         s: [robot.joint_qpos[robot.joint_names.index(j)] for j in config.joint_names(s)]
         for s in config.sides
     }
+    joints |= {f"{s}:hand": joints[s] for s in config.sides}
     wrist = {s: robot.body(config.wrist.format(S=s[0].upper(), side=s)) for s in config.sides}
     _ARMS[key] = _Arms(robot, points, joints, wrist)
     return _ARMS[key]
@@ -384,7 +414,7 @@ class _Frame:
 
 def _frames(
     root: Path, selection: dict[str, list[int]], masks: dict[int, dict[int, np.ndarray]],
-    config: RunConfig,
+    config: RunConfig, hands: dict[int, dict[int, np.ndarray]] | None = None,
 ) -> tuple[list[_Frame], _Arms | None]:  # fmt: skip
     """The run's usable frames, each mask split into its arms at the priors' joints."""
 
@@ -428,6 +458,21 @@ def _frames(
                     edge[s] = np.argwhere(line > 0)[:, ::-1]
                 else:
                     edge[s] = np.argwhere(cv2.Canny(part * 255, 50, 150) > 0)[:, ::-1]
+            if hands is not None and config.hand_prompt:
+                hmask = (hands.get(e, {}).get(t, np.zeros_like(mask)) > 127).astype(np.uint8)
+                hnear = {}
+                for s in config.sides:
+                    drawn, _ = _silhouette(arms, r, ci, t, W[t], f"{s}:hand", shape)
+                    hnear[s] = cv2.distanceTransform(1 - drawn, cv2.DIST_L2, 3)
+                for s in config.sides:
+                    others = [hnear[o] for o in config.sides if o != s]
+                    mine = (hnear[s] < config.band) & np.all([hnear[s] <= o for o in others], 0)
+                    part = cv2.morphologyEx((hmask & mine).astype(np.uint8), cv2.MORPH_OPEN,
+                                            np.ones((5, 5), np.uint8))  # fmt: skip
+                    k = f"{s}:hand"
+                    real[k] = part
+                    dt[k] = cv2.distanceTransform(1 - part, cv2.DIST_L2, 3)
+                    edge[k] = np.argwhere(cv2.Canny(part * 255, 50, 150) > 0)[:, ::-1]
             out.append(_Frame(e, int(t), r, ci, q[t], real, dt, edge))
     return out, arms
 
@@ -452,7 +497,7 @@ def _scores(
     for k, f in enumerate(frames):
         real = f.real[side]
         h, w = real.shape
-        if real.sum() < 200:
+        if real.sum() < (80 if side.endswith(":hand") else 200):
             out.append(None)
             continue
         drawn, uv = _silhouette(arms, f.route, f.camera, f.t, W[k], side, (h, w))
@@ -470,6 +515,48 @@ def _scores(
         if clip is not None:
             a, b = np.minimum(a, clip), np.minimum(b, clip)
         out.append(0.5 * (float(a.mean()) + float(b.mean())))
+    return out
+
+
+def _tips(
+    frames: list[_Frame], arms: _Arms, side: str, x: np.ndarray, elbow: int, border: float = 12.0
+) -> list[float | None]:  # fmt: skip
+    """Per frame, the drawn arm's distal end minus the real one's (px, along the drawn forearm
+    direction); None where the arm or its mask is not in view."""
+
+    import torch
+
+    from r4r.rago.kinematics import apply_couplings, forward_kinematics
+
+    q = torch.stack([f.q for f in frames]).clone()
+    for i, v in zip(arms.joints[side], x, strict=True):
+        q[:, i] += float(v)
+    W = forward_kinematics(arms.robot, apply_couplings(arms.robot, q)).numpy()
+    out: list[float | None] = []
+    for k, f in enumerate(frames):
+        real = f.real[side]
+        if real.sum() < 200:
+            out.append(None)
+            continue
+        ends = _uv(f.route, f.camera, f.t, np.stack([W[k, elbow, :3, 3], W[k, arms.wrist[side], :3, 3]]))
+        if len(ends) < 2 or np.linalg.norm(ends[1] - ends[0]) < 5:
+            out.append(None)
+            continue
+        axis = (ends[1] - ends[0]) / np.linalg.norm(ends[1] - ends[0])
+        drawn, _ = _silhouette(arms, f.route, f.camera, f.t, W[k], side, real.shape)
+        pa = np.argwhere(drawn > 0)[:, ::-1]
+        a = pa @ axis
+        b = np.argwhere(real > 0)[:, ::-1] @ axis
+        if len(a) < 50:
+            out.append(None)
+            continue
+        # the end must be inside the frame: a mask cut by the border reads as a short arm
+        end = pa[a >= np.percentile(a, 98)].mean(0)
+        h, w = real.shape
+        if not (border < end[0] < w - border and border < end[1] < h - border):
+            out.append(None)
+            continue
+        out.append(float(np.percentile(a, 98) - np.percentile(b, 98)))
     return out
 
 
@@ -522,14 +609,35 @@ def nelder_mead(f: Any, x: np.ndarray, step: float, iterations: int) -> np.ndarr
     return S[int(np.argmin(F))]
 
 
+def _combined(
+    frames: list[_Frame], arms: _Arms, side: str, x: np.ndarray, config: RunConfig,
+    clip: float | None,
+) -> float:  # fmt: skip
+    """The mean arm chamfer plus `hand_weight` x the mean hand chamfer (with a hand prompt)."""
+
+    sk = config.match == "skeleton"
+    a = [v for v in _scores(frames, arms, side, x, clip, sk) if v is not None]
+    total = float(np.mean(a)) if a else (clip or 40.0)
+    if config.tip_weight:
+        elbow = arms.robot.body(config.elbow.format(side=side))
+        t = np.array([v for v in _tips(frames, arms, side, x, elbow) if v is not None])
+        if len(t):
+            c = clip or 1e9
+            one = np.minimum(np.maximum(t, 0), c) + config.tip_back * np.minimum(np.maximum(-t, 0), c)
+            total += config.tip_weight * float(one.mean())
+    if config.hand_prompt and f"{side}:hand" in frames[0].real:
+        h = [v for v in _scores(frames, arms, f"{side}:hand", x, clip, False) if v is not None]
+        total += config.hand_weight * (float(np.mean(h)) if h else (clip or 40.0))
+    return total
+
+
 def _fit_side(
     frames: list[_Frame], arms: _Arms, side: str, config: RunConfig, start: np.ndarray
 ) -> np.ndarray:
     prior = math.radians(config.prior_deg)
 
     def cost(x: np.ndarray) -> float:
-        s = [v for v in _scores(frames, arms, side, x, config.clip, config.match == "skeleton") if v is not None]
-        return (float(np.mean(s)) if s else config.clip) + float(((x / prior) ** 2).sum())
+        return _combined(frames, arms, side, x, config, config.clip) + float(((x / prior) ** 2).sum())
 
     return nelder_mead(cost, start, 0.05, config.iterations)
 
@@ -537,12 +645,13 @@ def _fit_side(
 def fit_run(
     root: Path, name: str, selection: dict[str, list[int]],
     masks: dict[int, dict[int, np.ndarray]], config: RunConfig,
+    hands: dict[int, dict[int, np.ndarray]] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """One run's fit and gates (module doc): per arm `deg` (offsets, degrees), `status`,
     chamfer before / after, halves' wrist agreement."""
 
     began, began_cpu = time.perf_counter(), time.process_time()
-    frames, arms = _frames(root, selection, masks, config)
+    frames, arms = _frames(root, selection, masks, config, hands)
     record: dict[str, Any] = {"run": name, "episodes": sorted(int(e) for e in selection)}
     if arms is None or not frames:
         return record | {"status": "no view", "arms": {}}
@@ -557,12 +666,30 @@ def fit_run(
             continue
         use = [frames[k] for k in usable]
         b0 = float(np.median([before[k] for k in usable]))
-        if b0 < config.min_before:
+        use_hand = bool(config.hand_prompt) and f"{side}:hand" in use[0].real
+        if use_hand:
+            hb = [v for v in _scores(use, arms, f"{side}:hand", zero, None) if v is not None]
+            h0 = float(np.median(hb)) if hb else float("inf")
+            entry |= {"hand_before_px": round(h0, 2), "hand_frames": len(hb)}
+            quiet = b0 < config.min_before and h0 < config.min_before_hand
+        else:
+            quiet = b0 < config.min_before
+        elbow = arms.robot.body(config.elbow.format(side=side))
+        tb = [v for v in _tips(use, arms, side, zero, elbow) if v is not None]
+        t0 = float(np.median(tb)) if tb else 0.0  # signed: drawn beyond the real end
+        entry |= {"tip_before_px": round(t0, 2), "tip_signed_px": round(float(np.median(tb)), 2) if tb else None}
+        quiet = quiet and t0 < config.min_tip
+        if quiet:
             sides[side] = entry | {"before_px": round(b0, 2), "status": "zero"}
             continue
         x = _fit_side(use, arms, side, config, zero)
         after = [v for v in _scores(use, arms, side, x, None, config.match == "skeleton") if v is not None]
         a0 = float(np.median(after)) if after else float("inf")
+        ta = [v for v in _tips(use, arms, side, x, elbow) if v is not None]
+        entry["tip_after_px"] = round(float(np.median(ta)), 2) if ta else None
+        if use_hand:
+            ha = [v for v in _scores(use, arms, f"{side}:hand", x, None) if v is not None]
+            entry["hand_after_px"] = round(float(np.median(ha)), 2) if ha else None
         eps = sorted({f.episode for f in use})
         half = [[f for f in use if eps.index(f.episode) % 2 == p] for p in (0, 1)]
         if all(len(h) >= 2 for h in half):
@@ -575,8 +702,16 @@ def fit_run(
         reasons = []
         if a0 > config.max_chamfer:
             reasons.append(f"chamfer {a0:.1f} px")
-        if b0 - a0 < config.min_gain:
-            reasons.append(f"gain {b0 - a0:.1f} px")
+        tip_after = entry.get("tip_after_px")
+        gain_tip = (max(t0, 0.0) - abs(tip_after)) if tip_after is not None else 0.0
+        if tip_after is not None and abs(tip_after) > config.max_tip:
+            reasons.append(f"end {tip_after:.1f} px")
+        gain = b0 - a0 + max(gain_tip, 0.0) + ((entry["hand_before_px"] - (entry.get("hand_after_px") or 0))
+                          if use_hand and entry.get("hand_after_px") is not None else 0.0)  # fmt: skip
+        if gain < config.min_gain:
+            reasons.append(f"gain {gain:.1f} px")
+        if use_hand and (entry.get("hand_after_px") or 1e9) > config.max_chamfer:
+            reasons.append(f"hand chamfer {entry.get('hand_after_px')} px")
         if max(abs(d) for d in deg) > config.max_deg:
             reasons.append(f"offset {max(abs(d) for d in deg):.0f} deg")
         if not agree <= config.agree_px:

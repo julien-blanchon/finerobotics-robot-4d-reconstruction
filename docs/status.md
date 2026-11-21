@@ -13,6 +13,10 @@ main, rollback branch `pre-r4r`); the run stopped when the org's HF credits ran 
 lane104 (passing) and the totals by status, patched from `experiments/status/build.py` (`CURATED`);
 the covered / verified hour lines below were not recomputed.
 
+**Updated 2026-11-21:** the 12 xrobotwin IK roots (xarm6, xarm7, sawyer, kinova-gen3, fanuc-m710ic,
+jaco2-7dof, viperx-300, ur5, ur10e, flexiv-rizon4, flexiv-rizon4s, aloha-agilex, 59 h) are passing on simulation
+ground truth (`experiments/shift-fixes/FIXED.md`); their rows were patched (`CURATED`), the totals were not recomputed.
+
 ## Totals by status
 
 | status | real: datasets | real: hours | sim: datasets | sim: hours | all hours |
@@ -370,11 +374,11 @@ No frozen episode in the sample of the other 157 checked rows. Among passing and
 | robomind/tienkung-sim | x-humanoid__tien-kung | sim | 8.3 | 3,962 | camera_chest camera_head | unvalidated | partial: two static cameras, no moving camera | 8.3 | — |
 | groot-x-embodiment-sim/gr1-fixed-lower-body | fourier__gr1 | sim | 8.2 | 2,000 | front_view | unvalidated | partial: single static camera | 8.2 | — |
 | hrdexdb/inspire-dftp | ufactory__xarm6-inspire-rh56dftp | real | 7.9 | 1,085 | ego_left ego_right exo_0 exo_1 exo_2 exo_3 | not attempted |  | 0 | 0/10 |
-| xrobotwin/jaco2-7dof | kinova__jaco2_7dof | sim | 7.6 | 4,200 | head left_wrist right_wrist | unvalidated |  | 7.6 | — |
+| xrobotwin/jaco2-7dof | kinova__jaco2_7dof | sim | 7.6 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; 3-finger hand drawn, unmapped, sim shows a box gripper | 7.6 | — |
 | dexmimicgen/lift-tray | franka__panda | sim | 7.2 | 1,033 | agentview robot0_eye_in_hand robot1_eye_in_hand | unvalidated |  | 7.2 | — |
 | robocoin/lane08-agilex-cobot-magic | agilex__cobot_magic | real | 6.9 | 1,935 | cam_high_rgb cam_left_wrist_rgb_rgb cam_right_wrist_rgb_rgb | unvalidated |  | 0 | 0/10 |
 | robocoin/lane12-alphabot-2 | ai2robotics__alphabot-2 | real | 6.9 | 826 | 4 cameras | unvalidated | partial: priors by eye (head and chest frames sit on the real grippers); neck/torso not recorded | 6.9 | 0/10 |
-| xrobotwin/aloha-agilex | agilex__aloha_agilex | sim | 6.7 | 4,200 | front head left_wrist right_wrist | blocked | commanded joint states | 6.7 | — |
+| xrobotwin/aloha-agilex | agilex__aloha_agilex | sim | 6.7 | 4,200 | front head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no gripper in the description; GT in a world frame 0.648 m off the base (front 0.06 mm after it) | 6.7 | — |
 | let-base/real-dex-hand-publisher-code-depth | leju__kuavo-4 | real | 6.6 | 1,909 | head left_wrist right_wrist | unvalidated | partial: standing episodes (60%) ready on priors (overlay checked, 4 episodes, 2.35 px); mounts placed by eye, | 6.6 | 0/10 |
 | grail/unitree-g1-trajectory-only | unitree__g1 | sim | 6.4 | 1,527 |  | blocked | no camera | 0 | — |
 | robocoin/lane13-unitree-g1 | unitree__g1 | real | 6.1 | 931 | cam_high_rgb color_left_wrist color_right_wrist | unvalidated | partial: same as lane110 | 0 | 0/10 |
@@ -384,28 +388,28 @@ No frozen episode in the sample of the other 157 checked rows. Among passing and
 | agibot-world/g2-cohort-03 | agibot__g2 | real | 5.7 | 264 | 6 cameras | passing | held-out clicks after the gripper fix (`docs/verification.md`); n 5, median 7.4 px; 2026-11-16 | 5.7 | 0/10 |
 | vitra-teledata/vitra-teledata | realman__rm75-xhand | real | 5.7 | 2,611 | head | blocked | the only camera moves independently of the robot description | 0 | 0/10 |
 | hrdexdb/inspire-f1 | ufactory__xarm6-inspire-rh56f1 | real | 5.6 | 1,056 | ego_left ego_right exo_0 exo_1 exo_2 exo_3 | not attempted |  | 0 | 0/10 |
-| xrobotwin/kinova-gen3 | kinova__gen3 | sim | 5.4 | 4,200 | head left_wrist right_wrist | unvalidated |  | 5.4 | — |
-| xrobotwin/ur10e | ur__ur10e | sim | 4.9 | 4,200 | head left_wrist right_wrist | unvalidated | partial: commanded states; left-arm episodes with p90 EE error ~150 mm | 4.9 | — |
+| xrobotwin/kinova-gen3 | kinova__gen3 | sim | 5.4 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no gripper in the description | 5.4 | — |
+| xrobotwin/ur10e | ur__ur10e | sim | 4.9 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; Robotiq fingers unmapped (command-only gripper); 1 IK-unreachable frame 5.8 mm | 4.9 | — |
 | robomind2/tianyi-mobile-1d68841d0290 | x-humanoid__tianyi2 | real | 4.7 | 1,779 | camera_top | unvalidated | partial: priors drafted (head camera link, base odometry), not calibrated | 0 | 0/3 |
-| xrobotwin/flexiv-rizon4s | flexiv__rizon4s | sim | 4.7 | 4,200 | head left_wrist right_wrist | unvalidated | partial: commanded states (camera error ~10 mm slow, ~30 mm p90 moving) | 4.7 | — |
+| xrobotwin/flexiv-rizon4s | flexiv__rizon4s | sim | 4.7 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; Robotiq fingers unmapped (command-only gripper); left/right TCP differ 32 mm | 4.7 | — |
 | dexmimicgen/pouring | fourier__gr1 | sim | 4.7 | 1,009 | agentview robot0_eye_in_left_hand robot0_eye_in_right_hand | unvalidated | partial: as coffee (same cameras), not run | 4.7 | — |
 | deco50/core28 | unitree__h1_2 | real | 4.7 | 1,074 | color_0 color_1 | failing | `verify/clicks/deco50__core28.json`; n 10, median 29.8 px, p90 80.6; 2026-11-17 | 4.7 | 0/3 |
 | xrobotwin/piper | agilex__piper | sim | 4.6 | 4,200 | head left_wrist right_wrist | blocked | commanded joint states (`observation.state == action`) | 0 | — |
 | dexmimicgen/coffee | fourier__gr1 | sim | 4.5 | 1,014 | agentview robot0_eye_in_left_hand robot0_eye_in_right_hand | unvalidated | partial: cameras from source, overlay consistent; the static camera's fit moves 6 cm from the source value (un | 4.5 | — |
 | dexmimicgen/can-sort-random | fourier__gr1 | sim | 4.5 | 1,020 | frontview robot0_eye_in_left_hand robot0_eye_in_right_hand | unvalidated | partial: cameras from source (joint map fixed), not run | 4.5 | — |
-| xrobotwin/sawyer | rethink__sawyer | sim | 4.5 | 4,200 | head left_wrist right_wrist | unvalidated | partial (part 2) | 4.5 | — |
-| xrobotwin/viperx-300 | trossen__viperx_300 | sim | 4.4 | 4,200 | head left_wrist right_wrist | unvalidated |  | 4.4 | — |
+| xrobotwin/sawyer | rethink__sawyer | sim | 4.5 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no fingers in the description | 4.5 | — |
+| xrobotwin/viperx-300 | trossen__viperx_300 | sim | 4.4 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; gripper visuals rotated 2026-11-21; fingers from the commanded opening, sim gripper shape differs | 4.4 | — |
 | xrobotwin/franka | franka__panda | sim | 4.4 | 4,200 | head left_wrist right_wrist | not attempted |  | 0 | — |
 | groot-x-embodiment-sim/gr1-arms-only | fourier__gr1 | sim | 4.4 | 1,000 | ego_view | unvalidated | partial: camera fixed to the base | 4.4 | — |
 | robomind/franka-sim-v10-4cam-front720 | franka__panda | sim | 4.4 | 2,309 | 4 cameras | unvalidated |  | 0 | — |
 | xrobotwin/arx-x5 | arx__x5 | sim | 4.4 | 4,200 | head left_wrist right_wrist | blocked | commanded joint states (`observation.state == action`), see agilex__aloha_agilex xrobotwin | 0 | — |
-| xrobotwin/xarm7 | ufactory__xarm7 | sim | 4.2 | 4,200 | head left_wrist right_wrist | unvalidated |  | 4.2 | — |
-| xrobotwin/xarm6 | ufactory__xarm6 | sim | 4.2 | 4,200 | head left_wrist right_wrist | unvalidated |  | 4.2 | — |
-| xrobotwin/ur5 | ur__ur5e | sim | 4.2 | 4,200 | head left_wrist right_wrist | unvalidated | partial (see part 2) | 4.2 | — |
-| xrobotwin/flexiv-rizon4 | flexiv__rizon4 | sim | 4.2 | 4,200 | head left_wrist right_wrist | unvalidated | partial (part 2) | 4.2 | — |
+| xrobotwin/xarm7 | ufactory__xarm7 | sim | 4.2 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no gripper in the description | 4.2 | — |
+| xrobotwin/xarm6 | ufactory__xarm6 | sim | 4.2 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no gripper in the description | 4.2 | — |
+| xrobotwin/ur5 | ur__ur5e | sim | 4.2 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; Robotiq fingers unmapped (command-only gripper) | 4.2 | — |
+| xrobotwin/flexiv-rizon4 | flexiv__rizon4 | sim | 4.2 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; Robotiq fingers unmapped (command-only gripper) | 4.2 | — |
 | dexmimicgen/drawer-cleanup | franka__panda | sim | 4.1 | 1,026 | agentview robot0_eye_in_hand robot1_eye_in_hand | unvalidated |  | 4.1 | — |
 | rw-rl-hil/plug-charger-into-power-strip | galaxea__r1_lite | real | 4.1 | 275 | cam_high cam_left_wrist cam_right_wrist | unvalidated |  | 4.1 | 0/3 |
-| xrobotwin/fanuc-m710ic | fanuc__m710ic | sim | 4.0 | 4,200 | head left_wrist right_wrist | unvalidated | partial: commanded states (moving p90 ~31 mm); delivered mounts were 8-17 cm off, refitted | 4.0 | — |
+| xrobotwin/fanuc-m710ic | fanuc__m710ic | sim | 4.0 | 4,200 | head left_wrist right_wrist | passing | simulation ground truth: every camera vs `publisher.observation.camera_pose`, 8 never-used episodes, head/front 0.0 mm, wrists 0.001 mm median (IK of the actual EE, 2026-11-21); outline overlays read; no gripper in the description | 4.0 | — |
 | hrdexdb/allegro-v5 | ufactory__xarm6-allegro-v5 | real | 3.6 | 734 | ego_left ego_right exo_0 exo_1 exo_2 exo_3 | not attempted |  | 0 | 0/3 |
 | dreamdojo-gr1/retargeted-eval | fourier__gr1 | real | 3.5 | 133 | ego | unvalidated | partial: as whole-body | 3.5 | 0/3 |
 | robomind/dual-fr3-real | franka__fr3 | real | 3.5 | 1,774 | camera_front camera_left camera_right camera_top | blocked | only static cameras | 0 | 0/3 |

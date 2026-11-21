@@ -165,18 +165,53 @@ def _parts(root: Path, reconstruction: Path) -> list[tuple[str | None, list[Path
     return found
 
 
-def group_mapping(root: Path, layout: JsonObject, group: str | None) -> list[JsonObject]:
+def group_mapping(
+    root: Path, layout: JsonObject, group: str | None, station: str | None = None
+) -> list[JsonObject]:
     """The layout's `state_mapping` (its joints, in its order) with the joint maps of priors
-    group `group` (None: the dataset level): columns, signs, ranges, clips and offsets."""
+    group `group` (None: the dataset level) and station `station` (None: none): columns, signs,
+    ranges, clips and offsets."""
 
     from r4r.data.lerobot import _episode_priors, _joints, _root
     from r4r.output import state_mapping
 
-    priors = _episode_priors(root, group, None)
+    priors = _episode_priors(root, group, station)
     joints = priors.joint_map(_joints(_root(root).robot, priors.replaced))
     names = tuple(m["joint"] for m in layout["state_mapping"])
     offsets = {} if priors.kinematics is None else dict(priors.kinematics.offsets)
     return json.loads(json.dumps(list(state_mapping(names, joints, offsets))))
+
+
+# Station blocks that change what the published replayer must know: the joint map, the end
+# effectors or the description (ABC-130k's linear-gripper stations, `r4r.data.priors`)
+STATION_ROBOT_KEYS = ("joints", "ee", "description")
+
+
+def _station_key(root: Path, episode: int) -> str | None:
+    """The episode's station when its block sets `STATION_ROBOT_KEYS` (else None)."""
+
+    from r4r.data.lerobot import _root
+    from r4r.data.priors import load_episode_record
+
+    stations = _root(root).priors.stations
+    if not stations:
+        return None
+    record = load_episode_record(root, episode)
+    station = None if record is None else record.station
+    block = stations.get(station) if station is not None else None
+    return station if block and any(k in block for k in STATION_ROBOT_KEYS) else None
+
+
+def _robot_signature(root: Path, layout: JsonObject, group: str | None, station: str | None) -> str:
+    """What the published description of (group, station) episodes depends on: the joint map
+    (without offsets), the end effectors and the description file."""
+
+    from r4r.data.lerobot import _episode_priors
+
+    priors = _episode_priors(root, group, station)
+    ee = {k: repr(v) for k, v in sorted(priors.ee.items())}
+    mapping = _published_map(group_mapping(root, layout, group, station))
+    return json.dumps([mapping, ee, priors.description], default=str)
 
 
 def mapping_groups(
@@ -190,30 +225,62 @@ def mapping_groups(
     A shard's layout is that of its last episode, so one written `state_mapping` cannot hold
     for episodes of groups that map the state differently (robomind agilex-real
     `gripper-small-units`: the gripper column in other units); each such group is then
-    published as a `robot.json` group of its own, chosen by `r4r/group`."""
+    published as a `robot.json` group of its own, chosen by `r4r/group`.
+
+    Stations whose block sets a joint map, end effectors or a description (ABC-130k's
+    linear-gripper stations) are split the same way: stations with the same published
+    description share one `robot.json` group, named `<description stem>` (or `station-<s>`,
+    prefixed by the priors group if any); its layout names the station (`robot_station`) so
+    the published end effectors are the station's."""
 
     from r4r.data.lerobot import episode_group
 
-    by_group: dict[str | None, list[int]] = {}
+    by_key: dict[tuple[str | None, str | None], list[int]] = {}
     for episode in episodes:
-        by_group.setdefault(episode_group(root, episode), []).append(episode)
-    if len(by_group) == 1:  # every shard's layout is this group's
+        key = (episode_group(root, episode), _station_key(root, episode))
+        by_key.setdefault(key, []).append(episode)
+    if len(by_key) == 1 and next(iter(by_key))[1] is None:  # every shard's layout is this group's
         return None
     # The published map leaves the offsets out (per episode, `r4r/joint_offsets`)
     try:
-        level = _published_map(group_mapping(root, layout, None))
-        maps = {g: group_mapping(root, layout, g) for g in by_group}
+        level = _robot_signature(root, layout, None, None)
+        signs = {k: _robot_signature(root, layout, *k) for k in by_key}
     except KeyError as error:  # a group without one of the layout's joints: left whole
         log.warning("%s: joint maps by group not compared (%s)", root.name, error)
         return None
-    if len({json.dumps(_published_map(m)) for m in maps.values()}) == 1:
+    if all(v == level for v in signs.values()):
         return None
-    same = {g: _published_map(m) == level for g, m in maps.items()}
+    from r4r.data.lerobot import _episode_priors
+
+    names: dict[str, str | None] = {}  # signature -> published group name
+    keys: dict[str | None, tuple[str | None, str | None]] = {}
     out: dict[str | None, list[int]] = {}
-    for group, members in by_group.items():
-        out.setdefault(None if same[group] else group, []).extend(members)
+    for key, members in sorted(by_key.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+        group, station = key
+        sign = signs[key]
+        if sign == level:
+            name = None
+        elif sign in names:
+            name = names[sign]
+        elif station is None:
+            name = group
+        else:
+            described = _episode_priors(root, group, station).description
+            stem = Path(described).stem if described else f"station-{station}"
+            name = stem if group is None else f"{group}.{stem}"
+            while name in names.values():
+                name += "_"
+        names.setdefault(sign, name)
+        keys.setdefault(name, key)
+        out.setdefault(name, []).extend(members)
+
+    def own(name: str | None) -> JsonObject:
+        group, station = keys.get(name, (None, None))
+        mapped = layout | {"state_mapping": group_mapping(root, layout, group, station)}
+        return mapped | ({"robot_station": station} if station is not None else {})
+
     return [
-        (g, layout | {"state_mapping": group_mapping(root, layout, g)}, sorted(members))
+        (g, own(g), sorted(members))
         for g, members in sorted(out.items(), key=lambda kv: (kv[0] is not None, kv[0] or ""))
     ]
 
@@ -521,6 +588,12 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     first = int(keys["first"])
     episode = load_episode(root, first, decode=())
     priors = load_priors(root) if episode.priors.group is None else episode.priors
+    if layout.get("robot_station") is not None:  # a station-level robot (`mapping_groups`)
+        from r4r.data.lerobot import _episode_priors
+
+        ee_priors = _episode_priors(root, episode.priors.group, layout["robot_station"])
+    else:
+        ee_priors = priors
     robot = load_robot(episode.robot, bodies=body_mounts(priors))
     devices = [b for b in layout["bases"] if b["name"] != "base"]
     base_link = layout["bases"][0]["link"]
@@ -571,7 +644,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     from r4r.describe import origin_vector
 
     found = {}
-    for e in effectors(robot, priors):
+    for e in effectors(robot, ee_priors):
         tips = {
             n: point(b, o)
             for n, b, o in zip(
@@ -590,7 +663,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             "aperture": "gripper"
             if parallel
             else ("thumb-index" if {"thumb", "index"} <= set(tips) else None),
-            "opening_source": priors.gripper_source if parallel else None,
+            "opening_source": ee_priors.gripper_source if parallel else None,
             "actuation": None
             if e.actuation is None
             else {"feature": tables.resolve(e.actuation.feature), "index": e.actuation.index},

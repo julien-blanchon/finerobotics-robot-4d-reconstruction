@@ -783,7 +783,13 @@ def _mount(
     camera's keyframed turns about the link's origin, taken out first."""
 
     at = replay.pose_matrix(pose)
-    relative = at if link is None else np.linalg.inv(link) @ at
+    if link is None:
+        relative = at
+    else:  # frames where the link has no pose (a hand's lost tracking: NaN) are left out
+        relative = np.full_like(at, np.nan)
+        posed = np.isfinite(link).all((1, 2)) & np.isfinite(at).all((1, 2))
+        posed[posed] = np.abs(np.linalg.det(link[posed, :3, :3])) > 1e-6
+        relative[posed] = np.linalg.inv(link[posed]) @ at[posed]
     if turns is not None:
         relative = np.swapaxes(turns, -1, -2) @ relative
     finite = np.flatnonzero(np.isfinite(relative).all((1, 2)))
@@ -1285,9 +1291,7 @@ def _quality(
         ),
         "r4r/error": record.get("error"),
         "r4r/valid": (
-            False
-            if record.get("route") == NOT_PRODUCED or record.get("invalid")
-            else valid(checks)
+            False if record.get("route") == NOT_PRODUCED or record.get("invalid") else valid(checks)
         ),
         "r4r/sync_rho": None if checks is None else checks.get("sync_rho"),
         "r4r/frozen": None if checks is None else checks.get("frozen"),

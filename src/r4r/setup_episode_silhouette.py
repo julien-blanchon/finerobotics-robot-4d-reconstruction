@@ -1484,7 +1484,11 @@ class Fitter:
             z = local[..., 2].clamp(min=1e-6)
             q = (r / z) ** 2
             scaled = (1 + q * (k1 + q * (k2 + q * k3))) / z
-            front = local[..., 2] > 0.03
+            # A point past the radius where the radial polynomial turns over (d r_d / d r <= 0)
+            # folds back into the image (lane105's head, k1 -0.05: past ~69 deg, the robot's own
+            # torso lands in the middle of the view): not in view
+            rising = 1 + q * (3 * k1 + q * (5 * k2 + q * 7 * k3)) > 0
+            front = (local[..., 2] > 0.03) & rising
         return self.focal * local[..., :2] * scaled[..., None] + centre, front
 
 

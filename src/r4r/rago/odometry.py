@@ -114,11 +114,20 @@ def from_velocity[T: IntVar](
 
 
 def swerve_twist[T: IntVar, NWheel: IntVar](
-    steering: Tensor[[T, NWheel]], speed: Tensor[[T, NWheel]], wheels: Tensor[[NWheel, *XY]]
+    steering: Tensor[[T, NWheel]],
+    speed: Tensor[[T, NWheel]],
+    wheels: Tensor[[NWheel, *XY]],
+    tolerance: float | None = None,
 ) -> Tensor[[T, *XYTheta]]:
     """Body-frame twist (vx, vy, ω) of a swerve drive per timestep, by least squares over its
     wheels: wheel i at (x_i, y_i), steered to θ_i and rolling at s_i (m/s) moves at
-    s_i (cos θ_i, sin θ_i) = (vx − ω y_i, vy + ω x_i)."""
+    s_i (cos θ_i, sin θ_i) = (vx − ω y_i, vy + ω x_i).
+
+    With `tolerance` (m/s) and at least three wheels, a timestep whose wheels do not agree on
+    one rigid twist (RMS residual over the wheels above `tolerance`) is refitted without the
+    wheel the full fit misses most, and that refit is kept when it agrees within `tolerance`:
+    one wheel reporting a speed the others do not see (a glitching encoder; Galaxea R1 Lite) is
+    dropped instead of driving a parked base."""
 
     x, y = wheels[:, 0], wheels[:, 1]
     one, zero = torch.ones_like(x), torch.zeros_like(x)
@@ -126,7 +135,25 @@ def swerve_twist[T: IntVar, NWheel: IntVar](
         (torch.stack((one, zero, -y), -1), torch.stack((zero, one, x), -1)), 1
     ).reshape(-1, 3)  # [2W, 3]: rows (vx, vy, ω) per wheel, x then y
     target = torch.stack((speed * torch.cos(steering), speed * torch.sin(steering)), -1)
-    return target.reshape(len(target), -1) @ torch.linalg.pinv(design).T
+    target = target.reshape(len(target), -1)
+    twist = target @ torch.linalg.pinv(design).T
+    if tolerance is None or len(wheels) < 3:
+        return twist
+    count = len(wheels)
+    per_wheel = (target - twist @ design.T).reshape(len(target), count, 2).norm(dim=-1)
+    bad = per_wheel.square().mean(-1).sqrt() > tolerance
+    if not bool(bad.any()):
+        return twist
+    worst = per_wheel.argmax(-1)
+    out = twist.clone()
+    for left_out in range(count):
+        rows = torch.tensor([r for r in range(2 * count) if r // 2 != left_out])
+        fit = target[:, rows] @ torch.linalg.pinv(design[rows]).T
+        error = (target[:, rows] - fit @ design[rows].T).reshape(len(target), -1, 2)
+        agrees = error.norm(dim=-1).square().mean(-1).sqrt() <= tolerance
+        use = bad & (worst == left_out) & agrees
+        out[use] = fit[use]
+    return out
 
 
 def caster_steps[T: IntVar](

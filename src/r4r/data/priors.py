@@ -440,6 +440,9 @@ class BaseOdometry:
     load_columns: tuple[int, ...] = ()
     load_signs: tuple[float, ...] = ()
     gyro_columns: tuple[int, ...] = ()
+    # swerve: a timestep whose wheels disagree on one rigid twist by more than this (m/s RMS)
+    # drops the wheel that disagrees (`r4r.rago.odometry.swerve_twist`); None: plain least squares
+    wheel_tolerance: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1233,6 +1236,7 @@ def _odometry(raw: JsonObject | None, where: str) -> BaseOdometry | None:
         tuple(int(c) for c in raw.get("load_columns", ())),
         tuple(float(v) for v in raw.get("load_signs", ())),
         tuple(int(c) for c in raw.get("gyro_columns", ())),
+        wheel_tolerance=raw.get("wheel_tolerance"),
     )
     if odometry.kind == "legged" and (
         len(odometry.columns) != 4

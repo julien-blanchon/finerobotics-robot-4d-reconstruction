@@ -1817,10 +1817,18 @@ def pose_of(r: np.ndarray, t: np.ndarray) -> list[float]:
 
 def write(root: Path, camera: str, rows: list[dict]) -> None:
     """Fitted episodes into the episodes table: a row per (episode, camera) added where
-    missing, `sil_loss.<camera>` on it, and the pose columns where kept."""
+    missing, `sil_loss.<camera>` on it, and the pose columns where kept; under the table's
+    lock (`priors.episode_table_lock`), as other cameras' stages rewrite it too."""
 
     if not rows:
         return
+    from r4r.data.priors import episode_table_lock, episode_table_path
+
+    with episode_table_lock(episode_table_path(root)):
+        _write(root, camera, rows)
+
+
+def _write(root: Path, camera: str, rows: list[dict]) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -1871,7 +1879,7 @@ def write(root: Path, camera: str, rows: list[dict]) -> None:
             column(key, lambda r, i=i: None if not r.get("intrinsics") or r["pose"] is None
                    else r["intrinsics"][i])  # fmt: skip
     table = table.sort_by([("episode", "ascending"), ("camera", "ascending")])
-    tmp = path.with_suffix(".parquet.tmp")
+    tmp = path.with_suffix(f".parquet.{os.getpid()}.tmp")
     pq.write_table(table, tmp)
     tmp.replace(path)
 

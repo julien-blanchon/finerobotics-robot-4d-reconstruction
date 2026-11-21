@@ -204,6 +204,7 @@ a camera's or body's `fitted` (provenance of a fit).
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -1489,6 +1490,24 @@ def episode_table_path(root: Path) -> Path:
     type's shared file (`family.json`), whose roots all number their episodes from 0."""
 
     return PRIORS / root.parent.parent.name / f"{root.name}.episodes.parquet"
+
+
+@contextlib.contextmanager
+def episode_table_lock(path: Path):  # noqa: ANN201
+    """Exclusive lock for a read-modify-write of the episodes table at `path`: the setup stages
+    of a job (one per camera, each under its own stage lock) run in parallel workers and all
+    rewrite this one file (robointer-droid 2026-11-21: two cameras' writers corrupted it)."""
+
+    import fcntl
+
+    lock = path.parent / f".{path.name}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:

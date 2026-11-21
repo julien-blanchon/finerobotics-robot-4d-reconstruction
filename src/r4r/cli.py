@@ -2989,7 +2989,10 @@ class Correct:
         )
         for pair in self.arms:
             camera, arm = pair.split(":")
-            bodies = frozenset(i for i, n in enumerate(names) if f"_{arm[0]}_" in n)
+            # AgiBot G1 names its arms' bodies `*_l_*` / `*_r_*`, Unitree G1 `left_*` / `right_*`
+            bodies = frozenset(
+                i for i, n in enumerate(names) if f"_{arm[0]}_" in n or n.startswith(f"{arm}_")
+            )
             own = next(a for a in arm_names if a != arm)
             tasks.append(correct_pool.Task(camera, arm, arm_names.index(arm), bodies, own))
         models = {}

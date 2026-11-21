@@ -819,12 +819,17 @@ def write_turns(root: Path, camera: str, turns: dict[int, list[list[float]] | No
     frame, rotation vector, ...; null where not kept), after `setup_episode_silhouette.write`
     added the rows."""
 
+    from r4r.data.priors import episode_table_lock, episode_table_path
+
+    path = episode_table_path(root)
+    with episode_table_lock(path):
+        _write_turns(path, camera, turns)
+
+
+def _write_turns(path: Path, camera: str, turns: dict[int, list[list[float]] | None]) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from r4r.data.priors import episode_table_path
-
-    path = episode_table_path(root)
     table = pq.read_table(path)
     old = table["turns"].to_pylist() if "turns" in table.column_names else [None] * len(table)
     values = [
@@ -840,6 +845,6 @@ def write_turns(root: Path, camera: str, turns: dict[int, list[list[float]] | No
         table = table.set_column(table.column_names.index("turns"), "turns", array)
     else:
         table = table.append_column("turns", array)
-    tmp = path.with_suffix(".parquet.tmp")
+    tmp = path.with_suffix(f".parquet.{os.getpid()}.tmp")
     pq.write_table(table, tmp)
     tmp.replace(path)

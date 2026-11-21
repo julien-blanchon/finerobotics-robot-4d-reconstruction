@@ -1455,7 +1455,29 @@ def _provenance(root: Path, exported: int, failed: int, checked: tuple[float, fl
         "spec": "docs/output-spec.md",
         "episodes": {"exported": exported, "failed": failed},
         "replay_vs_reconstruction": {"m": checked[0], "rad": checked[1]},
-    }
+    } | ({"limitations": found} if (found := limitations(priors_path(root))) else {})
+
+
+LIMITS = "Known limitations"
+
+
+def limitations(path: Path) -> list[str]:
+    """The dataset's known limitations, published in `meta/info.json`'s `r4r` block: the priors'
+    `limitations` list, else the first sentence after the `Known limitations (...): ` prefix of
+    the priors' `notes` (the validation's wording); none when neither is there."""
+
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    listed = [str(x) for x in data.get("limitations") or []]
+    if listed:
+        return listed
+    notes = str(data.get("notes") or "")
+    if not notes.startswith(LIMITS):
+        return []
+    body = notes.split("): ", 1)[1] if "): " in notes else notes[len(LIMITS) :].lstrip(": ")
+    sentence = body.split(". ", 1)[0].strip()
+    return [sentence if sentence.endswith(".") else sentence + "."] if sentence else []
 
 
 def _write_info(

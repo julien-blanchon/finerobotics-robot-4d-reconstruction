@@ -269,11 +269,7 @@ def load_episode(
     joints = priors.joint_map(_joints(robot, priors.replaced))
     state, base_motion = _measurements(every, priors, feature, stride, joints)
     if priors.base_odometry is not None and priors.base_odometry.kind == "legged":
-        description = _description(root, robot, priors)
-        odometry = legged_odometry(every, priors, description, joints, feature)
-        if odometry.flags:
-            raise ValueError(f"legged odometry flagged: {'; '.join(odometry.flags)}")
-        base_motion = odometry.motion[_measured_steps(every, priors, stride)]
+        priors, base_motion = _legged_base(root, robot, priors, every, joints, feature, stride)
     return Episode(
         name=f"{root.name}/episode_{episode:06d}",
         fps=tables.fps / stride,
@@ -286,6 +282,30 @@ def load_episode(
         camera_stations=own,
         base_motion=base_motion,
     )
+
+
+def _legged_base(
+    root: Path,
+    robot: JsonObject,
+    priors: DatasetPriors,
+    every: Mapping[str, Column],
+    joints: tuple[JointMap, ...],
+    feature: str | tuple[str, ...],
+    stride: int,
+) -> tuple[DatasetPriors, Tensor[[int, *Mat4x4]]]:
+    """The episode's priors and base motion from legged odometry; a flagged episode fails, or
+    with `flagged` "unknown" gets its base pose unknown (`base_pose` false, the identity
+    motion: every frame drawn in its base frame)."""
+
+    assert priors.base_odometry is not None
+    odometry = legged_odometry(every, priors, _description(root, robot, priors), joints, feature)
+    steps = _measured_steps(every, priors, stride)
+    if not odometry.flags:
+        return priors, odometry.motion[steps]
+    if priors.base_odometry.flagged != "unknown":
+        raise ValueError(f"legged odometry flagged: {'; '.join(odometry.flags)}")
+    eye = torch.eye(4, dtype=odometry.motion.dtype).expand(len(steps), 4, 4)
+    return replace(priors, base_pose=False), eye
 
 
 def _with_record_offsets(

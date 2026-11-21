@@ -90,6 +90,42 @@ def surfaces(model: mujoco.MjModel, limit: int | None = MAX_FACES) -> list[Surfa
     return out
 
 
+def drawable(model: mujoco.MjModel, limit: int = MAX_FACES) -> list[Surface]:
+    """`surfaces` for drawing: a geom over `limit` triangles simplified by vertex clustering
+    (`clustered`, the cell doubled from 1 mm until it fits) instead of a random subset of its
+    triangles. A random subset leaves holes, so a dense mesh came out as a wireframe of broken
+    triangles (r1-pro chassis and grippers, final-2026-11-22 review); clustering keeps the
+    surface closed and moves the silhouette by about one cell."""
+
+    out = []
+    for body, vertices, faces in surfaces(model, None):
+        cell = 0.001
+        while len(faces) > limit and cell < 0.05:
+            vertices, faces = clustered(vertices, faces, cell)
+            cell *= 2
+        out.append((body, vertices, faces))
+    return out
+
+
+def clustered(
+    vertices: np.ndarray, faces: np.ndarray, cell: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """A mesh simplified by vertex clustering: vertices in one `cell`-sized grid cube merged to
+    their mean, triangles collapsed to an edge or a point dropped, duplicates dropped. The
+    surface (and so the silhouette) moves by at most about one cell and stays closed."""
+
+    keys = np.floor(vertices / cell).astype(np.int64)
+    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.reshape(-1)
+    merged = np.zeros((len(counts), 3))
+    np.add.at(merged, inverse, vertices)
+    merged /= counts[:, None]
+    tri = inverse[faces]
+    keep = (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])
+    tri = np.unique(np.sort(tri[keep], axis=1), axis=0)
+    return merged, tri
+
+
 def _mesh(model: mujoco.MjModel, geom: int) -> tuple[np.ndarray, np.ndarray] | None:
     # A plain int: `np.int32 in (mjtGeom.X, ...)` is False (the enum's `==` with a numpy
     # scalar on the right), which silently dropped every sphere, capsule and cylinder
@@ -267,7 +303,7 @@ def overlay_frames(
     )
     # Lens per camera (absent from pinhole-only solutions): distortion [C, 4], fisheye [C]
     distortion, fisheye = solution.get("distortion"), solution.get("fisheye")
-    geoms, frames = surfaces(model), leaves(model)
+    geoms, frames = drawable(model), leaves(model)
     names = solution["names"]
     widths = [round(v.shape[2] * height / v.shape[1]) // 2 * 2 for v in (videos[n] for n in names)]
     for t in times:

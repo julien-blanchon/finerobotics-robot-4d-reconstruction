@@ -54,7 +54,9 @@ episodes table. End effectors and fingertips likewise.
 
 - **Units:** metres, radians, seconds. Pixels for intrinsics.
 - **Episode frame:** every pose is in the episode frame: the robot base frame at the episode's
-  first frame (REP-103: x forward, y left, z up). On a static robot it is the base frame. For
+  first frame (REP-103: x forward, y left, z up). On a static robot it is the base frame. On a
+  mobile robot whose base motion is unknown in an episode (`observation.base.pose` NaN in every
+  frame) it is the base frame at each frame (the replayer holds that base at the identity). For
   handheld devices (no robot base) it is the record's own world frame (the tracker's, shared by
   both hands).
 - **Camera axes:** OpenCV, x right, y down, z forward. Pixel centres at integer coordinates.

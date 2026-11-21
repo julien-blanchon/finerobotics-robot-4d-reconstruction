@@ -7,7 +7,9 @@ Datasets are named by their delivery root, absolute or relative to `DELIVERY`
 from __future__ import annotations
 
 import dataclasses
+import errno
 import functools
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -1381,7 +1383,7 @@ class Reconstruct:
             for number in selection[k * size : (k + 1) * size]:
                 began = time.perf_counter()
                 try:
-                    table, record, layout = self._episode(number)
+                    table, record, layout = retry_transient(lambda: self._episode(number))
                 except Exception as error:  # one bad episode must not stop the others
                     record: dict[str, object] = {
                         "episode": number,
@@ -3449,6 +3451,26 @@ type Command = (
     | Annotated[Produce, tyro.conf.subcommand("produce")]
 )
 
+
+
+TRANSIENT_ERRNO = (errno.EIO, errno.EAGAIN, errno.ETIMEDOUT, errno.ESTALE)
+
+
+def retry_transient[T](call: Callable[[], T], tries: int = 3, wait: float = 2.0) -> T:
+    """`call()`, again after `wait`, 2x`wait`, ... seconds when it raises a transient OS error
+    (EIO and the like: the lazy Hub mount, molmobot franka-15.15 episode 370000 on 2026-11-19);
+    any other error, or the last try's, is raised."""
+
+    for attempt in range(tries):
+        try:
+            return call()
+        except OSError as error:
+            transient = error.errno in TRANSIENT_ERRNO or "Input/output error" in str(error)
+            if not transient or attempt == tries - 1:
+                raise
+            print(f"transient {type(error).__name__}: {error}; try {attempt + 2} of {tries}")
+            time.sleep(wait * (attempt + 1))
+    raise AssertionError  # unreachable
 
 def main() -> None:
     tyro.cli(Command).run()

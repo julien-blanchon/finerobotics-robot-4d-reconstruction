@@ -831,8 +831,11 @@ def write_turns(root: Path, camera: str, turns: dict[int, list[list[float]] | No
     from r4r.data.priors import episode_table_lock, episode_table_path
 
     path = episode_table_path(root)
+    if not turns:  # nothing kept to key (a masks-only pass writes no rows and no table)
+        return
     with episode_table_lock(path):
-        _write_turns(path, camera, turns)
+        if path.exists():
+            _write_turns(path, camera, turns)
 
 
 def _write_turns(path: Path, camera: str, turns: dict[int, list[list[float]] | None]) -> None:

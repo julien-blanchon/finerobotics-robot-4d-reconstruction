@@ -116,7 +116,7 @@ why, from the priors, the episodes tables and `priors/production.json` alone
 | openneodata/ur5e | left_wrist_view | 100 %, 692 h | ignored: mount never pinned | ignored |
 | openneodata/flexiv-rizon4 | third_view | 20,407 (97.9 %), 410 h | never fitted: 624 setups, 1 clicked; no setup stage | NaN (below) |
 | openneodata/flexiv-rizon4 | left_wrist_view | 100 %, 412 h | ignored | ignored |
-| openneodata/arx5 | third_view | 20,035 (62.6 %), 445 h | never fitted 18,500 (415 h: setups of 10+ episodes the `silhouette` stage has not reached; it passes 1 setup in 3-6), setup too small 1,096 (27 h), focal unknown 439 (2 h) | per setup in production (stage configured) |
+| openneodata/arx5 | third_view | 20,035 (62.6 %), 445 h -> 4,571 (14.3 %), ~94 h (oneo5, 2026-11-21) | 227 round-3/6 first-sample fits that passed IoU >= 0.5 / precision >= 0.7 but not the scatter or second-sample gate are now written (14,626 episodes, ~302 h; fresh checked clicks 5.5 px median, n 64 on 48 setups, 2 setups over 30 px). Left NaN: 75 setups failing IoU/precision (~72 h), 541 setups under 10 episodes (1,096 episodes, ~27 h), focal unknown 439 | per setup in production (stage configured) |
 | robomind2/dual-franka-real-all-tasks | camera_right | 63,413 (80.8 %), 138 h | never fitted 54,155 (21 of 28 DINO-layout keys), start only 6,610, no setup key 2,648 | per episode (below) |
 | robomind2/dual-franka-real-all-tasks | camera_left | 28,573 (36.4 %), 42 h | no setup key 28,056 (thumbnail labeller left them unlabelled), never fitted 517 | per episode (below) |
 | robomind2/agilex-5b28c0d50bec | camera_front | 3,827 (17.7 %), 60 h | ARX group 2,493 (38 h): its arm model is not validated, no camera for the group; stations with only a start 1,334 (21 h) | NaN |

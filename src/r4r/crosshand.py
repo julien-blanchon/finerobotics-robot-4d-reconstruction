@@ -80,9 +80,19 @@ class CrossConfig:
     half: int = 40  # timesteps each side pooled per solve
     sigma: tuple[float, float, float, float] = (0.04, 0.04, 0.04, 0.05)  # m, m, m, rad
     huber: float = 6.0
+    # A first fit of one theta over the whole episode with this prior (m, m, m, rad); the windowed
+    # fits are then pulled towards it instead of towards zero (None: no episode-level fit). With
+    # a tight yaw in `sigma`, the yaw is one value per episode and only the translation varies
+    episode_sigma: tuple[float, float, float, float] | None = None
     local: bool = True
     gap: int = 90  # timesteps from an observation that still count as covered
     flag_split_px: float = 16.0
+    # Also flagged: more than this share of the observations off their correction by over
+    # `outlier_px` at the fingertips (masks that disagree with the fit), or a correction moving the
+    # hand more than `flag_max_cm` (None: not used)
+    flag_outlier_share: float | None = None
+    outlier_px: float = 15.0
+    flag_max_cm: float | None = None
     min_coverage: float = 0.3
     min_observations: int = 20
     mode: str = "flag"  # flagged episodes: keep the correction ("flag") or write none ("skip")
@@ -106,7 +116,7 @@ class CrossConfig:
             from r4r.crossworld import WorldConfig
 
             fields["worlds"] = WorldConfig.parse(dict(fields["worlds"]))  # type: ignore[arg-type]
-        for key in ("hands", "sigma", "cameras"):
+        for key in ("hands", "sigma", "episode_sigma", "cameras"):
             if key in fields:
                 fields[key] = tuple(fields[key])  # type: ignore[arg-type]
         return cls(**fields)  # type: ignore[arg-type]
@@ -562,8 +572,31 @@ def observe(
     return out
 
 
+def _robust(
+    near: list[Observation],
+    config: CrossConfig,
+    px: float,
+    sigma: tuple[float, ...],
+    mean: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Robust theta (Huber `huber` px, Gaussian prior `sigma` about `mean`) from observations,
+    and their median fingertip residual (px at 512)."""
+
+    a = np.concatenate([o.jacobian.reshape(4, 4) for o in near])
+    y = np.concatenate([(o.seen - o.drawn).reshape(4) for o in near])
+    quality = np.repeat([o.iou for o in near], 4)
+    weight, theta = quality.copy(), mean.copy()
+    prior = np.diag(1 / np.asarray(sigma) ** 2)
+    for _ in range(8):
+        aw = a * weight[:, None]
+        theta = np.linalg.solve(a.T @ aw + prior, aw.T @ y + prior @ mean)
+        r = np.hypot(*(a @ theta - y).reshape(-1, 2).T).repeat(2) * px
+        weight = quality * np.where(r < config.huber, 1.0, config.huber / np.maximum(r, 1e-9))
+    return theta, float(np.median(np.hypot(*(a @ theta - y).reshape(-1, 2).T)) * px)
+
+
 def _solve_at(
-    obs: list[Observation], t: int, config: CrossConfig, px: float
+    obs: list[Observation], t: int, config: CrossConfig, px: float, mean: np.ndarray
 ) -> tuple[np.ndarray, float] | None:
     """Robust theta from the observations within ±half of `t` (module doc, 4) and their median
     fingertip residual (px at 512); None without observations."""
@@ -571,21 +604,19 @@ def _solve_at(
     near = [o for o in obs if abs(o.t - t) <= config.half]
     if not near:
         return None
-    a = np.concatenate([o.jacobian.reshape(4, 4) for o in near])
-    y = np.concatenate([(o.seen - o.drawn).reshape(4) for o in near])
-    quality = np.repeat([o.iou for o in near], 4)
-    weight, theta = quality.copy(), np.zeros(4)
-    prior = np.diag(1 / np.asarray(config.sigma) ** 2)
-    for _ in range(8):
-        aw = a * weight[:, None]
-        theta = np.linalg.solve(a.T @ aw + prior, aw.T @ y)
-        r = np.hypot(*(a @ theta - y).reshape(-1, 2).T).repeat(2) * px
-        weight = quality * np.where(r < config.huber, 1.0, config.huber / np.maximum(r, 1e-9))
-    return theta, float(np.median(np.hypot(*(a @ theta - y).reshape(-1, 2).T)) * px)
+    return _robust(near, config, px, config.sigma, mean)
+
+
+def _episode_theta(obs: list[Observation], config: CrossConfig, px: float) -> np.ndarray:
+    """The episode-level theta the windowed fits are pulled towards (`episode_sigma`)."""
+
+    if config.episode_sigma is None or not obs:
+        return np.zeros(4)
+    return _robust(obs, config, px, config.episode_sigma, np.zeros(4))[0]
 
 
 def _curve(
-    obs: list[Observation], length: int, config: CrossConfig, px: float
+    obs: list[Observation], length: int, config: CrossConfig, px: float, mean: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, list[float]]:
     """theta [T, 4] solved at every observed timestep and interpolated (held beyond the ends),
     the solved timesteps, the residuals."""
@@ -593,13 +624,13 @@ def _curve(
     steps = sorted({o.t for o in obs})
     solved, times, residuals = [], [], []
     for t in steps:
-        found = _solve_at(obs, t, config, px)
+        found = _solve_at(obs, t, config, px, mean)
         if found is not None:
             solved.append(found[0])
             times.append(t)
             residuals.append(found[1])
     if not solved:
-        return np.zeros((length, 4)), np.array([], int), []
+        return np.tile(mean, (length, 1)), np.array([], int), []
     arr = np.array(solved)
     grid = np.arange(length)
     theta = np.stack([np.interp(grid, times, arr[:, k]) for k in range(4)], 1)
@@ -612,7 +643,8 @@ def solve(
     """The episode's correction and its flags (module doc, 4-5)."""
 
     px = WIDTH / width
-    theta, _, residuals = _curve(obs, length, config, px)
+    mean = _episode_theta(obs, config, px)
+    theta, _, residuals = _curve(obs, length, config, px, mean)
     covered = np.ones(length, bool)
     for camera in cameras:
         seen = np.array(sorted({o.t for o in obs if o.camera == camera}))
@@ -629,7 +661,7 @@ def solve(
     steps = sorted({o.t for o in obs})
     odd = {t for i, t in enumerate(steps) if i % 2}
     halves = [
-        _curve([o for o in obs if (o.t in odd) == flag], length, config, px)[0]
+        _curve([o for o in obs if (o.t in odd) == flag], length, config, px, mean)[0]
         for flag in (True, False)
     ]
     split = [
@@ -638,11 +670,19 @@ def solve(
     ]
     split_px = float(np.median(split)) if split else float("nan")
     coverage = float(covered.mean())
+    off = [
+        float(np.max(np.linalg.norm(o.jacobian @ theta[o.t] - (o.seen - o.drawn), axis=-1)) * px)
+        for o in obs
+    ]
+    outliers = float(np.mean(np.array(off) > config.outlier_px)) if off else float("nan")
+    max_cm = float(np.abs(theta[:, :3]).max() * 100)
     flagged = (
         len(obs) < config.min_observations
         or not np.isfinite(split_px)
         or split_px > config.flag_split_px
         or coverage < config.min_coverage
+        or (config.flag_outlier_share is not None and outliers > config.flag_outlier_share)
+        or (config.flag_max_cm is not None and max_cm > config.flag_max_cm)
     )
     stats = {
         "observations": len(obs),
@@ -650,7 +690,8 @@ def solve(
         "res_px": round(float(np.median(residuals)), 2) if residuals else None,
         "split_px": round(split_px, 2) if np.isfinite(split_px) else None,
         "coverage": round(coverage, 3),
-        "max_cm": round(float(np.abs(theta[:, :3]).max() * 100), 2),
+        "outliers": round(outliers, 3) if np.isfinite(outliers) else None,
+        "max_cm": round(max_cm, 2),
         "max_yaw_deg": round(float(np.degrees(np.abs(theta[:, 3]).max())), 2),
         "flagged": bool(flagged),
     }

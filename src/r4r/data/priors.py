@@ -1648,10 +1648,14 @@ def _episode_table(path: Path, modified: int) -> tuple[pa.Table, np.ndarray]:
     """A dataset's episodes table sorted by episode, with its `episode` column, read once per
     process (and again only if the file changes: `modified` is its mtime)."""
 
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
     del modified  # part of the cache key only
-    table = pq.read_table(path).sort_by("episode")
+    # one open() of the file: other workers of a job replace it (tmp + rename) while this one
+    # reads, and a path read can open it twice and mix two versions (robointer-droid
+    # 2026-11-21: `Couldn't deserialize thrift` on /work/priors/.../episodes.parquet)
+    table = pq.read_table(pa.BufferReader(path.read_bytes())).sort_by("episode")
     return table, table["episode"].to_numpy()
 
 

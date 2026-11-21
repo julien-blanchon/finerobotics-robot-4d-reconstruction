@@ -553,7 +553,8 @@ def _side_widths(model: _Model) -> dict[str, int]:
 
 def record_keys(records: dict[int, JsonObject]) -> JsonObject:
     """What a part's description takes from its episodes' records: the first reconstructed
-    episode, the joints with replay offsets and the bodies with per-episode origins (a sharded
+    episode, the joints with replay offsets, the bodies with per-episode origins and the
+    cameras with keyframed turns (a sharded
     export computes them once over every record, `r4r.export`)."""
 
     return {
@@ -563,6 +564,12 @@ def record_keys(records: dict[int, JsonObject]) -> JsonObject:
         ),
         "bodies": sorted(
             {b for r in records.values() for b in r.get("replay", {}).get("bodies", {})}
+        ),
+        # Cameras whose mount turns within some episode: from the records too, since the
+        # episodes table holding the turns (a setup stage's output, deco50's head mount) may
+        # not be where the merge or export runs
+        "turned": sorted(
+            {c for r in records.values() for c in r.get("replay", {}).get("camera_turns", {})}
         ),
     }
 
@@ -693,7 +700,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         },
         joint_offsets={} if fitted is None else {k: float(v) for k, v in fitted.offsets.items()},
         side=side | {n: n for n in tables.derived if n not in side},
-        turned=turned_cameras(root),
+        turned=tuple(sorted(set(turned_cameras(root)) | set(keys.get("turned", [])))),
         derived={n: dict(tables.features[n]) for n in sorted(tables.derived)},
     )
 

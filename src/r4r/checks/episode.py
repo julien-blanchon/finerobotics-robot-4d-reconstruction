@@ -72,9 +72,14 @@ def estimate(edge: edges.ShiftResult, moved: edges.ShiftResult, config: CheckCon
     return edge.error_px
 
 
+# The `sync_windows` class of an episode whose arms barely move ("no motion") and whose scene
+# cameras' error estimates are all small: nothing to time, and the robot is drawn in place
+STILL = "still, drawn in place"
+
+
 def episode_sync(rows: list[dict], config: CheckConfig) -> tuple[float, bool]:
     """An episode's mean sync `ρ` over its cameras and whether it is flagged: `ρ` below
-    `sync_flag`, unless a `sync_windows` row finds it in sync over enough windows."""
+    `sync_flag`, unless a `sync_windows` row finds it in sync over enough windows or `STILL`."""
 
     values = [1.0 - r["score"] for r in rows if r["method"] == "sync" and np.isfinite(r["score"])]
     if not values:
@@ -82,8 +87,12 @@ def episode_sync(rows: list[dict], config: CheckConfig) -> tuple[float, bool]:
     rho = float(np.mean(values))
     cleared = any(
         r["method"] == "sync_windows"
-        and r.get("detail") == "in sync"
-        and r["confidence"] >= config.sync_windows_min
+        and (
+            (r.get("detail") == "in sync" and r["confidence"] >= config.sync_windows_min)
+            # the arms barely move (no informative window) and the drawn robot sits on the
+            # scene cameras' images (`r4r.produce.check_shard`, `still_px`)
+            or r.get("detail") == STILL
+        )
         for r in rows
     )
     return rho, rho < config.sync_flag and not cleared

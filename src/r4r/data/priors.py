@@ -1081,7 +1081,7 @@ def _keys(cls: type) -> frozenset[str]:
     return frozenset(f.name for f in fields(cls))
 
 
-TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured"}
+TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured", "limitations"}
 JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play", "period"})
 STATION_KEYS = frozenset(
     {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry", "base_pose"}

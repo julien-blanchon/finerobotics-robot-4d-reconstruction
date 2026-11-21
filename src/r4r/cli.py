@@ -1345,6 +1345,9 @@ class Reconstruct:
     every: int = 10
     # Focal guess (× image width) for cameras the priors give none (full path)
     focal: float = 0.7
+    # Only these cameras (empty: all); the others are written NaN, as not calibrated (the
+    # silhouette stage's check of one held camera: no other camera is decoded or solved)
+    cameras: tuple[str, ...] = ()
 
     def run(self) -> None:
         import time
@@ -1403,6 +1406,9 @@ class Reconstruct:
 
         return self._written(self.route(number))
 
+    def _wanted(self, rig: object) -> tuple[str, ...]:
+        return self.cameras or tuple(rig.names)  # type: ignore[attr-defined]
+
     def route(self, number: int) -> _Routed:
         """One episode solved by its route (class doc): cameras, bodies and joints per frame,
         before they are written as a table (`r4r show` draws them)."""
@@ -1443,7 +1449,8 @@ class Reconstruct:
             raise ValueError(f"not calibrated (no camera alone): {reasons}")
         # Cameras not calibrated for this episode are written as NaN; the others take the
         # route their own unknowns allow
-        lacking = lacking or ()
+        # Cameras not calibrated, or not asked for (`cameras`)
+        lacking = tuple(n for n in rig.names if n in (lacking or ()) or n not in self._wanted(rig))
         index = [c for c, n in enumerate(rig.names) if n not in lacking]
         names = tuple(rig.names[c] for c in index)
         if lacking:

@@ -298,10 +298,51 @@ def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
     if context.masks_only:  # one SAM 3 pass over every setup's probes and members
         mask_setups(context, o, members, wanted, tried)
         return loose
-    for name in sorted(members):
-        everyone = members[name]
-        if not wanted & set(everyone):
-            continue
+    names = [name for name in sorted(members) if wanted & set(members[name])]
+    # A setup's probes are fitted by one worker of the job (the others take its outcome from
+    # the episodes table): a setup another worker is fitting is put off until the end
+    path = context.target / f".setup-episode-silhouette-{o.camera}-setups.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        later = []
+        for name in names:
+            if setup_lock(handle, name, wait=False):
+                keyed_setup(context, o, name, members[name], wanted, handle)
+            else:
+                later.append(name)
+        for name in later:
+            setup_lock(handle, name, wait=True)
+            keyed_setup(context, o, name, members[name], wanted, handle)
+    return loose
+
+
+def setup_lock(handle: object, name: str, wait: bool) -> bool:
+    """Lock setup `name`'s byte of the stage's setups lock file (`handle`, open), waiting or
+    not; whether it is held."""
+
+    import fcntl
+    import zlib
+
+    flags = fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB)
+    try:
+        fcntl.lockf(handle, flags, 1, zlib.crc32(name.encode()))  # type: ignore[arg-type]
+    except BlockingIOError:
+        return False
+    return True
+
+
+def keyed_setup(
+    context: SetupContext, o: Options, name: str, everyone: list[int], wanted: set[int],
+    handle: object,
+) -> None:  # fmt: skip
+    """One keyed setup (`run_keyed`), its lock held (`setup_lock`): its probes fitted when no
+    worker has yet, the probe gates, the lock released, then this worker's members."""
+
+    import fcntl
+    import zlib
+
+    try:
+        tried = tried_poses(context.root, o.camera)  # as another worker may have left it
         probes = spread(everyone, o.probes)
         new = [p for p in probes if p not in tried]
         if new:
@@ -313,25 +354,26 @@ def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
         kept = {p: tried[p] for p in probes if tried.get(p) is not None}
         candidates = agreeing(context, o, kept)
         candidates = tight_setup(context, o, name, kept, candidates)
-        rest = [e for e in everyone if e in wanted and e not in probes]
-        print(
-            f"episode_silhouette setup {name}: probes {len(kept)} of {len(probes)} kept, "
-            f"{len(candidates)} candidates, {len(rest)} members"
-        )
-        for start in range(0, len(rest), o.batch):
-            batch = rest[start : start + o.batch]
-            if not candidates and not context.masks_only:  # no agreed pose
-                if o.fallback:  # the members alone, else left NaN
-                    rows = run_batch(context, o, batch)
-                    record(context, o, rows)
-                continue
-            rows = verify_batch(context, o, batch, candidates, name)
-            refused = [r["episode"] for r in rows if r["pose"] is None]
-            if o.fallback and refused:
-                rows = [r for r in rows if r["pose"] is not None]
-                rows += run_batch(context, o, refused)
-            record(context, o, rows)
-    return loose
+    finally:
+        fcntl.lockf(handle, fcntl.LOCK_UN, 1, zlib.crc32(name.encode()))  # type: ignore[arg-type]
+    rest = [e for e in everyone if e in wanted and e not in probes]
+    print(
+        f"episode_silhouette setup {name}: probes {len(kept)} of {len(probes)} kept, "
+        f"{len(candidates)} candidates, {len(rest)} members"
+    )
+    for start in range(0, len(rest), o.batch):
+        batch = rest[start : start + o.batch]
+        if not candidates and not context.masks_only:  # no agreed pose
+            if o.fallback:  # the members alone, else left NaN
+                rows = run_batch(context, o, batch)
+                record(context, o, rows)
+            continue
+        rows = verify_batch(context, o, batch, candidates, name)
+        refused = [r["episode"] for r in rows if r["pose"] is None]
+        if o.fallback and refused:
+            rows = [r for r in rows if r["pose"] is not None]
+            rows += run_batch(context, o, refused)
+        record(context, o, rows)
 
 
 def probes_spread(kept: dict[int, list[float]]) -> float:
@@ -859,15 +901,21 @@ def confirm(context: SetupContext, o: Options, rows: list[dict]) -> None:
     work = context.target / f".setup-episode-check-{o.camera}-{min(kept)}"
     began = time.perf_counter()
     estimates: dict[int, float] = {}
+    # A camera whose record the reconstruction holds as it is (`hold_record`) is drawn the same
+    # with or without the other cameras: only it is reconstructed (no light solve) and checked
+    prior = getattr(_priors(context.root), "cameras", {}).get(o.camera)
+    alone = (o.camera,) if prior is not None and prior.hold_record else ()
     try:
         Reconstruct(
             context.dataset, work, episodes=tuple(sorted(kept)), shard_size=len(kept),
-            uncalibrated="nan",
+            uncalibrated="nan", cameras=alone,
         ).run()  # fmt: skip
         shard = shard_path(work / context.root.parent.parent.name / context.root.name, 0)
         fps = frame_rate(context.root)
         width = _width(context.root, o.camera)
         for scene in scenes_from_shard(shard, set(kept), context.dataset) if shard.exists() else ():
+            # Each camera's rows are its own: only this one is checked (and decoded)
+            scene = replace(scene, views={k: v for k, v in scene.views.items() if k == o.camera})
             try:
                 found = check_episode(scene, context.root, fps, CheckConfig())
             except Exception as error:  # one bad episode must not stop the batch
@@ -1512,7 +1560,7 @@ def calibrated_poses(root: Path, camera: str, cap: int) -> list[tuple[np.ndarray
         if math.isinf(prior.position_range) or prior.orientation_range_deg >= 180:
             continue  # only a start
         found.append(np.r_[prior.position, prior.orientation])
-    recorded = _table_poses(root, camera)
+    recorded = _table_poses(root, camera)  # not this stage's own poses: see `_table_poses`
     room = max(cap - len(found), 0)
     if len(recorded) > room:
         recorded = recorded[np.linspace(0, len(recorded) - 1, room).round().astype(int)]
@@ -1531,7 +1579,10 @@ def calibrated_poses(root: Path, camera: str, cap: int) -> list[tuple[np.ndarray
 
 
 def _table_poses(root: Path, camera: str) -> np.ndarray:
-    """`[n, 7]` (x, y, z, qw, qx, qy, qz) of the episodes table's finite poses of `camera`."""
+    """`[n, 7]` (x, y, z, qw, qx, qy, qz) of the episodes table's finite poses of `camera`,
+    leaving out the poses this stage wrote (a `sil_loss.<camera>`): with them, a fit's seeds
+    depended on what the worker had placed before, and two jobs fitting the same setup's probes
+    reached different outcomes (dual-franka pilot, 2026-11-20)."""
 
 
     from r4r.data.priors import episode_table_path
@@ -1543,6 +1594,8 @@ def _table_poses(root: Path, camera: str) -> np.ndarray:
     if not set(POSE) <= set(table.column_names) or "camera" not in table.column_names:
         return np.zeros((0, 7))
     mine = np.array([c == camera for c in table["camera"].to_pylist()])
+    if LOSS + camera in table.column_names:
+        mine &= np.array([v is None or v != v for v in table[LOSS + camera].to_pylist()])
     values = np.stack([table[k].to_numpy(zero_copy_only=False) for k in POSE], 1).astype(float)
     values = values[mine]
     return values[np.isfinite(values).all(1)]

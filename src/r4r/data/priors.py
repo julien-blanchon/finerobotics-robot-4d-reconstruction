@@ -333,6 +333,10 @@ class CameraPrior:
     # ranges (one value for all episodes) instead of held: a by-eye mount that the mount search
     # cannot find (a wrist filled by its own hand) but other held cameras pin
     refine: bool = False
+    # Episode scope: an episode's recorded pose (episodes table) is held as it is, with no fit
+    # check and never freed by the light route (a pose a setup stage placed through its own
+    # gates: dual-franka's side cameras, `r4r.setup_episode_silhouette`)
+    hold_record: bool = False
     # The camera's part of the delivered video, (x, y, width, height) in its pixels (one eye of
     # a side-by-side stereo video), then resized to `size` (width, height): every pixel,
     # intrinsic and image size of the camera is at the resulting resolution. None: as delivered
@@ -1321,6 +1325,7 @@ def _cameras(raw: Mapping[str, JsonObject], where: str) -> dict[str, CameraPrior
             pose=_pose_column(c.get("pose"), f"{where}: cameras.{name}"),
             ignore=bool(c.get("ignore", False)),
             refine=bool(c.get("refine", False)),
+            hold_record=bool(c.get("hold_record", False)),
             crop=cast("tuple[int, int, int, int]", tuple(int(v) for v in c["crop"]))
             if c.get("crop")
             else None,

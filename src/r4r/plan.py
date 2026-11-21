@@ -142,7 +142,7 @@ def _camera_state(priors: DatasetPriors, name: str, moving: bool, posed: bool) -
     if prior.mount is not None:  # a station's own mount (streams swapped between setups)
         moving = prior.mount == "moving"
     if posed or prior.pose is not None:
-        return "recorded" if prior.scope == "episode" else "held"
+        return "recorded" if prior.scope == "episode" and not prior.hold_record else "held"
     known = prior.position is not None and prior.orientation is not None
     if prior.scope == "episode":
         return "free" if known else "missing: episode scope with no start"

@@ -266,6 +266,43 @@ earlier number).
   their member checks). A worker crashed reading the episodes table while another replaced it
   (`Couldn't deserialize thrift`); unlocked reads now retry (`read_episodes`). Overlays and click
   sets: `/tmp/blanchon1/ovn/dfv/overlays`, `checked_a.json`, `checked_b.json`, `scores_*.json`.
+  **Cost cut (2026-11-21, `dfcost`).** Pilot `pilot-df-f2` (HF, 61 episodes of setup 0630
+  produced in 6 h, ~$2.95 per 1k) spent setup 9,386 s, reconstruct 5,327 s and check 2,159 s
+  per shard. Profiled locally (jpbl-s01-04, 20 episodes of 0630, 4 threads), the waste was:
+  every placed member was reconstructed and checked again inside the stage per camera (~31 s
+  each), with the light solve; the fit check then flagged 19 of 20 episodes (the held front and
+  top priors make the pairs look off) and freed the placed side cameras into the light solve;
+  the probe fits' seeds included the poses the stage had already written, so two jobs fitting
+  one setup could differ; consecutive shards went to different jobs (each setup's probes were
+  fitted in 3.2 jobs on average over the root); one fit thread per worker on 8 vCPU. Changes:
+  - `hold_record` (camera priors): dual-franka's side cameras are held at the stage's pose (no
+    fit check, no light refinement); the stage's check gate is on that held pose.
+  - The stage's check reconstructs only its camera when it is held (no decode, no light solve)
+    and checks that camera alone: ~2.5 s per member and camera instead of ~31.
+  - Seeds leave out the stage's own poses (deterministic per setup); within a job, a setup's
+    probes are fitted by one worker (a byte-range lock per setup; a setup another worker holds
+    is put off to the end), the others read its outcome.
+  - `experiments/camopt/job_order.py`: the launch's episode list, ordered by setup and permuted
+    so that each job's shards are one contiguous run: 29 of 429 setups on two jobs (the job
+    boundaries), none on more.
+  - 8 workers x 1 thread per cpu-upgrade job.
+  **Same cameras.** Against main on setups 0630 (20 episodes) and 0416 / 0604 (8): the same probes, losses, candidates and
+  keep/refuse decisions on every row; the written poses are identical except one 0416 left
+  setup (5.8 mm: main's seeds there held a pose placed earlier in the run). The produced side cameras
+  are the stage's pose instead of its light refinement (up to 1.6 cm away on 0630), and the
+  front / top light solve moves up to 1.1 cm without the side cameras in it. Replay exact
+  (`r4r merge --verify`, 65 episodes, max 1.03e-7). **Clicks:** the 96 validated checked clicks
+  re-scored on held side cameras: **8.2 px median (was 7.2), p90 13.1 (13.3), 0 over 30 px
+  (1)**; on the 68 whose camera the old route light-solved, 7.6 vs 6.0; on the 28 recorded
+  ones identical (10.0); the held check gate refuses one more (71964 left, 130 px estimate,
+  19.7 px on its click). **Cost**, 1 thread per process, all of setup 0630 (65 episodes, 8
+  workers): reconstruct 20.6, check 11.0, setup 11.9 CPU-s per episode (probes of both cameras
+  included; members ~3 CPU-s per camera). Over the root (78,516 episodes; 92,000 uncovered
+  camera-episodes; 456 probe setups, 7 % refitted at job boundaries; lock waits ~5 %): ~3.0M
+  CPU-s locally; at the measured HF / local factor 2.1 (f1's front/top reconstruct 43 CPU-s
+  on HF vs 20.6 here) ~220 cpu-upgrade job-h, **~$6.6 (~$0.084 per 1k)**, ~$20 at the 3x
+  planning rule. Front / top's light solve (~47 %) and `r4r check` (~25 %) are what remains:
+  every episode's validated route, not the side cameras.
 
 - **DROID** (`droid/droid`). Seeds from the episode's *session*: DROID's calibration is shared by the
   episodes of a session, and the episodes that share this episode's record of the *other* exterior

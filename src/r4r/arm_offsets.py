@@ -22,6 +22,13 @@ images, no clicks:
    whose line search accepts no step returns its start, θ = 0 exactly: `no_step`, not applied
    either (hiw-500: 18 of 120 pilot episodes, their arms 150-250 px off in the head view).
    With `not_applied_invalid`, an episode whose offsets are not applied is written not valid.
+5. **As a camera rotation** (`camera_rotation`): the applied offsets are not written as joint
+   offsets; the head camera's rotation (about its centre) that draws the hand points of the fit
+   frames where the offsets draw them is written instead, as the camera's recorded mount on its
+   link (`x, y, z, qw, qx, qy, qz` on the episode's `camera` row). On hiw-500 (2026-11-21) the
+   offsets are the head's error, not the arms': the wrist cameras see the other arm better with
+   no offsets (dev clicks 38.2 -> 22.8 px), and the head rotation draws the head-view jaw clicks
+   as the offsets do (8.7 vs 8.6 px at 512, n 45).
 
 `r4r produce` runs it as the setup stage `arm_offsets` (`priors/production.json`): every
 standing episode of this worker without a recorded attempt is fitted and written into the
@@ -102,6 +109,8 @@ class OffsetConfig:
     # episodes table, `r4r/valid` false), not published as good (hiw-500: a no_step episode's
     # arms were drawn 150-250 px off in the head view)
     not_applied_invalid: bool = False
+    # Write the applied offsets as the camera's per-episode rotation instead (module doc, 5.)
+    camera_rotation: bool = False
     device: str = "cpu"
 
     @classmethod
@@ -549,6 +558,8 @@ def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]
     # L-BFGS whose line search accepts no step returns its start: no fit, not an offset of 0
     moved = bool(theta.abs().max() > 0)
     status = "no_step" if not moved else "applied" if spread <= config.gate else "gated"
+    if status == "applied" and config.camera_rotation:
+        out["mount"] = camera_mount(model, items, q, theta, config)
     return out | {
         "status": status,
         "deg": np.degrees(theta.numpy()).round(3).tolist(),
@@ -556,6 +567,66 @@ def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]
         "cpu": round(time.process_time() - began_cpu, 2),
         "seconds": round(time.perf_counter() - began_wall, 2),
     }
+
+
+def camera_mount(
+    model: _Model, items: list[dict], q: torch.Tensor, theta: torch.Tensor, config: OffsetConfig
+) -> list[float]:
+    """The camera's mount on its link (`x, y, z, qw, qx, qy, qz`) rotated about its centre so
+    that the hand points of the fit frames, drawn without the offsets `theta`, land where they
+    are drawn with them (Gauss-Newton on the pixel differences; module doc, 5.)."""
+
+    from r4r.rago.kinematics import forward_kinematics
+    from r4r.setup_episode_silhouette import pose_of
+
+    robot = model.robot
+    slots = torch.tensor(
+        [robot.joint_qpos[robot.joint_names.index(j)] for j in config.joint_names()]
+    )
+    frames = sorted({f for item in items for f in item["frames"]})
+    base = q[frames].double()
+    moved = base + torch.zeros(base.shape[1], dtype=base.dtype).index_add(0, slots, theta)
+    ci = robot.camera_body[model.camera]
+    mount = robot.body_from_camera[model.camera].double().numpy()
+    before, after = [], []
+    for qs, out in ((base, before), (moved, after)):
+        world = forward_kinematics(robot, qs).numpy()
+        cw = np.linalg.inv(world[:, ci] @ mount)
+        for side in config.sides:
+            hand = world[:, robot.body(config.hand.format(side=side))]
+            for p in config.points:
+                w = hand[:, :3, :3] @ np.array(p, float) + hand[:, :3, 3]
+                out.append(np.einsum("tij,tj->ti", cw[:, :3, :3], w) + cw[:, :3, 3])
+    a, b = np.concatenate(before), np.concatenate(after)  # camera frame, no offsets / offsets
+    keep = (a[:, 2] > config.min_depth) & (b[:, 2] > config.min_depth)
+    a, b = a[keep], b[keep]
+    f = model.focal
+    target = f * b[:, :2] / b[:, 2:]
+
+    def residual(v: np.ndarray) -> np.ndarray:
+        p = a @ _rodrigues(v).T
+        return (f * p[:, :2] / p[:, 2:] - target).ravel()
+
+    v = np.zeros(3)
+    for _ in range(20):
+        r = residual(v)
+        jac = np.stack([(residual(v + e) - r) / 1e-7 for e in np.eye(3) * 1e-7], 1)
+        step = np.linalg.solve(jac.T @ jac + 1e-9 * np.eye(3), -jac.T @ r)
+        v = v + step
+        if np.linalg.norm(step) < 1e-10:
+            break
+    # camera_from_link' = R camera_from_link: the mount (link_from_camera) is mount R^T
+    rotated = mount[:3, :3] @ _rodrigues(v).T
+    return pose_of(rotated, mount[:3, 3])
+
+
+def _rodrigues(v: np.ndarray) -> np.ndarray:
+    angle = float(np.linalg.norm(v))
+    if angle < 1e-12:
+        return np.eye(3)
+    k = v / angle
+    kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(angle) * kx + (1 - math.cos(angle)) * kx @ kx
 
 
 def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
@@ -572,7 +643,9 @@ def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
         f"offset.{joint}": (
             pa.float64(),
             {
-                e: round(math.radians(r["deg"][j]), 6) if r.get("status") == "applied" else None
+                e: round(math.radians(r["deg"][j]), 6)
+                if r.get("status") == "applied" and not config.camera_rotation
+                else None
                 for e, r in by.items()
             },
         )
@@ -595,9 +668,43 @@ def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
             table = table.set_column(table.column_names.index(name), name, array)
         else:
             table = table.append_column(name, array)
+    if config.camera_rotation:
+        table = _camera_rows(table, config.camera, {e: r.get("mount") for e, r in by.items()})
     tmp = table_path.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp)
     tmp.replace(table_path)
+
+
+def _camera_rows(table: Any, camera: str, mounts: dict[int, list[float] | None]) -> Any:
+    """`table` with each episode's `camera` row (added where missing) carrying its mount in the
+    pose columns (null: none, the priors' mount holds)."""
+
+    import pyarrow as pa
+
+    pose = ("x", "y", "z", "qw", "qx", "qy", "qz")
+    have = set(zip(table["episode"].to_pylist(), table["camera"].to_pylist(), strict=True))
+    new = [e for e in mounts if (e, camera) not in have]
+    if new:
+        added = pa.table(
+            {
+                "episode": pa.array(new, table.schema.field("episode").type),
+                "camera": pa.array([camera] * len(new), pa.string()),
+            }
+        )
+        table = pa.concat_tables([table, added], promote_options="default")
+    numbers, cameras = table["episode"].to_pylist(), table["camera"].to_pylist()
+    for i, key in enumerate(pose):
+        old = table[key].to_pylist() if key in table.column_names else [None] * len(numbers)
+        values = [
+            (None if mounts[e] is None else mounts[e][i]) if c == camera and e in mounts else v
+            for e, c, v in zip(numbers, cameras, old, strict=True)
+        ]
+        array = pa.array(values, pa.float64())
+        if key in table.column_names:
+            table = table.set_column(table.column_names.index(key), key, array)
+        else:
+            table = table.append_column(key, array)
+    return table.sort_by([("episode", "ascending"), ("camera", "ascending")])
 
 
 def todo(table_path: Path, episodes: tuple[int, ...], config: OffsetConfig) -> list[int]:

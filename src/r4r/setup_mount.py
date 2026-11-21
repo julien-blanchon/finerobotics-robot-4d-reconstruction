@@ -151,6 +151,10 @@ class Options:
     # `L_` / `R_` hands; Galbot: `_gripper_`)
     hand: str = r"^[LR]_"
     check_px: float = 0.0
+    # Write the fitted mount also where a gate fails (the row keeps `rejected_by`, the gates it
+    # failed): no episode is left NaN when a fit exists (deco50: the gate-failing fits score
+    # 11.4 px on fresh checked clicks, the start mount 23.6). Off: NaN where a gate fails
+    write_rejected: bool = False
     # Which `r4r check` estimate the gate reads: `camera` (motion shift when its evidence holds,
     # else the edge shift) or `motion` (the motion shift alone). On a head view of an aligned
     # robot the motion evidence is weak by construction, and the edge shift then latches onto
@@ -254,7 +258,11 @@ def confirm(context: SetupContext, o: Options, rows: list[dict]) -> None:
         row["check_s"] = round(seconds, 2)
         row["gate"] += f", r4r check {o.check} <= {o.check_px} px at 512"
         if value is None or value > o.check_px:
-            row["rejected"], row["pose"] = row["pose"], None
+            row["rejected"] = row["pose"]
+            if o.write_rejected:
+                row["rejected_by"] = "check"
+            else:
+                row["pose"] = None
 
 
 def select(
@@ -617,8 +625,9 @@ class MountFitter:
                 if o.tip_px > 0
                 else {}
             ),
-            "pose": poses[o.camera] if kept else None,
+            "pose": poses[o.camera] if kept or o.write_rejected else None,
             "rejected": None if kept else poses[o.camera],
+            **({"rejected_by": "gates"} if not kept and o.write_rejected else {}),
             "poses": poses,
             "gate": f"loss <= {o.gate_loss}, angle <= {o.max_deg}, halves <= {o.agree_deg} deg"
             + (f", {o.segments} segments <= {o.segment_deg} deg" if o.segments > 1 else "")

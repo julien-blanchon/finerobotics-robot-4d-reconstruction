@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from r4r.viz.overlay import draw, leaves, surfaces
+from r4r.viz.overlay import draw, drawable, leaves
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -211,7 +211,7 @@ def grid_frames(
     of at most two columns `width` pixels wide; a camera with a NaN pose is shown undrawn with
     its `note`. The video frame of timestep `t` is `videos[name][i]` for the i-th `t`."""
 
-    geoms, frames = surfaces(model), leaves(model)
+    geoms, frames = drawable(model), leaves(model)
     columns = 1 if len(names) == 1 else 2
     tile = width // columns // 2 * 2
     sizes = []

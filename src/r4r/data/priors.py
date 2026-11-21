@@ -422,7 +422,11 @@ class BaseOdometry:
     rates (rad/s, only for the IMU flag), `feet` the sole point of each foot (body name, point
     in its frame), `load_columns` one effort column per foot whose value times `load_signs`
     grows with the weight the foot carries (e.g. the knee torque). An episode whose odometry is
-    flagged is not loaded (its base is not calibrated)."""
+    flagged is not loaded (its base is not calibrated), or with `flagged` "unknown" loaded with
+    its base motion unknown (`base_pose` false: drawn in the base frame at every frame, every
+    camera and end effector posed, `observation.base.pose` NaN): the cameras ride on the robot,
+    only the base's path in the world is lost (Kuavo lane01: neither the IMU quaternion nor the
+    integrated gyro follows the turns the head camera sees on the flagged episodes)."""
 
     kind: Literal["pose", "velocity", "caster", "swerve", "legged"]
     feature: str | tuple[str, ...]  # several: their columns concatenated
@@ -444,6 +448,8 @@ class BaseOdometry:
     # swerve: a timestep whose wheels disagree on one rigid twist by more than this (m/s RMS)
     # drops the wheel that disagrees (`r4r.rago.odometry.swerve_twist`); None: plain least squares
     wheel_tolerance: float | None = None
+    # `legged`: what a flagged episode becomes, "fail" (not loaded) or "unknown" (base pose NaN)
+    flagged: Literal["fail", "unknown"] = "fail"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1238,7 +1244,10 @@ def _odometry(raw: JsonObject | None, where: str) -> BaseOdometry | None:
         tuple(float(v) for v in raw.get("load_signs", ())),
         tuple(int(c) for c in raw.get("gyro_columns", ())),
         wheel_tolerance=raw.get("wheel_tolerance"),
+        flagged=raw.get("flagged", "fail"),
     )
+    if odometry.flagged not in ("fail", "unknown"):
+        raise ValueError(f"{where}: flagged: 'fail' or 'unknown'")
     if odometry.kind == "legged" and (
         len(odometry.columns) != 4
         or not odometry.feet

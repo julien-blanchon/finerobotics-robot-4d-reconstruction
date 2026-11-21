@@ -290,6 +290,17 @@ def moving_base(robot: Robot[int, int, int]) -> str | None:
     return robot.body_names[min(frame)] if frame else None
 
 
+def station_base(priors: DatasetPriors) -> str | None:
+    """The frame-scope free body a station block adds (a base that moves only in some
+    episodes: Kuavo's walking station), else None."""
+
+    for block in priors.stations.values():
+        for name, body in block.get("bodies", {}).items():
+            if body.get("scope") == "frame":
+                return name
+    return None
+
+
 def write_shard(
     path: Path, tables: list[pa.Table], episodes: list[dict[str, object]], layout: str | None
 ) -> None:
@@ -413,11 +424,16 @@ def dataset_layout(
     state's width (handheld devices' floating chains)."""
 
     from r4r.data.lerobot import joint_action
+    from r4r.data.priors import load_priors
     from r4r.effectors import effectors
     from r4r.output import CameraInfo, aligned_joints, state_mapping
 
     names = aligned_joints(robot.joint_names, joints)
     fitted = priors.kinematics
+    # One layout for every episode of a shard: a base that moves in one station (walking) is
+    # the published base of the standing episodes too (identity pose there), else the replay
+    # of the walking episodes would hold the base fixed (lane01: 6,187 episodes refused)
+    base = moving_base(robot) or station_base(load_priors(root))
     cameras = tuple(
         CameraInfo(s.name, s.prior.lens, _mount(root, s.name, s.moving), s.role) for s in streams
     )
@@ -426,9 +442,9 @@ def dataset_layout(
         ignored=ignored_cameras(root),
         effectors=effectors(robot, priors),
         joints=names,
-        mobile=priors.base == "mobile" or moving_base(robot) is not None,
-        base_pose=priors.base != "mobile" or moving_base(robot) is not None,
-        base_link=moving_base(robot),
+        mobile=priors.base == "mobile" or base is not None,
+        base_pose=priors.base != "mobile" or base is not None,
+        base_link=base,
         devices=floating_devices(robot, priors, joints, width),
         action=joint_action(root),
         mapping=state_mapping(names, joints, {} if fitted is None else fitted.offsets),

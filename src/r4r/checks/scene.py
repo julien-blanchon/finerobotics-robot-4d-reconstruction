@@ -121,25 +121,6 @@ def views_from_table(part: pa.Table, layout: dict) -> dict[str, View]:
     return out
 
 
-def clustered(
-    vertices: np.ndarray, faces: np.ndarray, cell: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """A mesh simplified by vertex clustering: vertices in one `cell`-sized grid cube merged to
-    their mean, triangles collapsed to an edge or a point dropped, duplicates dropped. The
-    surface (and so the silhouette) moves by at most about one cell and stays closed."""
-
-    keys = np.floor(vertices / cell).astype(np.int64)
-    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-    inverse = inverse.reshape(-1)
-    merged = np.zeros((len(counts), 3))
-    np.add.at(merged, inverse, vertices)
-    merged /= counts[:, None]
-    tri = inverse[faces]
-    keep = (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])
-    tri = np.unique(np.sort(tri[keep], axis=1), axis=0)
-    return merged, tri
-
-
 @functools.cache
 def _surfaces(
     path: Path, mounts: tuple, bodies: tuple, names: tuple[str, ...], cell: float | None
@@ -149,7 +130,7 @@ def _surfaces(
     geom."""
 
     from r4r.rago.robot import compile_model
-    from r4r.viz.overlay import surfaces
+    from r4r.viz.overlay import clustered, surfaces
 
     model: mujoco.MjModel = compile_model(path, None, mounts, bodies, visual=True)
     out = []

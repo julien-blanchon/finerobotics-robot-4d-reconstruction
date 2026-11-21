@@ -40,6 +40,17 @@ def rpy_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
     )
 
 
+def base_matrix(base: dict, vector: np.ndarray) -> np.ndarray:
+    """A floating base's poses `[T, 4, 4]` from its column `[T, 7]`. The robot's base (`name`
+    "base") NaN in every frame is a mobile base whose motion is unknown: every pose is then in
+    the base frame at each frame (spec 'Episode frame'), so it is the identity. A device's NaN
+    stays NaN (its tracking lost)."""
+
+    if base.get("name") == "base" and len(vector) and np.isnan(vector).all():
+        return np.broadcast_to(np.eye(4), (len(vector), 4, 4)).copy()
+    return pose_matrix(vector)
+
+
 def pose_matrix(vector: np.ndarray) -> np.ndarray:
     """`[..., 7]` (`x y z qx qy qz qw`) → `[..., 4, 4]` (NaN stays NaN)."""
 
@@ -391,7 +402,7 @@ def episode_values(
     count = int(episode["length"])
     q = joint_positions(robot, episode, columns, urdf)
     bases = {
-        b["link"]: pose_matrix(np.asarray(columns[b["feature"]], np.float64).reshape(count, 7))
+        b["link"]: base_matrix(b, np.asarray(columns[b["feature"]], np.float64).reshape(count, 7))
         for b in robot["bases"]
         if b.get("link")
     }

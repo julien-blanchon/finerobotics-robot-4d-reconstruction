@@ -984,7 +984,7 @@ def _published(
     urdf = model.parsed
     q = replay.joint_positions(robot_json, episode, columns, urdf)
     bases = {
-        b["link"]: replay.pose_matrix(columns[b["feature"]])
+        b["link"]: replay.base_matrix(b, columns[b["feature"]])
         for b in robot_json["bases"]
         if b.get("link")
     }

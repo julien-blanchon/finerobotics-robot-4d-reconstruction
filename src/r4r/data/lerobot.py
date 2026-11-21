@@ -541,6 +541,8 @@ def _needed(
 
     names = ["timestamp", *((feature,) if isinstance(feature, str) else feature)]
     for pose in priors.floating:
+        if pose.posed_later:
+            continue
         names += [pose.feature, *pose.chunks, *(() if pose.step is None else (pose.step[0],))]
     odometry = priors.base_odometry
     if odometry is not None:
@@ -605,6 +607,8 @@ def _floating(
     bodies and cameras have no pose there. A pose recorded per tracking chunk is first moved
     into the episode's reference chunk (`_bridged`)."""
 
+    if pose.posed_later:  # posed after the reconstruction (`FloatingPose.posed_later`)
+        return torch.full((len(index), 6), torch.nan)
     values = _columns(every, pose.feature)
     position = pose.scale * values[:, list(pose.position)]
     orientation = values[:, list(pose.orientation)]

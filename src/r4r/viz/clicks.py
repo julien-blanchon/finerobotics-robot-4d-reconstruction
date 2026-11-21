@@ -339,7 +339,7 @@ def _live(frames: np.ndarray, state: np.ndarray | None) -> np.ndarray:
     if state is None:
         return inside
     rows = np.clip(frames, 0, len(state) - 1)
-    return inside & (np.abs(state[rows]).sum(1) > 0)
+    return inside & (np.nansum(np.abs(state[rows]), 1) > 0)  # NaN: a chain posed later
 
 
 def _along(

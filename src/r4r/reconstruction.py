@@ -352,7 +352,9 @@ def floating_devices(
     for k in range(len(priors.floating)):
         chain = tuple(m.name for m in joints if first + 6 * k <= m.index < first + 6 * k + 6)
         body = max(robot.joint_body[robot.joint_names.index(j)] for j in chain)
-        name = next((e.arm for e in arms if _under(robot, e.body, body)), f"device{k}")
+        name = priors.floating[k].name or next(
+            (e.arm for e in arms if _under(robot, e.body, body)), f"device{k}"
+        )
         out.append((name, body, robot.body_names[body], chain))
     return tuple(out)
 

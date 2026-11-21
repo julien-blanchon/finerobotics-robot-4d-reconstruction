@@ -22,6 +22,8 @@ after the reconstruction). Nothing is chosen by hand at run time and nothing ask
    in every episode (they are still solved: the shard is rewritten after the reconstruction).
    **crosshand** (config, CPU): a bimanual handheld record's second hand placed relative to the
    first per episode and over time from the wrist images (`r4r.crosshand`), the shard rewritten.
+   **headtags** (config, CPU): a worn head camera posed per frame from the handheld devices'
+   marker cubes in its view (`r4r.headtags`), the shard rewritten.
 3. **correct** (config, GPU): `r4r correct` per listed camera (a per-episode rotation from the
    robot parts in its images, applied only within its gate). The part classifier is trained
    once (`train` episodes spread over the shards present) or copied from `classifier`, under a
@@ -87,9 +89,13 @@ if TYPE_CHECKING:
 
     from r4r.checks.masks import QaConfig
     from r4r.crosshand import CrossConfig
+    from r4r.headtags import HeadConfig
 
 CONFIG_NAME = "production.json"
-STEPS = ("setup", "reconstruct", "nan_cameras", "crosshand", "correct", "check", "frozen", "qa")
+STEPS = (
+    "setup", "reconstruct", "nan_cameras", "crosshand", "headtags", "correct", "check", "frozen",
+    "qa",
+)  # fmt: skip
 # Setup stages (`setup` in the config): name -> `module:function`, called as
 # `function(context, options)` (`SetupContext`), imported only when a dataset uses it
 SETUP_STAGES = {
@@ -216,6 +222,8 @@ class Steps:
     nan_cameras: tuple[str, ...] = ()
     # The cross-hand correction of a bimanual handheld record (`r4r.crosshand.CrossConfig`)
     crosshand: CrossConfig | None = None
+    # The worn head camera posed from the devices' marker cubes (`r4r.headtags.HeadConfig`)
+    headtags: HeadConfig | None = None
     route: str = ""
     # Station keys whose dataset-level values are the setup's own calibration (not a
     # `fallback` in the flags): a list of keys, or "*" for every key
@@ -229,6 +237,12 @@ def _crosshand(raw: object) -> CrossConfig | None:
     from r4r.crosshand import CrossConfig
 
     return None if raw is None else CrossConfig.parse(raw)  # type: ignore[arg-type]
+
+
+def _headtags(raw: object) -> HeadConfig | None:
+    from r4r.headtags import HeadConfig
+
+    return None if raw is None else HeadConfig.parse(raw)  # type: ignore[arg-type]
 
 
 def config_path() -> Path:
@@ -261,6 +275,7 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 qa_set="qa" in entry,
                 nan_cameras=tuple(entry.get("nan_cameras", ())),
                 crosshand=_crosshand(entry.get("crosshand")),
+                headtags=_headtags(entry.get("headtags")),
                 route=entry.get("route", ""),
                 integrity=bool(entry.get("integrity", True)),
                 notes=entry.get("notes", ""),
@@ -527,6 +542,7 @@ class Produce:
             frozen=False if "frozen" in self.skip else steps.frozen,
             nan_cameras=() if "nan_cameras" in self.skip else steps.nan_cameras,
             crosshand=None if "crosshand" in self.skip else steps.crosshand,
+            headtags=None if "headtags" in self.skip else steps.headtags,
         )
         if steps.nan_cameras:
             with _timed(clocks["nan_cameras"]):
@@ -534,6 +550,8 @@ class Produce:
                     nan_cameras(path, steps.nan_cameras)
         if steps.crosshand is not None:
             self._crosshand(root, paths, steps.crosshand, clocks["crosshand"])
+        if steps.headtags is not None:
+            self._headtags(root, paths, steps.headtags, clocks["headtags"])
         for correction in steps.correct:
             with _timed(clocks["correct"]):
                 self._correct(out, target, correction, worker, workers, clocks["correct"])
@@ -627,6 +645,16 @@ class Produce:
                 for key, value in correct_shard(
                     self.dataset, root, path, config, self.threads
                 ).items():
+                    clock.extra[key] = round(float(clock.extra.get(key, 0.0)) + value, 2)  # type: ignore[arg-type]
+
+    def _headtags(self, root: Path, paths: list[Path], config: HeadConfig, clock: _Clock) -> None:
+        """The head poses of every shard (`r4r.headtags`), its seconds per part."""
+
+        from r4r.headtags import correct_shard
+
+        with _timed(clock):
+            for path in paths:
+                for key, value in correct_shard(self.dataset, root, path, config).items():
                     clock.extra[key] = round(float(clock.extra.get(key, 0.0)) + value, 2)  # type: ignore[arg-type]
 
     def _correct(
@@ -859,6 +887,7 @@ def _steps_json(steps: Steps) -> dict[str, object]:
         "qa": None if not steps.qa_set else (dataclasses.asdict(steps.qa) if steps.qa else False),
         "nan_cameras": list(steps.nan_cameras),
         "crosshand": None if steps.crosshand is None else steps.crosshand.model,
+        "headtags": None if steps.headtags is None else steps.headtags.calibration,
         "integrity": steps.integrity,
     }
 

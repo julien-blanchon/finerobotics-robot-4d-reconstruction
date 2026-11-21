@@ -131,6 +131,10 @@ record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orie
 `r4r.geometry.rotations.from_columns`. Each entry appends six columns to the joint state, after
 the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
 Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
+`name` names the device in the output (`observation.base.<name>.pose`). An empty `feature`
+(no `position`, `orientation`, `rotation`) is a chain no column records: NaN at load, posed
+after the reconstruction by a production step (HiFi-UMI's worn head from the hands' marker
+cubes, `r4r.headtags`).
 A pose recorded per tracking chunk, each chunk in its own world frame, adds `"chunks":
 ["<own chunk-id feature>"]` and `"step": {"feature": "action", "columns":
 [0, 1, 2, 3, 4, 5]}` (the local step from frame k to k+1, translation then rotation vector in the
@@ -452,6 +456,16 @@ class FloatingPose:
     # `R_k^T R_{k+1}`, valid across a chunk change
     chunks: tuple[str, ...] = ()
     step: tuple[str, tuple[int, ...]] | None = None
+    # The device's name in the output (`observation.base.<name>.pose`); empty: the end effector
+    # below the chain, else `device<k>`
+    name: str = ""
+
+    @property
+    def posed_later(self) -> bool:
+        """No recorded feature: the chain is posed after the reconstruction by a production
+        step (HiFi-UMI's head, `r4r.headtags`); NaN at load."""
+
+        return not self.feature
 
 
 @dataclass(frozen=True, slots=True)
@@ -1010,12 +1024,13 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         floating=tuple(
             FloatingPose(
                 f["feature"],
-                tuple(f["position"]),
-                tuple(f["orientation"]),
-                f["rotation"],
+                tuple(f.get("position", ())),
+                tuple(f.get("orientation", ())),
+                f.get("rotation", ""),
                 float(f.get("scale", 1.0)),
                 tuple(f.get("chunks", ())),
                 (f["step"]["feature"], tuple(f["step"]["columns"])) if "step" in f else None,
+                f.get("name", ""),
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

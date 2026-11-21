@@ -7,7 +7,8 @@ the blurred grey frames, `m = mean |g_t − g_t'|`. The predicted motion is
 - a camera that moves over at least `MOVING_SHARE` of the pairs (wrist, head on a moving
   body): its own motion, `p = θ + ‖Δx‖ / Z` (rotation angle in radians, translation over a
   typical depth `Z`);
-- a still camera: the drawn robot's change, the area of `S_t ⊕ S_t'` (`r4r.checks.motion`).
+- a still camera: the drawn robot's change, the area of `S_t ⊕ S_t'` (`r4r.checks.motion`);
+- a camera that moves over some pairs but fewer: both, the better `ρ` kept (`check`).
 
 Over the pairs, the Spearman correlation `ρ(m, p)` is high when the joint state drives the
 video, and near zero or negative when they do not match (a state recorded for another episode,
@@ -59,23 +60,33 @@ def check(
     scene: Scene, view: View, pairs: dict[int, tuple[int, np.ndarray, np.ndarray]]
 ) -> tuple[float, int]:
     """`ρ(m, p)` over the pairs (timestep -> (later timestep, frames)) and the pairs used; NaN
-    with fewer than `MIN_PAIRS` or no variation."""
+    with fewer than `MIN_PAIRS` or no variation. A camera that moves over some pairs but under
+    `MOVING_SHARE` of them is judged both ways and keeps the better `ρ`: its own motion (a
+    humanoid head swaying with the body, LEJU Kuavo: ρ +0.5..+0.8 by its motion, −0.7..+0.3 by
+    the drawn robot) or the drawn robot (a parked robot's head nudged once, R1 Lite)."""
 
     motions = [camera_motion(view, t, later) for t, (later, _, _) in pairs.items()]
-    moving = bool(motions) and np.mean(np.array(motions) > MOVING) >= MOVING_SHARE
-    measured, predicted = [], []
+    share = float(np.mean(np.array(motions) > MOVING)) if motions else 0.0
+    kinds = ["camera"] if share >= MOVING_SHARE else ["robot", "camera"] if share else ["robot"]
+    measured: list[float] = []
+    predicted: dict[str, list[float]] = {k: [] for k in kinds}
     for t, (later, first, second) in pairs.items():
         if not (view.calibrated(t) and view.calibrated(later)):
             continue
         a, b = _grey(first), _grey(second)
         measured.append(float(np.mean(np.abs(a - b))))
-        if moving:
-            predicted.append(camera_motion(view, t, later))
-        else:
+        if "camera" in predicted:
+            predicted["camera"].append(camera_motion(view, t, later))
+        if "robot" in predicted:
             scale = a.shape[1] / first.shape[1]
             masks = [silhouette(scene, view, s, scale, a.shape) for s in (t, later)]
-            predicted.append(float(np.count_nonzero(cv2.bitwise_xor(*masks))))
-    m, p = np.array(measured), np.array(predicted)
-    if len(m) < MIN_PAIRS or np.ptp(m) == 0 or np.ptp(p) == 0:
+            predicted["robot"].append(float(np.count_nonzero(cv2.bitwise_xor(*masks))))
+    m = np.array(measured)
+    if len(m) < MIN_PAIRS or np.ptp(m) == 0:
         return float("nan"), len(m)
-    return float(np.corrcoef(_ranks(m), _ranks(p))[0, 1]), len(m)
+    rhos = [
+        float(np.corrcoef(_ranks(m), _ranks(np.array(p)))[0, 1])
+        for p in predicted.values()
+        if np.ptp(p) > 0
+    ]
+    return (max(rhos) if rhos else float("nan")), len(m)

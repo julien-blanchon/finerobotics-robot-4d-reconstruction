@@ -266,6 +266,7 @@ def load_episode(
             stream = replace(stream, pose=recorded_pose(text, prior.pose))
         cameras.append(stream)
     cameras = _world_cameras(cameras, every, priors, record, robot, root, feature)
+    cameras = [_corrected(c) for c in cameras]
     joints = priors.joint_map(_joints(robot, priors.replaced))
     state, base_motion = _measurements(every, priors, feature, stride, joints)
     if priors.base_odometry is not None and priors.base_odometry.kind == "legged":
@@ -331,6 +332,19 @@ def _with_record_offsets(
         priors,
     )
     return priors.with_joint_offsets(fitted)
+
+
+def _corrected(stream: CameraStream[int, int, int]) -> CameraStream[int, int, int]:
+    """`stream` with its priors' `pose_correction` applied on top of a recorded pose (the
+    camera's own frame: pose · correction); unchanged without a recorded pose or a correction."""
+
+    correction = stream.prior.pose_correction
+    if correction is None or stream.pose is None:
+        return stream
+    x, y, z, *q = correction
+    rotation = se3.quaternion_to_matrix(torch.tensor(q, dtype=torch.float64))
+    offset = se3.from_rotation_translation(rotation, torch.tensor([x, y, z], dtype=torch.float64))
+    return replace(stream, pose=stream.pose.to(torch.float64) @ offset)
 
 
 def _world_cameras(

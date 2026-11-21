@@ -219,6 +219,8 @@ from typing import TYPE_CHECKING, Any, Literal, cast, overload
 from .episode import JointMap
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import numpy as np
     import pyarrow as pa
 
@@ -328,6 +330,12 @@ class CameraPrior:
     intrinsics: IntrinsicsColumn | None = None
     # Pose recorded in the dataset's own JSON column (per episode), if any
     pose: PoseColumn | None = None
+    # A fixed correction applied on top of the recorded pose (`pose`), in the camera's own
+    # frame (OpenCV axes): x, y, z (m), qw, qx, qy, qz; the recorded camera-from-base becomes
+    # correction⁻¹ · recorded, i.e. base_from_camera · correction. Set per station for a
+    # subset of episodes rendered with another camera setup than the record states
+    # (InternData-A1 franka-5c46641bda's off-centre hand variants)
+    pose_correction: tuple[float, float, float, float, float, float, float] | None = None
     # Left out of every command (a camera on no robot body, e.g. worn by a person)
     ignore: bool = False
     # A moving camera whose mount the priors give, refined by `r4r rig`'s bundles within its
@@ -1294,6 +1302,17 @@ def _intrinsics_column(raw: JsonObject | None, where: str) -> IntrinsicsColumn |
     )
 
 
+def _pose_correction(
+    raw: Sequence[float] | None, where: str
+) -> tuple[float, float, float, float, float, float, float] | None:
+    if raw is None:
+        return None
+    values = tuple(float(v) for v in raw)
+    if len(values) != 7 or not math.isclose(sum(v * v for v in values[3:]), 1.0, abs_tol=1e-3):
+        raise ValueError(f"{where}.pose_correction: x, y, z, qw, qx, qy, qz (unit quaternion)")
+    return cast("tuple[float, float, float, float, float, float, float]", values)
+
+
 def _pose_column(raw: JsonObject | None, where: str) -> PoseColumn | None:
     if raw is None:
         return None
@@ -1337,6 +1356,7 @@ def _cameras(raw: Mapping[str, JsonObject], where: str) -> dict[str, CameraPrior
             scope=c.get("scope", "dataset"),
             intrinsics=_intrinsics_column(c.get("intrinsics"), f"{where}: cameras.{name}"),
             pose=_pose_column(c.get("pose"), f"{where}: cameras.{name}"),
+            pose_correction=_pose_correction(c.get("pose_correction"), f"{where}: cameras.{name}"),
             ignore=bool(c.get("ignore", False)),
             refine=bool(c.get("refine", False)),
             hold_record=bool(c.get("hold_record", False)),

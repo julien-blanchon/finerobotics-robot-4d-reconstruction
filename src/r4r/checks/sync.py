@@ -4,8 +4,9 @@ moves, and stay still when it does not?
 Per frame pair `(t, t')` of an episode, the measured change is the mean absolute difference of
 the blurred grey frames, `m = mean |g_t − g_t'|`. The predicted motion is
 
-- a camera that moves between the frames (wrist, head on a moving body): its own motion,
-  `p = θ + ‖Δx‖ / Z` (rotation angle in radians, translation over a typical depth `Z`);
+- a camera that moves over at least `MOVING_SHARE` of the pairs (wrist, head on a moving
+  body): its own motion, `p = θ + ‖Δx‖ / Z` (rotation angle in radians, translation over a
+  typical depth `Z`);
 - a still camera: the drawn robot's change, the area of `S_t ⊕ S_t'` (`r4r.checks.motion`).
 
 Over the pairs, the Spearman correlation `ρ(m, p)` is high when the joint state drives the
@@ -29,6 +30,12 @@ if TYPE_CHECKING:
 DEPTH_M = 0.5  # typical scene depth turning a camera translation into an angle (metres)
 WIDTH = 160  # working width (pixels)
 MIN_PAIRS = 6
+MOVING = 0.005  # camera motion over a pair (θ + ‖Δx‖ / Z) above which the camera moved
+# A camera counts as moving when it moved over at least this share of the pairs: a camera on a
+# parked robot that moves over one pair (a torso nudge, odometry noise) is judged by the robot
+# drawn in its view, not by its own near-zero motion, whose ranks are noise (Galaxea R1 Lite
+# head cameras: ρ −0.6 on in-sync episodes)
+MOVING_SHARE = 1 / 3
 
 
 def camera_motion(view: View, t: int, later: int) -> float:
@@ -54,7 +61,8 @@ def check(
     """`ρ(m, p)` over the pairs (timestep -> (later timestep, frames)) and the pairs used; NaN
     with fewer than `MIN_PAIRS` or no variation."""
 
-    moving = any(camera_motion(view, t, later) > 0.005 for t, (later, _, _) in pairs.items())
+    motions = [camera_motion(view, t, later) for t, (later, _, _) in pairs.items()]
+    moving = bool(motions) and np.mean(np.array(motions) > MOVING) >= MOVING_SHARE
     measured, predicted = [], []
     for t, (later, first, second) in pairs.items():
         if not (view.calibrated(t) and view.calibrated(later)):

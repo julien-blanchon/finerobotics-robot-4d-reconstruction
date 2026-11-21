@@ -893,7 +893,7 @@ def _recorded_motion(spec: BaseOdometry, rows: Mapping[str, Tensor]) -> Tensor[[
     if spec.kind == "swerve":
         speeds = _columns(rows, spec.speed_feature or spec.feature)[:, list(spec.speed_columns)]
         wheels = torch.tensor(spec.wheels, dtype=torch.float64)
-        twist = odometry.swerve_twist(values, speeds, wheels)
+        twist = odometry.swerve_twist(values, speeds, wheels, spec.wheel_tolerance)
         return odometry.from_velocity(twist, rows["timestamp"].double())
     assert spec.radius is not None and spec.half_track is not None, "caster: radius, half_track"
     geometry = odometry.CasterGeometry(spec.radius, spec.half_track, spec.offset, spec.signs)

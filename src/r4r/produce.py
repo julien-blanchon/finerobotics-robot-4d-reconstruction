@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from r4r.checks.masks import QaConfig
+    from r4r.checks.scene import Scene
     from r4r.crosshand import CrossConfig
     from r4r.headtags import HeadConfig
 
@@ -211,7 +212,10 @@ class Steps:
     setup: tuple[Setup, ...] = ()
     correct: tuple[Correction, ...] = ()
     check: bool | None = None  # None: real datasets only
-    sync_windows: bool = False
+    # The windowed second stage on sync-flagged episodes: off, on (`WindowConfig` defaults), or
+    # a dict of `WindowConfig` overrides plus `still_px` (a "no motion" episode whose scene
+    # cameras' `r4r check` estimates are all at most this, px at 512 wide, is `STILL`, cleared)
+    sync_windows: bool | dict = False
     frozen: bool | None = None  # None: real datasets only
     # The frozen check also flags one arm's exactly constant state while its wrist view moves
     # (`r4r.checks.frozen`, stale arm)
@@ -268,7 +272,11 @@ def steps_for(name: str, path: Path | None = None) -> Steps:
                 setup=tuple(Setup.parse(x) for x in entry.get("setup", ())),
                 correct=tuple(Correction(**c) for c in entry.get("correct", ())),
                 check=entry.get("check"),
-                sync_windows=bool(entry.get("sync_windows", False)),
+                sync_windows=(
+                    dict(entry["sync_windows"])
+                    if isinstance(entry.get("sync_windows"), dict)
+                    else bool(entry.get("sync_windows", False))
+                ),
                 frozen=entry.get("frozen"),
                 frozen_stale_arm=bool(entry.get("frozen_stale_arm", False)),
                 qa=Qa.parse(entry.get("qa")),
@@ -935,11 +943,39 @@ def nan_cameras(path: Path, cameras: tuple[str, ...]) -> None:
     write_shard(path, [table], records, None if layout is None else layout.decode())
 
 
-def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool) -> None:
+def window_row(
+    scene: Scene, root: Path, fps: float, found: list[dict], sync_windows: bool | dict
+) -> dict:
+    """The `sync_windows` row of a flagged episode under the dataset's options (`Steps`)."""
+
+    import dataclasses
+
+    import numpy as np
+
+    from r4r.checks import windows
+    from r4r.checks.episode import STILL
+    from r4r.setup_episode_silhouette import _width
+
+    options = dict(sync_windows) if isinstance(sync_windows, dict) else {}
+    still_px = options.pop("still_px", None)
+    config = dataclasses.replace(windows.WindowConfig(), **options)
+    row = windows.check(scene, root, fps, config)
+    if still_px is not None and row["detail"] == "no motion":
+        cameras = [r for r in found if r["method"] == "camera"]
+        sizes = [
+            r["estimate_px"] * 512.0 / _width(root, r["camera"])
+            for r in cameras
+            if r["estimate_px"] is not None and np.isfinite(r["estimate_px"])
+        ]
+        if cameras and len(sizes) == len(cameras) and max(sizes) <= still_px:
+            row["detail"] = STILL
+    return row
+
+
+def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool | dict) -> None:
     """`r4r check` on one shard's episodes into `checks-<k>.parquet` beside it (skipped once
     written)."""
 
-    from r4r.checks import windows
     from r4r.checks.episode import CheckConfig, check_episode, episode_sync
     from r4r.checks.eval import write_rows
     from r4r.checks.scene import scenes_from_shard
@@ -954,7 +990,7 @@ def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool) -> Non
             found = check_episode(scene, root, fps, config)
             _, bad = episode_sync(found, config)
             if bad and sync_windows:
-                found.append(windows.check(scene, root, fps))
+                found.append(window_row(scene, root, fps, found, sync_windows))
         except Exception as error:  # one bad episode must not stop the others
             print(f"episode {scene.episode}: check failed: {type(error).__name__}: {error}")
             continue
@@ -989,7 +1025,9 @@ def _integrity_counts(target: Path) -> dict[str, int] | None:
     path = target / "integrity.parquet"
     if not path.exists():
         return None
-    return _count(str(v or "ok") for v in pq.read_table(path, columns=["severity"])["severity"].to_pylist())
+    return _count(
+        str(v or "ok") for v in pq.read_table(path, columns=["severity"])["severity"].to_pylist()
+    )
 
 
 def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:
@@ -1009,12 +1047,25 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         wanted = pa.array(sorted(selection), pa.int64())
         mine = meta.filter(pc.is_in(meta["episode_index"].cast(pa.int64()), value_set=wanted))
         info = json.loads((root / "meta" / "info.json").read_text())
-        pairs = set(zip(mine["data/chunk_index"].to_pylist(), mine["data/file_index"].to_pylist(), strict=True))
-        files = [root / info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)]
+        pairs = set(
+            zip(
+                mine["data/chunk_index"].to_pylist(),
+                mine["data/file_index"].to_pylist(),
+                strict=True,
+            )
+        )
+        files = [
+            root / info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)
+        ]
         lay = integrity.layout(root)
         scanned = integrity.scan_files(root, files, lay)
         table, summary = integrity.finalize(
-            root, scanned.table, scanned.errors, video_sample, ignore=integrity.ignored(root), lay=lay
+            root,
+            scanned.table,
+            scanned.errors,
+            video_sample,
+            ignore=integrity.ignored(root),
+            lay=lay,
         )
         table = table.filter(pc.is_in(table["episode"], value_set=wanted))
         pq.write_table(table, target / "integrity.parquet")

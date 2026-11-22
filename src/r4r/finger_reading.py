@@ -42,6 +42,8 @@ exclude); `join`: the parts into the one sorted file the priors' `readings` name
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import itertools
 import json
 import math
@@ -61,7 +63,7 @@ if TYPE_CHECKING:
 ANGLE = "r4r/finger.angle"
 FEATURES = (ANGLE,)
 KEYS = frozenset({"joint", "feature", "index", "command", "knots", "squeeze", "clip", "camera",
-                  "readings",
+                  "readings", "readings_sha256",
                   "measure", "notes"})  # fmt: skip
 MEASURE_KEYS = frozenset({"lo", "hi", "step", "dark", "saturation", "min_iou", "min_peak", "margin",
                           "window", "window_min", "field_px"})  # fmt: skip
@@ -119,6 +121,8 @@ def parse(raw: JsonObject | None, base: Path, where: str) -> FingerReading | Non
         raise ValueError(f"{where}: finger_reading knots need >= 2 points with x increasing")
     squeeze = raw.get("squeeze")
     readings = raw.get("readings")
+    if raw.get("readings_sha256"):  # a side table outside git: the very file, or nothing runs
+        _check_readings(base / str(readings), str(raw["readings_sha256"]), where)
     return FingerReading(
         joint=str(raw["joint"]),
         feature=str(raw.get("feature", "observation.state")),
@@ -133,6 +137,21 @@ def parse(raw: JsonObject | None, base: Path, where: str) -> FingerReading | Non
         readings=None if readings is None else base / readings,
         measure=Measure(**measure),
     )
+
+
+@functools.cache
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_readings(path: Path, expected: str, where: str) -> None:
+    """The priors' `readings_sha256`: the readings file (kept outside git, e.g. in the bucket's
+    side tables) must exist with exactly this hash, so produce and export read the same frames."""
+
+    if not path.is_file():
+        raise FileNotFoundError(f"{where}: readings {path} missing (readings_sha256 {expected[:12]})")
+    if (got := _sha256(path)) != expected:
+        raise ValueError(f"{where}: readings {path} sha256 {got[:12]} != {expected[:12]}")
 
 
 def features(config: FingerReading) -> JsonObject:

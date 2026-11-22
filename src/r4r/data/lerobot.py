@@ -99,6 +99,7 @@ def _root(root: Path) -> _Root:
         side=priors.side_directory,
         starts=priors.video_starts_path,
         recovery=priors.gripper_recovery_config,
+        reading=priors.finger_reading_config,
     )
     return _Root(tables, robot, priors)
 
@@ -147,6 +148,27 @@ def _episode_priors(
     station) (parsed once per process)."""
 
     return _root(root).priors.for_episode(group, station, dict(camera_stations))
+
+
+@functools.cache
+def excluded_episodes(root: Path) -> frozenset[int]:
+    """The episodes the priors' `exclude` leaves out of produce and the export: those whose
+    delivered `meta/episodes` value of its `column` is one of its `values` (empty: none)."""
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    rule = load_priors(root).exclude
+    if not rule:
+        return frozenset()
+    values = pa.array([str(v) for v in rule["values"]])
+    found: set[int] = set()
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        table = pq.read_table(path, columns=["episode_index", rule["column"]])
+        hit = pc.is_in(table[rule["column"]].cast(pa.string()), value_set=values)
+        found |= {int(e) for e in table.filter(hit)["episode_index"].to_pylist()}
+    return frozenset(found)
 
 
 def episode_count(root: Path) -> int:

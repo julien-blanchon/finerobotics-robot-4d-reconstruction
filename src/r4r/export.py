@@ -20,7 +20,11 @@ video references (`videos/*` of `meta/episodes`) are untouched.
    must give every value back within max(1e-6, 2.4e-7 × |value|) (`replay_excess`: float32
    rounding of values far from the origin). An episode failing either is refused: written NaN,
    its reason in `r4r/error`; the file is still exported.
-   Done files are skipped (resumable).
+   Done files are skipped (resumable). Episodes the priors exclude (`exclude`,
+   `r4r.data.lerobot.excluded_episodes`) are left out: their rows and `meta/episodes` rows are
+   not written, and the others are renumbered so that `episode_index`, `index` and
+   `dataset_from_index` / `dataset_to_index` stay contiguous (`Renumbering`; LeRobot finds an
+   episode by its position); a file all of whose episodes are excluded is not written.
 3. `assemble`: every delivered episode present; `meta/episodes` in the delivered files (one
    schema), `meta/info.json`, `meta/stats.json` (delivered entries; r4r's features aggregated
    from the per-episode statistics), `meta/robot.json` + `meta/robot/`, the card
@@ -43,7 +47,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute  # noqa: F401  (pa.compute)
+import pyarrow.compute
 import pyarrow.parquet as pq
 
 from r4r import replay
@@ -55,7 +59,6 @@ from r4r.merge import (
     QUANTILES,
     MergeConfig,
     _array,
-    checks_of,
     _column,
     _features,
     _nan_params,
@@ -68,16 +71,17 @@ from r4r.merge import (
     _side_values,
     _stats,
     _union,
-    verdicts_of,
     _write_card,
     _write_robot,
+    checks_of,
     gripper_checked,
     integrity_gripper,
     mapping_groups,
-    not_produced,
-    with_integrity,
     model_from_keys,
+    not_produced,
     record_keys,
+    verdicts_of,
+    with_integrity,
 )
 from r4r.output import LAYOUT_KEY
 from r4r.reconstruction import EPISODES_KEY
@@ -178,6 +182,7 @@ class State:
         self.root, self.reconstruction = root, reconstruction
         self.context = json.loads((reconstruction / CONTEXT).read_text())
         self.info = json.loads((root / "meta" / "info.json").read_text())
+        self.renumbering = Renumbering.of(root)
         parts = [p for p in self.context["parts"] if p["layout"] is not None]
         self.assets = Assets()
         self.models: dict[str | None, _Model] = {
@@ -316,6 +321,69 @@ class _Meta:
         return pa.concat_tables(tables)
 
 
+@dataclass(frozen=True)
+class Renumbering:
+    """Delivered -> exported numbers when the priors exclude episodes: an episode moves down by
+    the excluded episodes before it, a frame's global `index` by their frames."""
+
+    excluded: np.ndarray  # sorted delivered episode indices left out
+    frames_before: np.ndarray  # [len(excluded) + 1]: frames of excluded[:k]
+    total_frames: int  # delivered frames left out
+
+    @classmethod
+    def of(cls, root: Path) -> Renumbering:
+        from r4r.data.lerobot import excluded_episodes
+
+        excluded = np.array(sorted(excluded_episodes(root)), np.int64)
+        lengths: dict[int, int] = {}
+        if len(excluded):
+            wanted = pa.array(excluded)
+            for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+                table = pq.read_table(path, columns=["episode_index", "length"])
+                hit = table.filter(pa.compute.is_in(table["episode_index"], value_set=wanted))
+                lengths |= dict(
+                    zip(hit["episode_index"].to_pylist(), hit["length"].to_pylist(), strict=True)
+                )
+        sizes = np.array([int(lengths[int(x)]) for x in excluded], np.int64)
+        before = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        return cls(excluded, before, int(before[-1]))
+
+    def __bool__(self) -> bool:
+        return bool(len(self.excluded))
+
+    def is_excluded(self, episode: int) -> bool:
+        k = int(np.searchsorted(self.excluded, episode))
+        return k < len(self.excluded) and int(self.excluded[k]) == episode
+
+    def episode(self, episode: int) -> int:
+        return episode - int(np.searchsorted(self.excluded, episode))
+
+    def frame_shift(self, episode: int) -> int:
+        return int(self.frames_before[int(np.searchsorted(self.excluded, episode))])
+
+
+def _replace(table: pa.Table, name: str, values: np.ndarray) -> pa.Table:
+    """`table` with column `name` (if present) replaced by `values`, in its own type."""
+
+    if name not in table.column_names:
+        return table
+    k = table.column_names.index(name)
+    return table.set_column(k, name, pa.array(values).cast(table.schema.field(name).type))
+
+
+def _renumbered_rows(table: pa.Table, numbers: Renumbering) -> pa.Table:
+    """Data rows of one episode, or `meta/episodes` rows, in the exported numbering."""
+
+    old = table["episode_index"].to_numpy().astype(np.int64)
+    new = np.array([numbers.episode(int(x)) for x in old], np.int64)
+    shift = np.array([numbers.frame_shift(int(x)) for x in old], np.int64)
+    table = _replace(table, "episode_index", new)
+    for name in ("index", "dataset_from_index", "dataset_to_index"):
+        if name in table.column_names:
+            table = _replace(table, name, table[name].to_numpy().astype(np.int64) - shift)
+    return table
+
+
 def part_name(chunk: int, file: int) -> str:
     return f"episodes-{chunk:03d}-{file:03d}"
 
@@ -347,8 +415,11 @@ def export_file(
     where = {int(e): k for k, e in enumerate(meta["episode_index"].to_pylist())}
     if set(where) != set(spans):
         raise ValueError(f"{relative}: episodes differ from meta/episodes")
-    meta = meta.take(pa.array([where[int(order[a])] for a in starts]))
+    numbers = state.renumbering
+    kept = [a for a in starts if not numbers.is_excluded(int(order[a]))]
+    meta = meta.take(pa.array([where[int(order[a])] for a in kept], pa.int64()))
     extra, worst, counts = [], (0.0, 0.0), {"episodes": 0, "failed": 0, "not_produced": 0}
+    counts["excluded"] = len(starts) - len(kept)
     out = dest / relative
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(f".{out.name}.partial")
@@ -360,6 +431,8 @@ def export_file(
         if count != int(row["length"]):
             raise ValueError(f"episode {number}: {count} rows, length {row['length']}")
         base = source.slice(start, count)
+        if numbers:
+            base = _renumbered_rows(base, numbers)
         group, shard = state.shard_of.get(number, (None, None))
         record: JsonObject = not_produced(number)
         ours = None
@@ -423,17 +496,24 @@ def export_file(
             | params
         )
         counts["episodes"] += 1
-    assert writer is not None
-    writer.close()
-    rows_table = meta
-    added = pa.Table.from_pylist(extra)
-    for name in added.column_names:
-        rows_table = _set(rows_table, name, added[name])
     parts = dest / PARTS
     parts.mkdir(parents=True, exist_ok=True)
     name = part_name(chunk, file)
+    if writer is None:  # every episode of the file excluded: no data file, no rows
+        summary = counts | {"file": relative, "empty": True, "check_m": 0.0, "check_rad": 0.0,
+                            "replay_m": 0.0, "replay_rad": 0.0, "replay_excess": 0.0}  # fmt: skip
+        (parts / f"{name}.json").write_text(json.dumps(summary) + "\n")
+        return summary
+    writer.close()
+    rows_table = _renumbered_rows(meta, numbers) if numbers else meta
+    added = pa.Table.from_pylist(extra)
+    for column in added.column_names:
+        rows_table = _set(rows_table, column, added[column])
     pq.write_table(rows_table, parts / f".{name}.parquet.partial")
     replayed, bad, excess = _replay_back(state, partial, parts / f".{name}.parquet.partial")
+    if numbers:  # back to the delivered numbers the records use
+        delivered = {numbers.episode(int(e)): int(e) for e in meta["episode_index"].to_pylist()}
+        bad = {delivered[e]: why for e, why in bad.items()}
     if bad:  # those episodes only: NaN with the reason, the file written again
         if refuse and set(bad) <= set(refuse):
             raise ValueError(f"{relative}: refused episodes {sorted(bad)} still replay off")
@@ -651,14 +731,19 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         raise SystemExit(f"{len(missing)} of {len(files)} data files not exported: {missing[:5]}")
     state = State(root, reconstruction, robot_dir=dest, episodes=set())
     summaries = [json.loads((parts_dir / f"{part_name(*f)}.json").read_text()) for f in files]
-    fragments = [parts_dir / f"{part_name(*f)}.parquet" for f in files]
+    fragments = [
+        parts_dir / f"{part_name(*f)}.parquet"
+        for f, s in zip(files, summaries, strict=True)
+        if not s.get("empty")
+    ]
+    numbers = state.renumbering
     schema = pa.unify_schemas([pq.read_schema(p) for p in fragments], promote_options="permissive")
     schema = schema.remove_metadata()
     holder: dict[int, int] = {}
     for k, path in enumerate(fragments):
         for e in pq.read_table(path, columns=["episode_index"])["episode_index"].to_pylist():
             holder[int(e)] = k
-    total = int(state.info["total_episodes"])
+    total = int(state.info["total_episodes"]) - len(numbers.excluded)
     if sorted(holder) != list(range(total)):
         raise SystemExit(f"{len(holder)} episodes exported of {total}")
     stats = {n: _Stats() for n in state.features}
@@ -666,6 +751,13 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     cache: OrderedDict[int, pa.Table] = OrderedDict()
     for source in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
         wanted = pq.read_table(source, columns=["episode_index"])["episode_index"].to_numpy()
+        if numbers:
+            wanted = np.array(
+                [numbers.episode(int(x)) for x in wanted if not numbers.is_excluded(int(x))],
+                np.int64,
+            )
+            if not len(wanted):
+                continue
         tables = []
         for k in sorted({holder[int(e)] for e in wanted}):
             if k not in cache:
@@ -705,6 +797,18 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     if (sample := summary_of(directories)) is not None:
         provenance["gripper_view"] = sample
     info = {k: v for k, v in state.info.items() if k != "features"}
+    if numbers:  # the delivered episodes the priors exclude are left out (module doc)
+        from r4r.data.lerobot import _root
+
+        rule = _root(root).priors.exclude or {}
+        provenance["excluded"] = {
+            "episodes": len(numbers.excluded),
+            "frames": numbers.total_frames,
+            "rule": {k: rule.get(k) for k in ("column", "values", "notes")},
+        }
+        info["total_episodes"] = total
+        info["total_frames"] = int(info.get("total_frames", 0)) - numbers.total_frames
+        info["splits"] = {"train": f"0:{total}"}
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")
     delivered = root / "meta" / "stats.json"
@@ -727,7 +831,8 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         # error): the reason is in each one's `r4r/error`
         "refused": len(refused),
         "refused_episodes": refused[:200],
-        "frames": int(state.info.get("total_frames", 0)),
+        "frames": int(state.info.get("total_frames", 0)) - numbers.total_frames,
+        "excluded": len(numbers.excluded),
         "check": {"m": checked[0], "rad": checked[1]},
         "replay": provenance["replay"],
         "commit": provenance["commit"],

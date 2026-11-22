@@ -409,9 +409,17 @@ class Produce:
                 finalize(root, _target(out, root), selection, self.shard_size, steps, self.partial)
 
     def _selection(self, root: Path) -> list[int]:
-        from r4r.data.lerobot import episode_count
+        """The episodes asked for (default: all), without those the priors exclude
+        (`r4r.data.lerobot.excluded_episodes`)."""
 
-        return list(self.episodes) or list(range(episode_count(root)))
+        from r4r.data.lerobot import episode_count, excluded_episodes
+
+        excluded = excluded_episodes(root)
+        chosen = list(self.episodes) or list(range(episode_count(root)))
+        kept = [e for e in chosen if e not in excluded]
+        if len(kept) < len(chosen):
+            print(f"{len(chosen) - len(kept)} episodes excluded by the priors", flush=True)
+        return kept
 
     def _spawn(self, worker: int, workers: int) -> None:
         """`workers` processes, process j taking the part `worker + workers * j` of

@@ -206,6 +206,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import json
 import logging
 import math
@@ -224,6 +225,7 @@ if TYPE_CHECKING:
     import numpy as np
     import pyarrow as pa
 
+    from r4r.finger_reading import FingerReading
     from r4r.gripper_recovery import GripperRecovery
 
 # The priors tree: the checkout's `priors/`, or `$R4R_PRIORS` (an installed wheel, e.g. an HF Job)
@@ -614,6 +616,14 @@ class DatasetPriors:
     # A binary gripper command turned back into joint angles (`r4r.gripper_recovery`: raw
     # fields; None: off), adding the features `r4r/gripper.state` and `r4r/gripper.action`
     gripper_recovery: JsonObject | None = None
+    # A gripper's finger angle per frame from its motor reading and wrist-view readings
+    # (`r4r.finger_reading`: raw fields; None: off), adding the feature `r4r/finger.angle`
+    finger_reading: JsonObject | None = None
+    # Episodes left out of produce and of the export (`r4r.data.lerobot.excluded_episodes`):
+    # `{"column": <meta/episodes column>, "values": [...], "notes": why}`, every episode whose
+    # delivered value of the column is one of `values` (airoa-moma-5k: an HSR unit whose head
+    # camera no mount fits); None: none
+    exclude: JsonObject | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -631,6 +641,14 @@ class DatasetPriors:
         from r4r.gripper_recovery import parse
 
         return parse(self.gripper_recovery, PRIORS, "priors gripper_recovery")
+
+    @property
+    def finger_reading_config(self) -> FingerReading | None:
+        """`finger_reading` parsed (`r4r.finger_reading.parse`; `readings` under `priors/`)."""
+
+        from r4r.finger_reading import parse
+
+        return parse(self.finger_reading, PRIORS, "priors finger_reading")
 
     @property
     def video_starts_path(self) -> Path | None:
@@ -1040,6 +1058,8 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         integrity=raw.get("integrity"),
         gripper_source=_gripper_source(raw.get("gripper_source"), str(path)),
         gripper_recovery=raw.get("gripper_recovery"),
+        finger_reading=raw.get("finger_reading"),
+        exclude=_exclude(raw.get("exclude"), str(path)),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         record_offsets=_record_offsets(raw.get("record_offsets"), raw, str(path)),
@@ -1091,6 +1111,17 @@ def _joint_maps(raw: list[JsonObject], where: str) -> tuple[JointMap, ...]:
     )
 
 
+def _exclude(raw: JsonObject | None, where: str) -> JsonObject | None:
+    """The priors' `exclude` (`DatasetPriors.exclude`), checked."""
+
+    if not raw:
+        return None
+    _checked(raw, frozenset({"column", "values", "notes"}), f"{where} exclude")
+    if not isinstance(raw.get("column"), str) or not raw.get("values"):
+        raise ValueError(f"{where}: exclude needs a `column` and non-empty `values`")
+    return raw
+
+
 def _squeeze(raw: JsonObject | None, where: str) -> tuple[int, float, float] | None:
     """A joint map's `squeeze` (`JointMap`): `{"index", "gap", "offset"}`."""
 
@@ -1106,7 +1137,7 @@ def _knots(raw: list[list[float]] | None, where: str) -> tuple[tuple[float, floa
     if not raw:
         return None
     knots = tuple((float(x), float(q)) for x, q in raw)
-    if len(knots) < 2 or any(b[0] <= a[0] for a, b in zip(knots, knots[1:], strict=False)):
+    if len(knots) < 2 or any(b[0] <= a[0] for a, b in itertools.pairwise(knots)):
         raise ValueError(f"{where}: joint map knots need >= 2 points with x increasing")
     return knots
 

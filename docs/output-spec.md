@@ -196,6 +196,14 @@ provenance:
         "episodes": {"exported": 10, "failed": 0}}
 ```
 
+When the priors exclude episodes (`exclude`: a delivered `meta/episodes` column and values,
+e.g. one robot unit whose camera fits no mount), they are left out of the export: neither their
+data rows nor their `meta/episodes` rows are written, the other episodes are renumbered so that
+`episode_index`, `index` and `dataset_from_index` / `dataset_to_index` stay contiguous (the
+videos are unchanged: each episode keeps its delivered `videos/*` references), `total_episodes`,
+`total_frames` and `splits` count the exported episodes, and `r4r.excluded` gives
+`{"episodes", "frames", "rule"}`. The delivered `source/*` columns keep each episode's identity.
+
 `format` changes only when a published feature or column changes meaning; `commit` is the r4r
 checkout that wrote it (`+dirty` when it had changes); `priors_sha256` hashes the priors JSON and
 episodes table it used.
@@ -370,6 +378,14 @@ percent, inverted ranges or encoder counts, `gripper` always as the opening in m
   frame's `r4r/gripper.state`). `meta/robot.json` maps the gripper joints from
   `r4r/gripper.state`, so the jaws, `gripper`, `aperture` and fingertips follow it; the features'
   `info` names the method and its parameters.
+- **A finger angle read in the wrist view (priors `finger_reading`, `r4r.finger_reading`).** A
+  gripper whose motor reading leaves the fingers (Toyota HSR, airoa-moma-5k: the motor turns past
+  contact while the fingers rest on the object; fast moves and blocked closes) gets one feature
+  r4r computes, published under its own name: `r4r/finger.angle` (rad, the finger joint): the
+  motor reading through a fitted curve (with the past-contact `squeeze`), replaced on frames where
+  the wrist fisheye shows the fingers clearly elsewhere (dark-pixel match of the drawn fingers
+  over the angle, pooled over ±2 frames; the read frames ship in the priors, so the replay is
+  exact). `meta/robot.json` maps the finger joint from it.
 - **Which channel.** A dataset's priors may say `gripper_source` (`measured`: the jaws'
   position, which stops at the object; `command`), exported as `meta/robot.json` effectors'
   `opening_source` (null: not known).

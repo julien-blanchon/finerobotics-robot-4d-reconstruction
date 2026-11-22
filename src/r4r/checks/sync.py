@@ -8,7 +8,8 @@ the blurred grey frames, `m = mean |g_t − g_t'|`. The predicted motion is
   body): its own motion, `p = θ + ‖Δx‖ / Z` (rotation angle in radians, translation over a
   typical depth `Z`);
 - a still camera: the drawn robot's change, the area of `S_t ⊕ S_t'` (`r4r.checks.motion`);
-- a camera that moves over some pairs but fewer: both, the better `ρ` kept (`check`).
+- a camera that moves over some pairs but fewer, or a moving scene camera (a head): both, the
+  better `ρ` kept (`check`).
 
 Over the pairs, the Spearman correlation `ρ(m, p)` is high when the joint state drives the
 video, and near zero or negative when they do not match (a state recorded for another episode,
@@ -67,7 +68,16 @@ def check(
 
     motions = [camera_motion(view, t, later) for t, (later, _, _) in pairs.items()]
     share = float(np.mean(np.array(motions) > MOVING)) if motions else 0.0
-    kinds = ["camera"] if share >= MOVING_SHARE else ["robot", "camera"] if share else ["robot"]
+    if not share:
+        kinds = ["robot"]
+    elif share < MOVING_SHARE or view.role == "scene":
+        # a scene camera on a moving body (a head) sees the robot: its drawn robot (posed
+        # through the camera's own motion) is judged too, the better ρ kept; its own motion
+        # alone mispredicts where that motion is interpolated (deco50's keyframed head turns:
+        # 36 of 36 flagged by motion, 7 by the drawn robot; unflagged ρ 0.57 -> 0.78)
+        kinds = ["robot", "camera"]
+    else:
+        kinds = ["camera"]
     measured: list[float] = []
     predicted: dict[str, list[float]] = {k: [] for k in kinds}
     for t, (later, first, second) in pairs.items():

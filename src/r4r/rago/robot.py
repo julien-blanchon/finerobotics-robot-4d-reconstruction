@@ -448,22 +448,47 @@ def backlash[T: IntVar](value: Tensor[[T]], play: float) -> Tensor[[T]]:
     return out
 
 
+def piecewise[T: IntVar](value: Tensor[[T]], knots: tuple[tuple[float, float], ...]) -> Tensor[[T]]:
+    """The piecewise-linear curve through `knots` ((x, q), x increasing) at `value`, held at the
+    end knots' values beyond them (`numpy.interp`)."""
+
+    xs = value.new_tensor([k[0] for k in knots])
+    qs = value.new_tensor([k[1] for k in knots])
+    at = value.clamp(xs[0], xs[-1])
+    i = torch.searchsorted(xs, at.contiguous(), right=True).clamp(1, len(knots) - 1)
+    x0, x1, q0, q1 = xs[i - 1], xs[i], qs[i - 1], qs[i]
+    return q0 + (at - x0) * (q1 - q0) / (x1 - x0)
+
+
 def qpos_from_state[T: IntVar, NState: IntVar](
     robot: Robot[int, int, int], state: Tensor[[T, NState]], joints: tuple[JointMap, ...]
 ) -> Tensor[[T, int]]:
     """MuJoCo `qpos [T, nq]` from a dataset state trajectory; unmapped joints stay at 0.
 
     Each mapped joint: `q = σ s`, or with a range map `q = t0 + (σ s − s0)(t1 − t0)/(s1 − s0)`
-    (σ: `sign`, s: the state column), through its `play` (`backlash`), then held within `clip`
-    when given. Mimic joints are filled later by forward kinematics (`apply_couplings`).
+    (σ: `sign`, s: the state column), its `squeeze` and `knots` (`JointMap`), through its `play`
+    (`backlash`), then held within `clip` when given. Mimic joints are filled later by forward
+    kinematics (`apply_couplings`).
     """
 
-    qpos = state.new_zeros(len(state), robot.nq)
-    for joint in joints:
-        value = joint.sign * state[:, joint.index]
+    def mapped(joint: JointMap, column: int) -> Tensor[[T]]:
+        value = joint.sign * state[:, column]
         if joint.source is not None and joint.target is not None:
             (s0, s1), (t0, t1) = joint.source, joint.target
             value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)
+        return value
+
+    qpos = state.new_zeros(len(state), robot.nq)
+    for joint in joints:
+        value = mapped(joint, joint.index)
+        if joint.squeeze is not None:
+            index, gap, offset = joint.squeeze
+            command = mapped(joint, index)
+            value = torch.where(
+                command - value > gap, torch.minimum(value + offset, command), value
+            )
+        if joint.knots is not None:
+            value = piecewise(value, joint.knots)
         if joint.play:
             value = backlash(value, joint.play)
         if joint.clip is not None:

@@ -640,6 +640,17 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         entry = {"joint": m["joint"], "feature": feature_name, "index": column}
         entry |= {"sign": float(m["sign"]), "from": m["from"], "to": m["to"]}
         entry |= {"clip": m.get("clip"), "play": m.get("play"), "period": m.get("period")}
+        if m.get("squeeze"):
+            squeeze = m["squeeze"]
+            command_feature, command_index = spans[int(squeeze["column"])]
+            entry["squeeze"] = {
+                "feature": command_feature,
+                "index": command_index,
+                "gap": float(squeeze["gap"]),
+                "offset": float(squeeze["offset"]),
+            }
+        if m.get("knots"):
+            entry["knots"] = [[float(x), float(q)] for x, q in m["knots"]]
         joints.append(entry)
     listed = {j["joint"] for j in joints}
     extra = sorted(set(keys["offsets"]) - listed - chain)
@@ -981,11 +992,9 @@ def _published(
     stored = _video_pixels(root, stored)
     links = _camera_links(root, int(record["episode"]), list(model.cameras))
     params = _params(model, robot_json, record, links)
-    columns = dict(side) | {
-        j["feature"]: _array(source[j["feature"]], count)
-        for j in robot_json["joints"]
-        if j.get("feature") and j["feature"] not in side
-    }
+    read = {j["feature"] for j in robot_json["joints"] if j.get("feature")}
+    read |= {j["squeeze"]["feature"] for j in robot_json["joints"] if j.get("squeeze")}
+    columns = dict(side) | {f: _array(source[f], count) for f in sorted(read) if f not in side}
     columns |= {b["feature"]: stored[b["feature"]] for b in robot_json["bases"]}
     episode = params | {"length": count}
     urdf = model.parsed

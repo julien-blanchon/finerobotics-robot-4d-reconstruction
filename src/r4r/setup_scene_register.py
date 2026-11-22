@@ -28,16 +28,19 @@ uncalibrated (`uncovered`) as its recorded pose (`x, y, z, qw, qx, qy, qz`, held
 setup of one episode needs `single_inliers` inliers. A refused setup's episodes get the attempt
 (`sil_loss.<camera>` = NaN) so a later run does not try them again.
 
-Not in `priors/production.json` yet. Tried on RoboMIND 2.0 agilex-5b28's uncalibrated front
-cameras (2026-11-22, 12 setups x 4 probes): on Piper start-only stations the probes agree to
-4-9 cm / 4-9 deg (camera ~(0.2, 0, 1.05), next to the dataset's click-fitted one); on the ARX
-low views they scatter by 15-45 cm / 6-28 deg (little shared scene with the top-down wrists, and
-the ARX wrist mounts and right-arm zero are themselves unvalidated), so no setup passes the
-5 cm / 3 deg gate. FIXED.md, '5b28 ARX front camera, scene registration'.
+Not in `priors/production.json`: it has placed no setup yet (2026-11-22). RoboMIND 2.0
+agilex-5b28 front cameras (12 setups x 4 probes): Piper start-only stations agree to 4-9 cm /
+4-9 deg, ARX low views scatter 15-45 cm (the ARX wrist mounts are unvalidated). Kai0 task_a
+top_head (12 refused files x 4 probes, frames 8 / 16, stride 8): with `triangulate` 1 of 48
+probes has a pose, with `arrow` 17 of 48 but they scatter by tens of centimetres. The wrists see
+the cloth they fold, which moves and folds between frames, at a few centimetres: little of the
+static scene the top camera sees. FIXED.md, '5b28 ARX front camera, scene registration' and
+'kai0 task_a top_head, scene registration'.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import shutil
 import time
@@ -75,6 +78,11 @@ class Options:
     min_inliers: int = 40
     single_inliers: int = 150
     max_px: float = 4.0
+    # World points from: `triangulate` (the pixel's wrist observations, the wrists' poses) or
+    # `arrow` (ARROW's 3D point in each wrist camera, one scale fitted per episode from the
+    # wrists' agreement, kept within `agree_point` m of each other)
+    points: str = "triangulate"
+    agree_point: float = 0.03
     limit: int = 0  # setups per run at most (0: all)
     note: str = ""
 
@@ -132,6 +140,37 @@ def triangulate(rays: list[tuple[np.ndarray, np.ndarray]], tri: float) -> np.nda
     return x
 
 
+def arrow_points(
+    seen: list[list[tuple[int, np.ndarray, np.ndarray]]], poses: list[np.ndarray], agree: float
+) -> list[np.ndarray | None]:
+    """World points from ARROW's per-wrist-camera 3D points: `X = R_j^T (s P_j - t_j)` with one
+    scale `s` fitted by least squares on the wrists' agreement over every pair of observations
+    of a point; a point is the mean of its estimates, kept when they lie within `agree` m of it
+    (None otherwise)."""
+
+    num = den = 0.0
+    for obs in seen:
+        for (a, _, pa), (b, _, pb) in itertools.pairwise(obs):
+            ra, ta = poses[a][:3, :3], poses[a][:3, 3]
+            rb, tb = poses[b][:3, :3], poses[b][:3, 3]
+            u = ra.T @ pa - rb.T @ pb
+            v = ra.T @ ta - rb.T @ tb
+            num += float(u @ v)
+            den += float(u @ u)
+    if den <= 0:
+        return [None] * len(seen)
+    scale = num / den
+    out: list[np.ndarray | None] = []
+    for obs in seen:
+        estimates = np.array(
+            [poses[j][:3, :3].T @ (scale * p - poses[j][:3, 3]) for j, _, p in obs]
+        )
+        centre = np.median(estimates, axis=0)
+        close = np.linalg.norm(estimates - centre, axis=1) <= agree
+        out.append(estimates[close].mean(0) if close.sum() >= 2 else None)
+    return out
+
+
 def solve_pose(
     points: np.ndarray, pixels: np.ndarray, k: np.ndarray, px: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -178,21 +217,22 @@ def spread_of(poses: list[np.ndarray]) -> tuple[float, float]:
 
 # -- one episode (ARROW) -------------------------------------------------------------------------
 
-MODEL_SIZE = (504, 378)  # ARROW input (w, h), 4:3 frames
-
 
 def correspondences(
     model: object, front: list[np.ndarray], wrists: list[np.ndarray], o: Options
-) -> tuple[np.ndarray, list[list[tuple[int, np.ndarray]]]]:
+) -> tuple[np.ndarray, list[list[tuple[int, np.ndarray, np.ndarray]]]]:
     """Per static-camera query (`[Q, 3]`: frame, native x, y), its wrist observations
-    `(wrist image index, native pixel)` where ARROW finds it visible."""
+    `(wrist image index, native pixel, 3D point in that wrist camera at ARROW's scale)` where
+    ARROW finds it visible."""
 
     import torch
     import torch.nn.functional as F
 
     from r4r.arrow.queries import Queries, pixel_grid
 
-    w, h = MODEL_SIZE
+    from r4r.arrow.images import Resize
+
+    w, h = Resize.for_size(front[0].shape[1], front[0].shape[0]).model
     images = [*front, *wrists]
     batch = torch.stack(
         [
@@ -207,7 +247,7 @@ def correspondences(
     grid = pixel_grid(h, w, o.stride, batch.device)
     count, nf = len(grid), len(front)
     queries: list[np.ndarray] = []
-    seen: list[list[tuple[int, np.ndarray]]] = []
+    seen: list[list[tuple[int, np.ndarray, np.ndarray]]] = []
     for f, image in enumerate(front):
         fh, fw = image.shape[:2]
         targets = torch.arange(nf, len(images), device=batch.device)
@@ -219,6 +259,7 @@ def correspondences(
         )
         out = model.decode(encoding, q)  # type: ignore[attr-defined]
         uv = out.uv[0].float().cpu().numpy().reshape(len(targets), count, 2)
+        xyz = out.points[0].float().cpu().numpy().reshape(len(targets), count, 3)
         vis = (
             torch.sigmoid(out.visibility_logits[0].float())
             .cpu()
@@ -231,7 +272,7 @@ def correspondences(
             for j in range(len(targets)):
                 if vis[j, qi] > o.visible:
                     wh, ww = wrists[j].shape[:2]
-                    obs.append((j, uv[j, qi] * [ww, wh] - 0.5))
+                    obs.append((j, uv[j, qi] * [ww, wh] - 0.5, xyz[j, qi]))
             if len(obs) >= o.min_views:
                 queries.append(np.array([f, *native[qi]]))
                 seen.append(obs)
@@ -282,9 +323,17 @@ def register_episode(
     queries, seen = correspondences(model, front, wrist_images, o)
     k, distortion, fisheye = lens
     points, pixels = [], []
-    for (_, x, y), obs in zip(queries, seen, strict=True):
+    if o.points == "arrow":
+        world = arrow_points(seen, [(v.camera_from_world[t]) for v, t in wrist_of], o.agree_point)
+        for (_, x, y), x3 in zip(queries, world, strict=True):
+            if x3 is not None:
+                points.append(x3)
+                u = undistort(k, distortion, fisheye, np.array([[x, y]]))[0]
+                pixels.append(u * [k[0, 0], k[1, 1]] + k[:2, 2])
+        seen = []
+    for (_, x, y), obs in zip(queries, seen, strict=False):
         rays = []
-        for j, px in obs:
+        for j, px, _ in obs:
             view, t = wrist_of[j]
             uv = undistort(view.intrinsics[t], view.distortion[t], view.fisheye, px[None])[0]
             rays.append((view.camera_from_world[t][:3], uv))
@@ -414,7 +463,12 @@ def _register(context: SetupContext, o: Options, model: object, probes: list[int
     ).run()
     shard = shard_path(work / context.root.parent.parent.name / context.root.name, 0)
     out = []
-    for scene in scenes_from_shard(shard, None, context.dataset) if shard.exists() else ():
+    try:
+        scenes = list(scenes_from_shard(shard, None, context.dataset)) if shard.exists() else []
+    except Exception as error:  # every probe failed to reconstruct: an empty shard
+        print(f"scene_register probes {probes}: no scenes ({type(error).__name__}: {error})")
+        scenes = []
+    for scene in scenes:
         lens = lens_of(context.root, scene.episode, o.camera)
         try:
             found = register_episode(model, scene, context.root, o.camera, lens, o)

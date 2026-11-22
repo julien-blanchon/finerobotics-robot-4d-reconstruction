@@ -398,6 +398,8 @@ def _undistorted(
 ) -> np.ndarray:
     """Each keypoint's normalised pinhole coordinates `(x/z, y/z)` (NaN behind the camera)."""
 
+    if not len(xy):  # no keypoint (a blank or black frame): nothing to undistort
+        return np.zeros((0, 2))
     ray = camera.rays(
         intrinsics[c],
         torch.from_numpy(xy).to(intrinsics),

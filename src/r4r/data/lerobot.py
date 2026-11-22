@@ -165,7 +165,8 @@ def excluded_episodes(root: Path) -> frozenset[int]:
     values = pa.array([str(v) for v in rule["values"]])
     found: set[int] = set()
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
-        table = pq.read_table(path, columns=["episode_index", rule["column"]])
+        # `column` may be `episode_index` itself (episodes named one by one)
+        table = pq.read_table(path, columns=list(dict.fromkeys(["episode_index", rule["column"]])))
         hit = pc.is_in(table[rule["column"]].cast(pa.string()), value_set=values)
         found |= {int(e) for e in table.filter(hit)["episode_index"].to_pylist()}
     return frozenset(found)

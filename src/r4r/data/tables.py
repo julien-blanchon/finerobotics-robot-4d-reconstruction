@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
     from torch import Tensor
 
+    from r4r.finger_reading import FingerReading
     from r4r.gripper_recovery import GripperRecovery
 
     from .priors import JsonObject
@@ -87,6 +88,7 @@ class LeRobotTables:
         side: Path | None = None,
         starts: Path | None = None,
         recovery: GripperRecovery | None = None,
+        reading: FingerReading | None = None,
     ) -> None:
         self.root = root
         # The read caches below are shared by the threads of a process (SAM 3 decode threads,
@@ -109,6 +111,15 @@ class LeRobotTables:
 
             self._stops = StopTable(recovery.stops)
             derived = features(recovery)
+        # The drawn finger angle per frame (`r4r.finger_reading`)
+        self.reading = reading
+        self._readings = None
+        if reading is not None:
+            from r4r.finger_reading import ReadingTable
+            from r4r.finger_reading import features as reading_features
+
+            self._readings = ReadingTable(reading.readings)
+            derived = derived | reading_features(reading)
         own: JsonObject = self.info["features"]
         # Delivered name -> the root's own name, for features kept as `publisher.<name>`
         self.renamed: dict[str, str] = {
@@ -191,6 +202,16 @@ class LeRobotTables:
         """`columns` of `episode`'s frames, in file order: numbers as tensors `[T, ...]` of the
         stored dtype (vectors and matrices flattened to `[T, n]`), text as lists."""
 
+        read = [c for c in columns if self.reading is not None and c in _reading_features()]
+        if read:
+            from r4r.finger_reading import columns as read_columns
+
+            assert self.reading is not None and self._readings is not None
+            rest = [c for c in columns if c not in read]
+            got = self.rows(episode, list(dict.fromkeys([*rest, *self.reading.inputs])))
+            values = read_columns(got, self._readings(episode), self.reading)
+            out = {c: got[c] for c in rest} | {c: torch.from_numpy(values[c]) for c in read}
+            return {name: out[name] for name in columns}
         derived = [c for c in columns if c in self.derived]
         if derived:
             from r4r.gripper_recovery import columns as recovered
@@ -407,3 +428,9 @@ def _column(values: pa.ChunkedArray) -> Column:
         nested = True
     tensor = torch.from_numpy(np.array(flat.to_numpy(zero_copy_only=False)))
     return rearrange(tensor, "(t n) -> t n", t=count) if nested else tensor
+
+
+def _reading_features() -> tuple[str, ...]:
+    from r4r.finger_reading import FEATURES
+
+    return FEATURES

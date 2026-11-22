@@ -228,9 +228,8 @@ def correspondences(
     import torch
     import torch.nn.functional as F
 
-    from r4r.arrow.queries import Queries, pixel_grid
-
     from r4r.arrow.images import Resize
+    from r4r.arrow.queries import Queries, pixel_grid
 
     w, h = Resize.for_size(front[0].shape[1], front[0].shape[0]).model
     images = [*front, *wrists]

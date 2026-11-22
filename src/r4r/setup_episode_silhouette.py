@@ -1888,12 +1888,23 @@ def setup_keys(root: Path, kind: str) -> dict[int, tuple[str, str]]:
     """Episode -> (setup key, recording-order key) from the delivered episode metadata, for
     `per_setup`: `task_date` = the task cohort and recording date of RoboMIND 2.0's
     `source/episode_id` (`.../<task>/success_episodes/<MMDD>_<HHMMSS>/...`), ordered by its
-    date and time. Episodes the metadata does not key are left out."""
+    date and time; `station` / `station.<camera>`: the episodes table's key. Episodes the
+    metadata does not key are left out."""
 
     import re
 
     import pyarrow.parquet as pq
 
+    if kind.startswith("station"):
+        # `station` or `station.<camera>`: the episodes table's setup key, ordered by episode
+        from r4r.data.priors import episode_table_path
+
+        table = pq.read_table(episode_table_path(root), columns=["episode", kind])
+        return {
+            int(e): (str(k), f"{int(e):09d}")
+            for e, k in zip(table["episode"].to_pylist(), table[kind].to_pylist(), strict=True)
+            if k is not None
+        }
     if kind != "task_date":
         raise ValueError(f"episode_silhouette: unknown setup key {kind!r}")
     stamp = re.compile(r"/(\d{4})_(\d{6})/")

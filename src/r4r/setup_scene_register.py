@@ -278,7 +278,7 @@ def correspondences(
     return np.array(queries).reshape(-1, 3), seen
 
 
-def register_episode(
+def register_episode(  # noqa: C901
     model: object,
     scene: Scene,
     root: Path,

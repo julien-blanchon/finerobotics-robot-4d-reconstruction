@@ -1084,9 +1084,31 @@ def _joint_maps(raw: list[JsonObject], where: str) -> tuple[JointMap, ...]:
             tuple(j["clip"]) if j.get("clip") else None,
             float(j["play"]) if j.get("play") else None,
             float(j["period"]) if j.get("period") else None,
+            _squeeze(j.get("squeeze"), where),
+            _knots(j.get("knots"), where),
         )
         for j in (_checked(j, JOINT_KEYS, where) for j in raw)
     )
+
+
+def _squeeze(raw: JsonObject | None, where: str) -> tuple[int, float, float] | None:
+    """A joint map's `squeeze` (`JointMap`): `{"index", "gap", "offset"}`."""
+
+    if not raw:
+        return None
+    _checked(raw, frozenset({"index", "gap", "offset"}), f"{where} squeeze")
+    return int(raw["index"]), float(raw["gap"]), float(raw["offset"])
+
+
+def _knots(raw: list[list[float]] | None, where: str) -> tuple[tuple[float, float], ...] | None:
+    """A joint map's `knots` (`JointMap`): `[[x, q], ...]`, at least two, x increasing."""
+
+    if not raw:
+        return None
+    knots = tuple((float(x), float(q)) for x, q in raw)
+    if len(knots) < 2 or any(b[0] <= a[0] for a, b in zip(knots, knots[1:], strict=False)):
+        raise ValueError(f"{where}: joint map knots need >= 2 points with x increasing")
+    return knots
 
 
 @overload
@@ -1104,7 +1126,9 @@ def _keys(cls: type) -> frozenset[str]:
 
 
 TOP_KEYS = _keys(DatasetPriors) - {"raw", "group"} | {"base_odometry_measured", "limitations"}
-JOINT_KEYS = frozenset({"index", "urdf_joint", "sign", "from", "to", "clip", "play", "period"})
+JOINT_KEYS = frozenset(
+    {"index", "urdf_joint", "sign", "from", "to", "clip", "play", "period", "squeeze", "knots"}
+)
 STATION_KEYS = frozenset(
     {"cameras", "bodies", "kinematics", "ee", "joints", "description", "base_odometry", "base_pose"}
 )

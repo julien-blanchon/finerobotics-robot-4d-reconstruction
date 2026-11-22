@@ -209,6 +209,12 @@ def state_mapping(
         | ({"clip": by_name[j].clip} if by_name[j].clip is not None else {})
         | ({"play": by_name[j].play} if by_name[j].play else {})
         | ({"period": by_name[j].period} if by_name[j].period else {})
+        | (
+            {"squeeze": dict(zip(("column", "gap", "offset"), by_name[j].squeeze, strict=True))}
+            if by_name[j].squeeze is not None
+            else {}
+        )
+        | ({"knots": [list(k) for k in by_name[j].knots]} if by_name[j].knots is not None else {})
         for j in joints
     )
 

@@ -309,13 +309,28 @@ def joint_positions(
         if j.get("feature") is None:
             value = np.zeros(count)
         else:
-            raw = np.asarray(columns[j["feature"]], np.float64).reshape(count, -1)[:, j["index"]]
-            if j.get("period"):
-                raw = resampled(raw, j["period"])
-            value = j["sign"] * raw[rows]
-            if j.get("from") is not None and j.get("to") is not None:
-                (s0, s1), (t0, t1) = j["from"], j["to"]
-                value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)
+            def mapped(feature: str, index: int) -> np.ndarray:
+                raw = np.asarray(columns[feature], np.float64).reshape(count, -1)[:, index]
+                if j.get("period"):
+                    raw = resampled(raw, j["period"])
+                value = j["sign"] * raw[rows]
+                if j.get("from") is not None and j.get("to") is not None:
+                    (s0, s1), (t0, t1) = j["from"], j["to"]
+                    value = t0 + (value - s0) * (t1 - t0) / (s1 - s0)
+                return value
+
+            value = mapped(j["feature"], j["index"])
+            if j.get("squeeze"):
+                # A force-controlled gripper motor past contact (Toyota HSR): the fingers rest
+                # `offset` beyond the reading while the command exceeds it by `gap`
+                s = j["squeeze"]
+                command = mapped(s["feature"], s["index"])
+                value = np.where(
+                    command - value > s["gap"], np.minimum(value + s["offset"], command), value
+                )
+            if j.get("knots"):
+                xs, qs = zip(*j["knots"], strict=True)
+                value = np.interp(value, xs, qs)
             if j.get("play"):
                 value = _backlash(value, j["play"])
             if j.get("clip") is not None:
@@ -493,6 +508,7 @@ def inputs(robot: dict) -> list[str]:
     """The features a replay reads: the joint map's and the floating bases'."""
 
     features = {j["feature"] for j in robot["joints"] if j.get("feature")}
+    features |= {j["squeeze"]["feature"] for j in robot["joints"] if j.get("squeeze")}
     return sorted(features | {b["feature"] for b in robot["bases"]})
 
 

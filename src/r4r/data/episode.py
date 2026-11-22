@@ -33,7 +33,14 @@ class JointMap:
     recorded neck command whose small changes leave the camera still: deco50). `period`: the
     column is a low-rate signal repeated at the frame rate, updating every `period` frames; the
     loader interpolates it between its samples on the episode's full-rate rows
-    (`r4r.replay.resampled`, AgiBot G1's 2.4 Hz grippers).
+    (`r4r.replay.resampled`, AgiBot G1's 2.4 Hz grippers). `squeeze = (index, gap, offset)`: a
+    gripper motor under force control that keeps turning past contact while its position command
+    holds (Toyota HSR): where state column `index` (the command, mapped as this joint) exceeds the
+    mapped value by more than `gap`, the fingers rest on the object `offset` beyond the motor
+    reading, so `q ← min(q + offset, command)`; applied before `play` and `clip`. `knots`
+    ((x, q) pairs, x increasing): then `q` is the piecewise-linear curve through them (held at the
+    end knots' values beyond them), for a drive whose fingers do not follow the motor linearly
+    (Toyota HSR: open wider than the motor reads near closed).
     """
 
     name: str
@@ -44,6 +51,8 @@ class JointMap:
     clip: tuple[float, float] | None = None
     play: float | None = None
     period: float | None = None
+    squeeze: tuple[int, float, float] | None = None
+    knots: tuple[tuple[float, float], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

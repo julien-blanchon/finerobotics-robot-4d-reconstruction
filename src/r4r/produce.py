@@ -78,6 +78,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -184,6 +185,23 @@ class Setup:
         if stage not in SETUP_STAGES:
             raise ValueError(f"setup stage {stage!r}: known {sorted(SETUP_STAGES)}")
         return cls(stage, tuple(sorted((k, v) for k, v in raw.items() if k != "stage")))
+
+
+# A setup stage's log name part for this attempt of an HF job (`$JOB`, and `$R4R_ATTEMPT` set
+# once per job start by `jupiter/hf/job.py`, else one per process): a retried job's logs sit
+# beside the earlier attempt's, never over them (the jobs of a run share one output folder,
+# and a retry wrote the same name: dual-franka dfc2 lost 17,752 camera-episodes of setup logs)
+_ATTEMPT = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+
+
+def stage_log(target: Path, name: str) -> Path:
+    """`<target>/<name>[-job<k>-<attempt>].jsonl`: a setup stage's append-only log, one file per
+    HF job attempt (`_ATTEMPT`); without `$JOB` (a local run) the plain `<name>.jsonl`."""
+
+    job = os.environ.get("JOB")
+    if not job:
+        return target / f"{name}.jsonl"
+    return target / f"{name}-job{job}-{os.environ.get('R4R_ATTEMPT') or _ATTEMPT}.jsonl"
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,11 +429,11 @@ class Produce:
 
     def _selection(self, root: Path) -> list[int]:
         """The episodes asked for (default: all), without those the priors exclude
-        (`r4r.data.lerobot.excluded_episodes`)."""
+        (`r4r.data.lerobot.produce_excluded`: kept when the exclusion is `export_only`)."""
 
-        from r4r.data.lerobot import episode_count, excluded_episodes
+        from r4r.data.lerobot import episode_count, produce_excluded
 
-        excluded = excluded_episodes(root)
+        excluded = produce_excluded(root)
         chosen = list(self.episodes) or list(range(episode_count(root)))
         kept = [e for e in chosen if e not in excluded]
         if len(kept) < len(chosen):

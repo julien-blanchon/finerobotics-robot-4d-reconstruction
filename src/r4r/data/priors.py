@@ -622,7 +622,9 @@ class DatasetPriors:
     # Episodes left out of produce and of the export (`r4r.data.lerobot.excluded_episodes`):
     # `{"column": <meta/episodes column>, "values": [...], "notes": why}`, every episode whose
     # delivered value of the column is one of `values` (airoa-moma-5k: an HSR unit whose head
-    # camera no mount fits); None: none
+    # camera no mount fits); `"export_only": true` keeps them in produce (its episode list and
+    # shard map unchanged, so a root produced before the exclusion re-produces only the shards
+    # that changed) and leaves them out of the export only (fineart); None: none
     exclude: JsonObject | None = None
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
@@ -1116,7 +1118,7 @@ def _exclude(raw: JsonObject | None, where: str) -> JsonObject | None:
 
     if not raw:
         return None
-    _checked(raw, frozenset({"column", "values", "notes"}), f"{where} exclude")
+    _checked(raw, frozenset({"column", "values", "notes", "export_only"}), f"{where} exclude")
     if not isinstance(raw.get("column"), str) or not raw.get("values"):
         raise ValueError(f"{where}: exclude needs a `column` and non-empty `values`")
     return raw

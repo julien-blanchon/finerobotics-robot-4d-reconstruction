@@ -493,7 +493,9 @@ def _record(
 
     with _locked(context.target / f".setup-scene-register-{o.camera}.lock"):
         write(context.root, o.camera, rows)
-        log = context.target / f"setup-scene-register-{o.camera}.jsonl"
+        from r4r.produce import stage_log
+
+        log = stage_log(context.target, f"setup-scene-register-{o.camera}")
         with log.open("a") as fh:
             probes = [
                 {k: (v if k != "pose" or v is None else np.round(v, 6).tolist())

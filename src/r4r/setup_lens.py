@@ -169,9 +169,11 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
         batch = todo[start : start + BATCH]
         began = time.process_time()
         found = classify(context.root, batch, o, model, context.threads)
+        from r4r.produce import stage_log
+
         with _locked(context.target / ".setup-lens.lock"):
             write(context.root, o, found)
-            with (context.target / "setup-lens.jsonl").open("a") as log:
+            with stage_log(context.target, "setup-lens").open("a") as log:
                 for row in found:
                     log.write(json.dumps(row) + "\n")
         counts: dict[str, int] = {}

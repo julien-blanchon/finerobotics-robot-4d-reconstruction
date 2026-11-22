@@ -61,9 +61,11 @@ def produce_stage(context: SetupContext, options: dict[str, object]) -> None:
     print(f"setup lag {o.camera}: {len(names)} setups to measure")
     for name in names:
         record = measure(context, o, name, runs[name])
+        from r4r.produce import stage_log
+
         with _locked(context.target / ".setup-lag.lock"):
             write(context.root, runs[name], record)
-            with (context.target / "setup-lag.jsonl").open("a") as log:
+            with stage_log(context.target, "setup-lag").open("a") as log:
                 log.write(json.dumps(record) + "\n")
         print(f"{name}: {json.dumps(record)}")
 

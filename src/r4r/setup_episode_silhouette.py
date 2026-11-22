@@ -272,12 +272,12 @@ def copy_rows(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
 
 
 def log_path(context: SetupContext, camera: str) -> Path:
-    """The stage's log of every tried episode, one per HF job (`$JOB`: the jobs of a run share
-    one output folder)."""
+    """The stage's log of every tried episode, one per HF job attempt (`r4r.produce.stage_log`:
+    the jobs of a run share one output folder, and a retry must not overwrite a log)."""
 
-    job = os.environ.get("JOB")
-    suffix = f"-job{job}" if job else ""
-    return context.target / f"setup-episode-silhouette-{camera}{suffix}.jsonl"
+    from r4r.produce import stage_log
+
+    return stage_log(context.target, f"setup-episode-silhouette-{camera}")
 
 
 def run_keyed(context: SetupContext, o: Options, todo: list[int]) -> list[int]:
@@ -751,10 +751,9 @@ def run_setups(context: SetupContext, o: Options, todo: list[int]) -> None:
             ]  # fmt: skip
             with _lock(context, o):
                 write(context.root, o.camera, out)
-        with _lock(context, o):
-            with (context.target / f"setup-episode-silhouette-{o.camera}.jsonl").open("a") as fh:
-                for log in logs:
-                    fh.write(json.dumps(log) + "\n")
+        with _lock(context, o), log_path(context, o.camera).open("a") as fh:
+            for log in logs:
+                fh.write(json.dumps(log) + "\n")
         kept = sum(log.get("pose") is not None for log in logs)
         print(f"episode_silhouette setups {start + len(chunk)}/{len(names)}: {kept} kept")
 
@@ -1981,7 +1980,7 @@ def session_poses(root: Path, camera: str, mates: str):  # noqa: ANN201
 
 
 def apply_logs(root: Path, folder: Path) -> dict[str, int]:
-    """The stage's logs in `folder` (`setup-episode-silhouette-<camera>[-job<k>].jsonl`, an
+    """The stage's logs in `folder` (`setup-episode-silhouette-<camera>[-job<k>-<a>].jsonl`, an
     `episodes` run's output) written into the episodes table of the priors in use: an
     `episodes` job ships its shards and logs, not its priors copy, so what its stage fitted
     and kept reaches the priors only this way (a later run then skips those episodes, and a

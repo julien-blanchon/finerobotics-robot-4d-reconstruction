@@ -172,6 +172,14 @@ def excluded_episodes(root: Path) -> frozenset[int]:
     return frozenset(found)
 
 
+def produce_excluded(root: Path) -> frozenset[int]:
+    """The excluded episodes `r4r produce` leaves out: `excluded_episodes`, none when the
+    priors' `exclude` is `export_only` (the export alone drops them)."""
+
+    rule = load_priors(root).exclude
+    return frozenset() if rule and rule.get("export_only") else excluded_episodes(root)
+
+
 def episode_count(root: Path) -> int:
     """How many episodes the dataset root holds (`meta/info.json`)."""
 

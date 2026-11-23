@@ -21,7 +21,21 @@ centroids at most `max_residual_px` (native px). A passing episode gets its came
 keeps none (the priors' start-only block leaves the camera NaN). `hands_n.<camera>` and
 `hands_res.<camera>` record the attempt, so a later run skips the episode.
 
+`offset` (optional): when the rotation-only gate fails, the camera's position is solved too
+(`solve_offset`). In some hy-embodied episodes the record's frame is not anchored at the camera
+(the camera sits up to ~0.4 m behind the origin along its axis), so no rotation alone fits the
+hands. The fallback fits rotation and position to the same centroids by robust Levenberg-Marquardt
+(Huber, several seeds, re-matched), with a prior that keeps the position along the optical axis
+(`lateral_m` across it, `depth_m` along it: across-axis shifts trade off against the rotation
+with hands at one depth, along-axis shifts change the hands' spread and are seen). Gate: at
+least `min_pairs` matched hands, a median residual at most `max_residual_px` and the halves
+check: the solve repeated on the odd and on the even frames from the full solution, the p90 gap
+between the two halves' projections of the TCPs (`tcp`, per hand, device frame) at most
+`max_split_px`. A passing episode's row has the position as `x, y, z`; `hands_mode.<camera>` is 1
+for a rotation-only row, 2 for an offset row, and `hands_split.<camera>` the halves gap.
+
     python -m r4r.setup_hands solve INSTANCES.parquet DATASET OPTIONS.json OUT.parquet [--workers N]
+        [--episodes EPISODES.json]       # only these episodes of the instances (a re-solve)
     python -m r4r.setup_hands write ROWS.parquet DATASET CAMERA     # into the episodes table
 """
 
@@ -41,6 +55,8 @@ if TYPE_CHECKING:
 
 PAIRS = "hands_n."
 RESIDUAL = "hands_res."
+MODE = "hands_mode."  # 1: rotation at the origin, 2: rotation and position (`offset`)
+SPLIT = "hands_split."  # the offset solve's halves gap (px)
 BATCH = 5000  # episodes per model load, segmented and written per round
 
 
@@ -68,7 +84,36 @@ class Options:
     min_pairs: int = 12
     max_residual_px: float = 14.0
     limit: int = 0  # episodes per run at most (0: all)
+    # The camera-position fallback (`solve_offset`), off when empty: `lateral_m`, `depth_m`,
+    # `min_pairs`, `max_residual_px`, `max_split_px`, `tcp` ({hand: [x, y, z]} device frame)
+    offset: dict = field(default_factory=dict)
     note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Offset:
+    """`Options.offset`, parsed."""
+
+    tcp: dict[str, np.ndarray]
+    lateral_m: float = 0.03
+    depth_m: float = 0.5
+    seed_depth_m: float = 0.25  # a second seed this far behind the camera along its axis
+    huber_px: float = 6.0
+    prior_px: float = 8.0  # the prior's weight: one sigma costs as much as this residual
+    min_pairs: int = 12
+    max_residual_px: float = 6.0
+    max_split_px: float = 10.0
+    rounds: int = 4
+    iterations: int = 25
+
+    @classmethod
+    def of(cls, raw: dict) -> Offset | None:
+        if not raw:
+            return None
+        raw = dict(raw)
+        raw.pop("note", None)
+        tcp = {k: np.array(v, float) for k, v in raw.pop("tcp").items()}
+        return cls(tcp=tcp, **raw)
 
 
 def options(raw: dict) -> Options:
@@ -132,6 +177,14 @@ def project(q: np.ndarray, focal: float, centre: np.ndarray, points: np.ndarray)
         uv = cam[:, :2] / cam[:, 2:3] * focal + centre
     uv[cam[:, 2] <= 0.05] = np.nan
     return uv
+
+
+def project_at(
+    q: np.ndarray, position: np.ndarray, focal: float, centre: np.ndarray, points: np.ndarray
+) -> np.ndarray:
+    """`project` for a camera at `position` (record frame)."""
+
+    return project(q, focal, centre, points - position)
 
 
 def _bearing(c: np.ndarray, focal: float, centre: np.ndarray) -> np.ndarray:
@@ -225,6 +278,159 @@ def solve_episode(
     return q, len(pairs), residual
 
 
+def _rotvec(w: np.ndarray) -> np.ndarray:
+    theta = float(np.linalg.norm(w))
+    if theta < 1e-12:
+        return np.eye(3)
+    k = w / theta
+    kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(theta) * kx + (1 - np.cos(theta)) * kx @ kx
+
+
+def _offset_pairs(
+    q: np.ndarray,
+    position: np.ndarray,
+    frames: dict[int, list[dict]],
+    points: dict[int, dict[str, np.ndarray]],
+    o: Options,
+    centre: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(hand points [N, 3], centroids [N, 2]): each hand matched to its nearest instance under
+    the pose, within `match_px` and nearer to it than the other hand's projection."""
+
+    xs, cs = [], []
+    for frame, found in frames.items():
+        if not found or frame not in points:
+            continue
+        hands = points[frame]
+        names = list(hands)
+        uv = project_at(q, position, o.focal, centre, np.array([hands[a] for a in names]))
+        inst = np.array([i["c"] for i in found], float)
+        for k, a in enumerate(names):
+            if not np.isfinite(uv[k]).all():
+                continue
+            d = np.linalg.norm(inst - uv[k], axis=1)
+            j = int(np.argmin(d))
+            others = [uv[m] for m in range(len(names)) if m != k and np.isfinite(uv[m]).all()]
+            if d[j] > o.match_px or any(np.linalg.norm(inst[j] - u) < d[j] for u in others):
+                continue
+            xs.append(hands[a])
+            cs.append(inst[j])
+    return np.array(xs, float).reshape(-1, 3), np.array(cs, float).reshape(-1, 2)
+
+
+def _offset_fit(
+    q: np.ndarray,
+    position: np.ndarray,
+    xs: np.ndarray,
+    cs: np.ndarray,
+    o: Options,
+    f: Offset,
+    centre: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Levenberg-Marquardt on (rotation increment, position): Huber-weighted pixel residuals and
+    the position prior in the camera's axes (`lateral_m` across, `depth_m` along)."""
+
+    def residuals(p: np.ndarray) -> np.ndarray:
+        qq = _rotvec(p[:3]) @ q
+        uv = project_at(qq, p[3:], o.focal, centre, xs)
+        r = (uv - cs).ravel()
+        r = np.where(np.isfinite(r), r, 200.0)
+        a = np.abs(r)
+        w = np.where(a < f.huber_px, 1.0, np.sqrt(f.huber_px / np.maximum(a, 1e-9)))
+        axes = qq @ p[3:]
+        prior = np.concatenate([axes[:2] / f.lateral_m, axes[2:] / f.depth_m]) * f.prior_px
+        return np.concatenate([r * w, prior])
+
+    p = np.concatenate([np.zeros(3), position])
+    r0 = residuals(p)
+    cost, damping = float(r0 @ r0), 1e-2
+    for _ in range(f.iterations):
+        jac = np.zeros((len(r0), 6))
+        for k in range(6):
+            step = np.zeros(6)
+            step[k] = 1e-6
+            jac[:, k] = (residuals(p + step) - r0) / 1e-6
+        a = jac.T @ jac
+        step = -np.linalg.solve(a + damping * np.diag(np.diag(a) + 1e-9), jac.T @ r0)
+        r1 = residuals(p + step)
+        if float(r1 @ r1) < cost:
+            p, r0, cost, damping = p + step, r1, float(r1 @ r1), damping * 0.3
+        else:
+            damping *= 10
+        if np.linalg.norm(step) < 1e-7:
+            break
+    return _rotvec(p[:3]) @ q, p[3:]
+
+
+def _offset_refine(
+    q: np.ndarray,
+    position: np.ndarray,
+    frames: dict[int, list[dict]],
+    points: dict[int, dict[str, np.ndarray]],
+    o: Options,
+    f: Offset,
+    centre: np.ndarray,
+    rounds: int,
+) -> tuple[np.ndarray, np.ndarray, int, float]:
+    """(rotation, position, matched hands, median residual px) after `rounds` of matching and
+    fitting from a seed."""
+
+    for _ in range(rounds):
+        xs, cs = _offset_pairs(q, position, frames, points, o, centre)
+        if len(xs) < 4:
+            break
+        q, position = _offset_fit(q, position, xs, cs, o, f, centre)
+    xs, cs = _offset_pairs(q, position, frames, points, o, centre)
+    if len(xs) < 4:
+        return q, position, len(xs), float("nan")
+    error = np.linalg.norm(project_at(q, position, o.focal, centre, xs) - cs, axis=1)
+    return q, position, len(xs), float(np.nanmedian(error))
+
+
+def solve_offset(
+    frames: dict[int, list[dict]],
+    devices: dict[int, dict[str, tuple[np.ndarray, np.ndarray]]],
+    o: Options,
+    centre: np.ndarray,
+) -> tuple[np.ndarray | None, np.ndarray | None, int, float, float]:
+    """(rotation Q or None, camera position, matched hands, median residual px, halves gap px)
+    of one episode with the camera off the record's origin (`Options.offset`)."""
+
+    f = Offset.of(o.offset)
+    assert f is not None, "solve_offset needs `offset` options"
+    points = {fr: _points(hands, o) for fr, hands in devices.items()}
+    start = quat_matrix(np.array(o.start)).T
+    behind = -f.seed_depth_m * start[2]  # the optical axis in the record frame, backwards
+    seeds = [start, _seed(frames, devices, o, centre, start)]
+    best = None
+    for q0 in seeds:
+        for p0 in (np.zeros(3), behind):
+            q, position, n, residual = _offset_refine(
+                q0, p0, frames, points, o, f, centre, f.rounds
+            )
+            if n < 4:
+                continue
+            if best is None or (n >= best[2] - 1 and residual < best[3]) or n > best[2] + 1:
+                best = (q, position, n, residual)
+    if best is None:
+        return None, None, 0, float("nan"), float("nan")
+    q, position, n, residual = best
+    # Halves: each half of the frames refitted from the full solution, the TCPs' gap
+    order = sorted(frames)
+    tcps = np.array(
+        [p + r @ f.tcp[a] for fr in order if fr in devices for a, (p, r) in devices[fr].items()]
+    )
+    drawn = []
+    for half in (order[0::2], order[1::2]):
+        part = {fr: frames[fr] for fr in half}
+        qh, ph, _, _ = _offset_refine(q, position, part, points, o, f, centre, 1)
+        drawn.append(project_at(qh, ph, o.focal, centre, tcps))
+    gap = np.linalg.norm(drawn[0] - drawn[1], axis=1)
+    split = float(np.nanpercentile(gap, 90)) if np.isfinite(gap).any() else float("nan")
+    return q, position, n, residual, split
+
+
 def device_poses(
     root: Path, episode: int, o: Options, frames: list[int]
 ) -> dict[int, dict[str, tuple[np.ndarray, np.ndarray]]]:
@@ -278,6 +484,23 @@ def solve(
         if ok:
             assert q is not None
             row["pose"] = [0.0, 0.0, 0.0, *matrix_quat(q.T)]
+            row["mode"] = 1
+        elif o.offset:
+            f = Offset.of(o.offset)
+            assert f is not None
+            q, position, n, residual, split = solve_offset(frames, devices, o, centre)
+            ok = (
+                q is not None
+                and n >= f.min_pairs
+                and residual <= f.max_residual_px
+                and split <= f.max_split_px
+            )
+            row.update(pairs=n, residual=round(residual, 2), split=round(split, 2), ok=ok)
+            if ok:
+                assert q is not None and position is not None
+                row["pose"] = [*map(float, position), *matrix_quat(q.T)]
+                row["mode"] = 2
+        if ok:
             row["intrinsics"] = [o.focal, o.focal, float(centre[0]), float(centre[1])]
         rows.append(row)
     return rows
@@ -350,6 +573,8 @@ def write(root: Path, camera: str, found: list[dict]) -> None:
         **{k: (lambda r, i=i: r.get("intrinsics", [None] * 4)[i]) for i, k in enumerate(intrinsics)},  # noqa: E501
         PAIRS + camera: lambda r: float(r["pairs"]),
         RESIDUAL + camera: lambda r: None if r["residual"] != r["residual"] else r["residual"],
+        MODE + camera: lambda r: float(r["mode"]) if r.get("mode") else None,
+        SPLIT + camera: lambda r: r.get("split") if r.get("split") == r.get("split") else None,
     }  # fmt: skip
     for column, value in columns.items():
         old = table[column].to_pylist() if column in table.column_names else [None] * len(numbers)
@@ -442,7 +667,14 @@ def read_instances(path: Path) -> dict[str, dict[str, list[dict]]]:
     return out
 
 
-def _solve_main(instances: Path, dataset: str, raw: Path, out: Path, workers: int = 1) -> None:
+def _solve_main(
+    instances: Path,
+    dataset: str,
+    raw: Path,
+    out: Path,
+    workers: int = 1,
+    episodes: set[int] | None = None,
+) -> None:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import _root
 
@@ -454,6 +686,8 @@ def _solve_main(instances: Path, dataset: str, raw: Path, out: Path, workers: in
     else:
         found_instances = json.loads(instances.read_text())
         found_instances = found_instances.get("hands", found_instances)
+    if episodes is not None:
+        found_instances = {k: v for k, v in found_instances.items() if int(k) in episodes}
     size = (shape[1], shape[0])
     if workers > 1:  # episodes read their state files independently: split over processes
         from concurrent.futures import ProcessPoolExecutor
@@ -469,8 +703,9 @@ def _solve_main(instances: Path, dataset: str, raw: Path, out: Path, workers: in
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        pq.write_table(pa.Table.from_pylist([{**r, "pose": r.get("pose"),
-                       "intrinsics": r.get("intrinsics")} for r in found]), out)  # fmt: skip
+        keys = ("pose", "intrinsics", "split", "mode")  # every row has every column
+        pq.write_table(pa.Table.from_pylist([{**r, **{k: r.get(k) for k in keys}}
+                                             for r in found]), out)  # fmt: skip
     else:
         out.write_text(json.dumps(found, indent=1))
     print(f"{sum(bool(r.get('ok')) for r in found)} of {len(found)} pass")
@@ -497,7 +732,12 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["solve"]:
         workers = int(args[args.index("--workers") + 1]) if "--workers" in args else 1
-        _solve_main(Path(args[1]), args[2], Path(args[3]), Path(args[4]), workers)
+        chosen = None
+        if "--episodes" in args:
+            chosen = {
+                int(e) for e in json.loads(Path(args[args.index("--episodes") + 1]).read_text())
+            }
+        _solve_main(Path(args[1]), args[2], Path(args[3]), Path(args[4]), workers, chosen)
     elif args[:1] == ["write"]:
         _write_main(Path(args[1]), args[2], args[3])
     else:

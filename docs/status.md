@@ -348,7 +348,7 @@ No frozen episode in the sample of the other 157 checked rows. Among passing and
 | groot-x-embodiment-sim/panda | franka__panda | sim | 12 | 3,000 | front_view left_wrist_view right_wrist_view | passing | simulation ground truth (recorded cameras); 2026-11-17 | 12 | — |
 | rw-rl/piperx-insert-copper-screw | agilex__piper | real | 12 | 558 | camera_top camera_wrist_left camera_wrist_right | unvalidated | partial: priors drafted, preview checked | 0 | 0/10 |
 | petaldex/petaldex | tianji__marvin-wuji-hand | real | 11 | 725 | head right_wrist | close | `verify/clicks/petaldex__petaldex.json` (left hand, head view; 2.4 % of 224); n 5, median 5.5 px, p90 10.1; 2026-11-17 | 11 | 0/10 |
-| agibot-world/g2a-simulation | agibot__g2 | sim | 11 | 1,395 | slot0 slot1 slot2 | unvalidated | partial: priors from in-state extrinsics, preview OK, not calibrated | 11 | — |
+| agibot-world/g2a-simulation | agibot__g2 | sim | 11 | 1,395 | slot0 slot1 slot2 | passing | simulation ground truth: produced cameras vs the in-state per-frame extrinsics, 8 never-used episodes, pose median 0.1-0.5 mm, EE reprojection head 0.04 px / hands 0.14-0.43 px median (p95 3-15 px, record timing spread); upstream intrinsics held (2026-11-24) | 11 | — |
 | robocoin/lane09-airbot-mmk2 | discover-robotics__airbot-mmk2 | real | 11 | 5,747 | 4 cameras | unvalidated | partial: same; plus a static third-view camera | 0 | 0/10 |
 | rw-rl-hil/install-spray-nozzle-onto-bottle | galaxea__r1_lite | real | 11 | 424 | cam_high cam_left_wrist cam_right_wrist | unvalidated |  | 11 | 0/10 |
 | rw-rl-hil/hang-clothes-on-drying-rack | galaxea__r1_lite | real | 11 | 291 | cam_high cam_left_wrist cam_right_wrist | unvalidated | partial: no torso state (as robocoin); fisheye wrists fitted | 11 | 0/10 |

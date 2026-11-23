@@ -477,6 +477,9 @@ class _Model:
     # Features r4r computes on load (`r4r.gripper_recovery`), published under their own names:
     # name → their `info.json` declaration
     derived: dict[str, JsonObject] = field(default_factory=dict)
+    # A side table feature's full width (published name → columns): its columns past the last
+    # mapped joint are published too, not cut off (tienkung-sim's upstream.state, 38 of 37)
+    side_widths: dict[str, int] = field(default_factory=dict)
 
     @property
     def parsed(self) -> list[replay.Joint]:
@@ -560,7 +563,10 @@ def _union(parts: list[_Part], models: dict[str | None, _Model]) -> JsonObject:
 
 def _side_widths(model: _Model) -> dict[str, int]:
     return {
-        j["feature"]: max(k["index"] for k in model.joints if k["feature"] == j["feature"]) + 1
+        j["feature"]: max(
+            model.side_widths.get(j["feature"], 0),
+            max(k["index"] for k in model.joints if k["feature"] == j["feature"]) + 1,
+        )
         for j in model.joints
         if j["feature"] in model.side
     }
@@ -632,6 +638,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     tables = _root(root).tables
     spans: list[tuple[str, int]] = []
     side: dict[str, str] = {}
+    side_widths: dict[str, int] = {}
     for name in (feature,) if isinstance(feature, str) else feature:
         name = tables.resolve(name)  # the root's own name (a Hub copy's `publisher.<name>`)
         if name in info["features"]:
@@ -646,6 +653,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
             width = int(np.prod(table.features[name]["shape"]))
             side[f"observation.joints.{name}"] = name
             name = f"observation.joints.{name}"
+            side_widths[name] = width
         spans += [(name, k) for k in range(width)]
     joints: list[JsonObject] = []
     for m in layout["state_mapping"]:
@@ -728,6 +736,7 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         side=side | {n: n for n in tables.derived if n not in side},
         turned=tuple(sorted(set(turned_cameras(root)) | set(keys.get("turned", [])))),
         derived={n: dict(tables.features[n]) for n in sorted(tables.derived)},
+        side_widths=side_widths,
     )
 
 

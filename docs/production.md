@@ -135,7 +135,7 @@ why, from the priors, the episodes tables and `priors/production.json` alone
 | robocoin/lane102-galbot-g1, lane22-galbot-g1 | head pair | held mount 31.6 px on fresh clicks | the head moves between episodes | per episode: 70 % kept, 12.5 px on 45 fresh clicks, but 4 of 27 accepted episodes over 30 px: **held** (the user's bar is 1 in 20), NaN |
 | robocoin/lane102-galbot-g1 | wrists | 0 | not a NaN: the QA verdict label | `unchecked` |
 | robocoin/lane100-leju-kuavo-4 | all three (eps 4177, 5110) | 1,912 (11.6 %), 27 h | episode fails: walking, the base frees per frame and no IMU is recorded (no legged odometry) | **fixed**: base-frame route |
-| full-folding/full_folding | base | per episode in production | gate rejected per episode (`episode_silhouette` loss > 3.04: 13 % of the 30 validation episodes, 2 of 5 unseen) | NaN where the gate refuses |
+| full-folding/full_folding | base | per background session (episodes table `bg_session`, 2026-11-23) | no posed or background-matched session (188 episodes, 3.39 h, 3.3 %) | NaN |
 
 **Closing the gaps (2026-11-19, `experiments/cams/`).** The `episode_silhouette` stage now
 serves any static camera re-placed between setups (options above): per episode, SAM 3 masks of 10
@@ -188,8 +188,10 @@ calibrated station, out of reach of starts jittered by 5 cm and 5°.
 - **robomind2 5b28 ARX group camera_front:** the ARX arm model of that group is not validated.
 - **hifi-umi head cameras:** worn on the head and moving within the episode: no static fit
   applies.
-- **full_folding base:** already per episode; the episodes its loss gate refuses stay NaN (a
-  looser loss gate backed by the check gate would need its own validation on fresh clicks).
+- **full_folding base:** per background session since 2026-11-23: the camera does not move within a
+  session (sub-pixel match of consecutive episodes' median frames), so every episode takes its session's
+  consensus pose (`experiments/ff-base-r9/sessions.py`; 12.8 px at 512 on 61 fresh clicks). The 188
+  episodes in sessions with no fit and no background match stay NaN.
 
 **lane100 walking (episodes 4177, 5110, and the other 1,910).** They failed because the walking
 station freed the base per frame and lane100 records no IMU, so its legged odometry cannot run.

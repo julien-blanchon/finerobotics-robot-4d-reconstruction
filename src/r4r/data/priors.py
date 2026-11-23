@@ -1012,6 +1012,38 @@ def _rescaled(raw: JsonObject, scales: Mapping[str, tuple[float, float]], where:
     return out
 
 
+def _crops_rescaled(raw: JsonObject, root: Path) -> JsonObject:
+    """A camera with a `size`, a `crop` and a `resolution` (one eye of a stereo video read at a
+    fixed size) on a copy of the dataset re-encoded at another resolution (the finerobotics Hub's
+    512 px LingYu): its `crop` is in the delivered video's pixels, so it is scaled to the copy's
+    video; its focal and principal point are at `size` and stay (`pixel_scales` leaves such cameras
+    out)."""
+
+    blocks = raw.get("cameras", {})
+    wanted = {
+        n: c for n, c in blocks.items() if c.get("size") and c.get("crop") and c.get("resolution")
+    }
+    if not wanted:
+        return raw
+    sizes = video_sizes(root)
+    cameras = dict(blocks)
+    for name, block in wanted.items():
+        if name not in sizes:
+            continue
+        (vw, vh), (rw, rh) = sizes[name], block["resolution"]
+        sx, sy = vw / rw, vh / rh
+        if (sx, sy) == (1.0, 1.0):
+            continue
+        if abs(sx / sy - 1.0) > ASPECT_TOLERANCE:
+            raise ValueError(
+                f"{root}: camera {name}: crop at {rw}x{rh}, video {vw}x{vh}: another aspect ratio"
+            )
+        x, y, w, h = block["crop"]
+        crop = [round(x * sx), round(y * sy), round(w * sx), round(h * sy)]
+        cameras[name] = {**block, "crop": crop, "resolution": [vw, vh]}
+    return {**raw, "cameras": cameras}
+
+
 def load_priors(root: Path) -> DatasetPriors:
     """The priors of a dataset root (empty when none were written)."""
 
@@ -1020,6 +1052,7 @@ def load_priors(root: Path) -> DatasetPriors:
         return DatasetPriors()
     raw = _checked(json.loads(path.read_text()), TOP_KEYS, str(path))
     raw = _rescaled(raw, pixel_scales(root, raw), str(path))
+    raw = _crops_rescaled(raw, root)
     for group, block in raw.get("groups", {}).items():
         _checked(block, GROUP_KEYS, f"{path}: groups.{group}")
         conditions = _conditions(block.get("match", {}))

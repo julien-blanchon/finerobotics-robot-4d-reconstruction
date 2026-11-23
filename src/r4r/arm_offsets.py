@@ -824,7 +824,13 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
             if table is None or STATUS not in table.column_names
             else dict(zip(table["episode"].to_pylist(), table[STATUS].to_pylist(), strict=True))
         )
-    results, log = [], context.target / "arm-offsets.jsonl"
+    # One log per worker, rewritten whole at each flush: workers of a job share `target` (an
+    # HF bucket mount, where concurrent appends to one file overwrite each other: hiw-500 w1
+    # kept 8 of ~24k rows), and in a job the log is the only record of the fits (the priors
+    # table written here is the job's own copy)
+    log = context.target / f"arm-offsets-{min(context.episodes, default=0):06d}.jsonl"
+    results: list[dict] = []
+    logged = [json.loads(x) for x in log.read_text().splitlines() if x] if log.exists() else []
     for number in pending:
         r = fit_episode(context.root, number, config)
         if config.retry and recorded.get(number) in config.retry:
@@ -836,9 +842,39 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
         if len(results) % 50 == 0 or number == pending[-1]:
             with _locked(context.target / ".arm-offsets.lock"):
                 write(path, results, config)
-                with log.open("a") as handle:
-                    handle.writelines(json.dumps(x) + "\n" for x in results)
+            logged += results
+            tmp = log.with_suffix(".jsonl.tmp")
+            tmp.write_text("".join(json.dumps(x) + "\n" for x in logged))
+            tmp.replace(log)
             results = []
+
+
+def results_from_export(rows: list[dict], camera: str) -> list[dict]:
+    """Stage results recovered from a published export's `meta/episodes` rows (`r4r/record`,
+    `r4r/camera/<camera>/link_from_camera`), to seed an episodes table whose run kept no log:
+    `arm offsets <status>` invalid → that status; else a `recorded` camera (`camera_rotation`)
+    → `applied` with its mount (`x y z qx qy qz qw` → `x y z qw qx qy qz`). Others (held by
+    the priors, no stage result) are left out. `rows` carry `r4r/source_episode_index`,
+    `r4r/record` and `r4r/camera/<camera>/link_from_camera`."""
+
+    out = []
+    for r in rows:
+        record = json.loads(r["r4r/record"])
+        number, invalid = int(r["r4r/source_episode_index"]), record.get("invalid") or ""
+        base = {"episode": number, "deg": [], "spread": None, "seeded": True}
+        if invalid.startswith("arm offsets "):
+            out.append(base | {"status": invalid.removeprefix("arm offsets ")})
+            continue
+        mount = r.get(f"r4r/camera/{camera}/link_from_camera")
+        if (record.get("cameras") or {}).get(camera) != "recorded":
+            continue
+        if mount is None or not all(math.isfinite(float(v)) for v in mount):
+            continue
+        v = [float(x) for x in mount]
+        q = np.array([v[6], v[3], v[4], v[5]])
+        q /= np.linalg.norm(q)
+        out.append(base | {"status": "applied", "mount": v[:3] + q.tolist()})
+    return out
 
 
 def dataset_options(root: Path) -> dict[str, Any]:

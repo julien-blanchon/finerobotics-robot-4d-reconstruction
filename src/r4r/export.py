@@ -50,7 +50,7 @@ import pyarrow as pa
 import pyarrow.compute
 import pyarrow.parquet as pq
 
-from r4r import replay
+from r4r import episodes_parquet, replay
 from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
@@ -773,7 +773,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
             raise SystemExit(f"{source.name}: episodes differ from the delivered file")
         relative = source.relative_to(root)
         (dest / relative).parent.mkdir(parents=True, exist_ok=True)
-        pq.write_table(table, dest / relative)
+        episodes_parquet.write(table, dest / relative)
         for name, s in stats.items():
             columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
             block = table.select(columns).to_pylist()

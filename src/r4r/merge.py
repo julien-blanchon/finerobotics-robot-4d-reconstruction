@@ -46,7 +46,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from r4r import replay
+from r4r import episodes_parquet, replay
 from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.output import LAYOUT_KEY
 from r4r.reconstruction import EPISODES_KEY
@@ -1226,7 +1226,7 @@ def _write_episodes(target: Path, rows: list[dict[str, object]], limit: float) -
         path = target / "meta" / "episodes" / f"chunk-{chunk:03d}" / f"file-{file:03d}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         table = table.select(schema.names)
-        pq.write_table(table if table.schema.equals(schema) else table.cast(schema), path)
+        episodes_parquet.write(table if table.schema.equals(schema) else table.cast(schema), path)
     keep = ["episode_index", "length", *[n for n in schema.names if n.startswith("videos/")]]
     return pa.concat_tables([t.select(keep) for t in tables], promote_options="permissive")
 

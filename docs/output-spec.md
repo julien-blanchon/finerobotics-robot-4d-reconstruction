@@ -603,3 +603,12 @@ export's gate). The exports were deleted after the check.
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300
 episodes; per-episode statistics of the new features, replay parameters, the JSON record) and
 the robot files once (0.02-31 MB: meshes).
+
+**File layout for range reads.** Data files hold one row group per episode. `meta/episodes`
+files are written by `src/r4r/episodes_parquet.py`, with the same rows and schema as before.
+They use row groups of about 8 MB of the non-`stats/*` columns, a page index with 16 kB pages,
+and min/max statistics only on the numeric non-stats columns. A reader that fetches one
+episode (the viewer: hyparquet with `rowStart`/`rowEnd`) decodes only one row group, not the
+whole file. On abc-640x480 (71,591 episodes) one episode went from 85 MB fetched and ~350 MB
+decoded to 1-2 MB. The footer grew from 0.5 to 2.8 MB. Roots pushed before this layout are
+rewritten with `jupiter/hf/relayout.py` (metadata only, one commit per root).

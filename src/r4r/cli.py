@@ -1443,6 +1443,8 @@ class Reconstruct:
             summary["invalid"] = record.invalid
         if record is not None and record.flag:  # flagged, still valid (`r4r/arm_flag`)
             summary["arm_flag"] = record.flag
+        if record is not None and record.check_limits:  # valid only if these checks pass
+            summary["check_limits"] = record.check_limits
         lacking = uncalibrated_cameras(unknowns, rig.names)
         if self.solve or (unknowns.route == "full" and self.uncalibrated == "solve"):
             return self._solved(number, summary | {"missing": list(unknowns.missing)})
@@ -3452,7 +3454,6 @@ type Command = (
 )
 
 
-
 TRANSIENT_ERRNO = (errno.EIO, errno.EAGAIN, errno.ETIMEDOUT, errno.ESTALE)
 
 
@@ -3471,6 +3472,7 @@ def retry_transient[T](call: Callable[[], T], tries: int = 3, wait: float = 2.0)
             print(f"transient {type(error).__name__}: {error}; try {attempt + 2} of {tries}")
             time.sleep(wait * (attempt + 1))
     raise AssertionError  # unreachable
+
 
 def main() -> None:
     tyro.cli(Command).run()

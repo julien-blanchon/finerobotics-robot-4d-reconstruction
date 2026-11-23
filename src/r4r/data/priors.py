@@ -1569,6 +1569,11 @@ class EpisodeRecord:
     # Why the episode is flagged without being invalid (`offset_flag` column, e.g. its run's arm
     # offsets were gated: `r4r.run_arm_offsets`), None: not flagged; exported `r4r/arm_flag`
     flag: str | None = None
+    # Cameras whose `r4r produce` pixel check must pass for the episode to be valid
+    # (`offset_check_px` column on the camera's row, px at 512 wide): camera → limit. The merge
+    # writes the episode not valid when the check is over the limit or did not measure it
+    # (`r4r.merge.check_limits_fail`; e.g. a refitted arm-offsets head camera, `r4r.arm_offsets`)
+    check_limits: dict[str, float] = field(default_factory=dict)
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1651,6 +1656,11 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
             if r.get("turns") and all(r.get(k) is not None for k in pose)
         },
         next((str(r["offset_flag"]) for r in rows if r.get("offset_flag")), None),
+        {
+            str(r["camera"]): float(r["offset_check_px"])
+            for r in rows
+            if r.get("camera") is not None and r.get("offset_check_px") is not None
+        },
     )
 
 

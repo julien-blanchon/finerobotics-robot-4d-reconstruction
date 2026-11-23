@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 
 STATUS = "offset_fit"
 SPREAD = "offset_spread"
+CHECK_PX = "offset_check_px"  # with `retry_check_px`: the camera check limit of a refit (px)
 INVALID = "offset_invalid"  # with `not_applied_invalid`: why the episode is not valid
 
 
@@ -107,6 +108,11 @@ class OffsetConfig:
     # `no_step` before `restarts`); a refitted episode that is still not applied is written
     # `<status> (retried)`, which is not retried again
     retry: tuple[str, ...] = ()
+    # With `retry` and `camera_rotation`: a refitted episode is valid only when the camera's
+    # `r4r produce` pixel check is at most this (px at 512 wide; `offset_check_px` on its camera
+    # row, `r4r.merge.check_limits_fail`), so a refit that still draws the arms off stays
+    # invalid instead of turning valid unseen (None: no such guard)
+    retry_check_px: float | None = None
     gate: float = 4.0
     # Episodes table stations that are fitted (others: not tried)
     stations: tuple[str, ...] = ("standing",)
@@ -719,9 +725,30 @@ def write(table_path: Path, results: list[dict], config: OffsetConfig) -> None:
             table = table.append_column(name, array)
     if config.camera_rotation:
         table = _camera_rows(table, config.camera, {e: r.get("mount") for e, r in by.items()})
+        if config.retry_check_px is not None:
+            table = _check_limits(table, config.camera, config.retry_check_px, by)
     tmp = table_path.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp)
     tmp.replace(table_path)
+
+
+def _check_limits(table: Any, camera: str, limit: float, by: dict[int, dict]) -> Any:
+    """`table` with `offset_check_px` = `limit` on the `camera` row of each refitted episode of
+    `by` (`retried`), others kept."""
+
+    import pyarrow as pa
+
+    retried = {e for e, r in by.items() if r.get("retried")}
+    numbers, cameras = table["episode"].to_pylist(), table["camera"].to_pylist()
+    old = table[CHECK_PX].to_pylist() if CHECK_PX in table.column_names else [None] * len(numbers)
+    values = [
+        limit if c == camera and e in retried else v
+        for e, c, v in zip(numbers, cameras, old, strict=True)
+    ]
+    array = pa.array(values, pa.float64())
+    if CHECK_PX in table.column_names:
+        return table.set_column(table.column_names.index(CHECK_PX), CHECK_PX, array)
+    return table.append_column(CHECK_PX, array)
 
 
 def _camera_rows(table: Any, camera: str, mounts: dict[int, list[float] | None]) -> Any:
@@ -800,8 +827,10 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
     results, log = [], context.target / "arm-offsets.jsonl"
     for number in pending:
         r = fit_episode(context.root, number, config)
-        if config.retry and recorded.get(number) in config.retry and r.get("status") != "applied":
-            r["status"] = f"{r.get('status')} (retried)"
+        if config.retry and recorded.get(number) in config.retry:
+            r["retried"] = True
+            if r.get("status") != "applied":
+                r["status"] = f"{r.get('status')} (retried)"
         print(f"arm_offsets: {json.dumps(r)}")
         results.append(r)
         if len(results) % 50 == 0 or number == pending[-1]:

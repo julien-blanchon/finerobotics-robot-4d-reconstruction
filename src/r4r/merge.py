@@ -420,8 +420,23 @@ def verdicts_of(table_rows: list[dict]) -> dict[int, JsonObject]:
             "verdict": row["verdict"],
             "reasons": [r for r in str(row.get("reasons") or "").split(",") if r],
             "qa_px": row.get("qa_px"),
-        } | {k: row[k] for k in ("risk", "tip_px") if k in row}
+        } | {k: row[k] for k in ("risk", "tip_px", "check_px") if k in row}
     return out
+
+
+def check_limits_fail(record: JsonObject, verdicts: JsonObject | None) -> str | None:
+    """Why the episode is not valid by its record's `check_limits` (camera → px at 512, from the
+    episodes table: `r4r.data.priors.EpisodeRecord.check_limits`): the first camera whose
+    `r4r produce` pixel check (`check_px` of its verdict) is over its limit or missing; None when
+    every limit is met (or there is none)."""
+
+    for camera, limit in (record.get("check_limits") or {}).items():
+        px = ((verdicts or {}).get(camera) or {}).get("check_px")
+        if px is None or not math.isfinite(float(px)):
+            return f"{camera} check not measured (limit {limit:g} px)"
+        if float(px) > float(limit):
+            return f"{camera} check {float(px):.1f} px > {limit:g} px"
+    return None
 
 
 def valid(checks: JsonObject | None) -> bool | None:
@@ -1296,6 +1311,8 @@ def _quality(
         (record[k] for k in ("median_px", "light_px", "check_after_px", "check_px") if k in record),
         None,
     )
+    if (failed := check_limits_fail(record, verdicts)) is not None:
+        record = record | {"invalid": record.get("invalid") or failed}
     out: JsonObject = {
         "r4r/source_episode_index": source,
         "r4r/route": (

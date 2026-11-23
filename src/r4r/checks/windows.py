@@ -19,6 +19,17 @@ The episode is
 - `no fit`: no offset explains the video (the state stream does not belong to it);
 - `no motion`: fewer than 4 informative windows.
 
+Scene cameras (`WindowConfig.scene`, used only when the episode has no wrist camera): the
+predicted signal is the drawn robot's change between samples, the area of `S_t ⊕ S_{t+1}` (the
+silhouettes, `r4r.checks.render.silhouette`) as a share of the image, and the measured one the
+image change inside the drawn robot's region around the sample (the silhouettes of the samples
+within `reach` of it, dilated), so people walking in the background do not enter it. On
+ActionNet's GR1 head camera (its only camera; priors/onboarding/fourier__gr1t1.md, "Video/state
+lag"), with `step` 0.75 s and `agree` 0.7: 15 of the 18 pilot episodes the whole-episode check
+flagged are `in sync` over 11-30 windows, and none of 36 episodes drawn over another episode's
+video (24 of the same task) is (their best share at one offset 0.26-0.58); the image change over
+the whole frame instead of the region clears 1 of the 18.
+
 `r4r check --sync-windows` runs it on flagged episodes only and clears the flag of an episode
 `in sync` over at least `CheckConfig.sync_windows_min` windows (`episode_sync`). On 41 AgiBot
 G1/G2 flagged episodes, no episode was `offset` (±1 s, nor ±5 s); 25-28 % of the flagged hours
@@ -54,6 +65,12 @@ class WindowConfig:
     tolerance: float = 0.15  # seconds
     width: int = 80  # working image width (pixels)
     chunk: int = 120  # frames decoded at once
+    # Scene cameras when the episode has no wrist camera (a humanoid's head camera, ActionNet):
+    # the drawn robot's change instead of the camera's motion (module doc, "Scene cameras")
+    scene: bool = False
+    scene_width: int = 160  # working width of the scene signal (pixels)
+    scene_speed: float = 0.002  # drawn-robot change per sample (share of the image's pixels)
+    scene_dilate: int = 7  # the drawn robot's region grown by this (pixels at `scene_width`)
 
 
 def _grey(image: np.ndarray, width: int) -> np.ndarray:
@@ -74,6 +91,10 @@ def signals(
     usable = usable_steps(len(scene.frames))
     steps = np.arange(usable.start, usable.stop, every)
     names = [n for n, v in scene.views.items() if v.role == "wrist"]
+    if not names and config.scene:
+        names = [n for n, v in scene.views.items() if v.role == "scene"]
+        if names and len(steps) >= 2:
+            return {n: _scene_signal(scene, root, n, steps, config) for n in names}
     if not names or len(steps) < 2:
         return {}
     greys: dict[str, list[np.ndarray]] = {n: [] for n in names}
@@ -93,6 +114,41 @@ def signals(
         predicted = np.array([camera_motion(view, int(a), int(b)) for a, b in pairs])
         out[n] = (np.mean(np.abs(g[1:] - g[:-1]), axis=(1, 2)), predicted)
     return out
+
+
+def _scene_signal(
+    scene: Scene, root: Path, name: str, steps: np.ndarray, config: WindowConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """A scene camera's measured change inside the drawn robot's region and the drawn robot's
+    change (share of the image's pixels), per sample pair (`[N - 1]` each)."""
+
+    from r4r.checks.render import silhouette
+    from r4r.data.lerobot import keyframes
+
+    view = scene.views[name]
+    greys, masks = [], []
+    kernel = np.ones((config.scene_dilate, config.scene_dilate), np.uint8)
+    for k in range(0, len(steps), config.chunk):
+        part = steps[k : k + config.chunk]
+        decoded = keyframes(root, scene.episode, [int(scene.frames[t]) for t in part], [name])
+        for i, t in enumerate(part):
+            image = decoded[name][i].permute(1, 2, 0).numpy()
+            grey = _grey(image, config.scene_width)
+            greys.append(grey)
+            scale = config.scene_width / image.shape[1]
+            masks.append(silhouette(scene, view, int(t), scale, grey.shape) > 0)
+    reach = round(config.reach * config.rate)
+    predicted = np.array([np.count_nonzero(a ^ b) for a, b in itertools.pairwise(masks)])
+    # as a share of the image, rescaled so that `scene_speed` lands on `speed` (the threshold
+    # `windows` applies; the correlation of logs does not depend on the scale)
+    predicted = predicted / masks[0].size * (config.speed / config.scene_speed)
+    measured = np.zeros(len(predicted))
+    for i in range(len(predicted)):
+        near = np.any(masks[max(0, i - reach) : i + reach + 2], axis=0).astype(np.uint8)
+        region = cv2.dilate(near, kernel) > 0
+        if np.count_nonzero(region) >= 20:
+            measured[i] = float(np.mean(np.abs(greys[i + 1] - greys[i])[region]))
+    return measured, predicted
 
 
 def windows(found: dict[str, tuple[np.ndarray, np.ndarray]], config: WindowConfig) -> list[dict]:
@@ -139,6 +195,10 @@ def windows(found: dict[str, tuple[np.ndarray, np.ndarray]], config: WindowConfi
     return out
 
 
+def _wrists(scene: Scene) -> bool:
+    return any(v.role == "wrist" for v in scene.views.values())
+
+
 def classify(rows: list[dict], config: WindowConfig) -> tuple[str, float, int]:
     """The episode's class (module doc), its common offset (s) and its informative windows."""
 
@@ -178,7 +238,7 @@ def check(scene: Scene, root: Path, fps: float, config: WindowConfig | None = No
         "dataset": scene.dataset,
         "episode": scene.episode,
         "camera": "",
-        "role": "wrist",
+        "role": "scene" if config.scene and not _wrists(scene) else "wrist",
         "method": "sync_windows",
         "detail": kind,
         "score": common,

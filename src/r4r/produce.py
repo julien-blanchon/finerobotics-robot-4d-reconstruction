@@ -397,6 +397,11 @@ class Produce:
     # Setup stages stop once their masks are written (no fit, nothing written to the priors);
     # with `--setup-only` and `--masks`: a GPU pass that only masks
     masks_only: bool = False
+    # Only the windowed sync stage (`sync_windows` of priors/production.json) on a finished
+    # run: appended to each existing `checks-<k>.parquet` of this part's shards (k mod n = i)
+    # for its sync-flagged episodes (`windows_shard`); nothing else runs. `--finalize only`
+    # afterwards regathers `checks.parquet` and the flags for the export
+    windows_only: bool = False
 
     def run(self) -> None:
         from r4r.cli import dataset_root
@@ -413,6 +418,9 @@ class Produce:
         worker, workers = (int(v) for v in self.shard.split("/"))
         if not 0 <= worker < workers:
             raise SystemExit(f"--shard {self.shard}: expected i/n with 0 <= i < n")
+        if self.windows_only:
+            self._windows_only(root, name, steps, worker, workers)
+            return
         parts = output_parts(root, self._selection(root), self.out)
         if self.finalize == "only":
             pass
@@ -426,6 +434,22 @@ class Produce:
         if self.finalize in ("yes", "only") or (self.finalize == "auto" and workers == 1):
             for out, selection in parts:
                 finalize(root, _target(out, root), selection, self.shard_size, steps, self.partial)
+
+    def _windows_only(self, root: Path, name: str, steps: Steps, worker: int, workers: int) -> None:
+        """`--windows-only`: `windows_shard` on this part's existing shards (k mod n = i)."""
+
+        if not steps.sync_windows:
+            raise SystemExit(f"--windows-only: {name} has no `sync_windows` in production.json")
+        if self.workers > 1:
+            self._spawn(worker, workers)
+            return
+        _limit_threads(self.threads)
+        appended = 0
+        for out in [self.out, *sorted(self.out.glob("group-*"))]:  # `output_parts`
+            for path in sorted(_target(out, root).glob("shard-[0-9]*.parquet")):
+                if int(path.stem.split("-")[1]) % workers == worker:
+                    appended += windows_shard(self.dataset, root, path, steps.sync_windows)
+        print(f"{name}: windows-only part {worker}/{workers}: {appended} rows appended")
 
     def _selection(self, root: Path) -> list[int]:
         """The episodes asked for (default: all), without those the priors exclude
@@ -467,6 +491,8 @@ class Produce:
                 args += ["--masks", str(self.masks)]
             if self.masks_only:
                 args.append("--masks-only")
+            if self.windows_only:
+                args.append("--windows-only")
             procs.append(subprocess.Popen(args))
         codes = [p.wait() for p in procs]
         if any(codes):
@@ -1023,6 +1049,47 @@ def check_shard(dataset: str, root: Path, path: Path, sync_windows: bool | dict)
             continue
         rows += found
     write_rows(rows, out)
+
+
+def windows_shard(dataset: str, root: Path, path: Path, sync_windows: bool | dict) -> int:
+    """The windowed second stage (`window_row`) added to a shard whose `checks-<k>.parquet` was
+    written without it: one `sync_windows` row for each sync-flagged episode that has none,
+    appended to the file. Idempotent: episodes with a row already are skipped, and a shard with
+    no such episode (or no checks file) is left untouched. Returns the rows appended."""
+
+    import pyarrow.parquet as pq
+
+    from r4r.checks.episode import CheckConfig, episode_sync
+    from r4r.checks.eval import write_rows
+    from r4r.checks.scene import scenes_from_shard
+    from r4r.data.lerobot import frame_rate
+
+    checks = path.with_name(path.name.replace("shard-", "checks-"))
+    if not sync_windows or not checks.exists() or not path.exists():
+        return 0
+    rows = pq.read_table(checks).to_pylist()
+    found: dict[int, list[dict]] = {}
+    for row in rows:
+        found.setdefault(int(row["episode"]), []).append(row)
+    config = CheckConfig()
+    todo = {
+        e
+        for e, rs in found.items()
+        if episode_sync(rs, config)[1] and not any(r["method"] == "sync_windows" for r in rs)
+    }
+    if not todo:
+        return 0
+    fps, added = frame_rate(root), []
+    for scene in scenes_from_shard(path, todo, dataset):
+        try:
+            added.append(window_row(scene, root, fps, found[scene.episode], sync_windows))
+        except Exception as error:  # one bad episode must not stop the others
+            print(f"episode {scene.episode}: windows failed: {type(error).__name__}: {error}")
+    if added:
+        tmp = checks.with_name(f".{checks.name}.{uuid.uuid4().hex}.tmp")
+        write_rows(rows + added, tmp)
+        tmp.replace(checks)
+    return len(added)
 
 
 def frozen_shard(dataset: str, root: Path, path: Path, stale_arm: bool = False) -> None:

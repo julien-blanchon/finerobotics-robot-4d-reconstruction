@@ -172,6 +172,35 @@ def excluded_episodes(root: Path) -> frozenset[int]:
     return frozenset(found)
 
 
+def excluded_reasons(root: Path) -> dict[int, str]:
+    """Each excluded episode (`excluded_episodes`) -> its class: the priors' `exclude.reasons`
+    entry naming its value of the rule's column, else `excluded`."""
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    rule = load_priors(root).exclude
+    if not rule:
+        return {}
+    of_value = {
+        str(v): name for name, listed in (rule.get("reasons") or {}).items() for v in listed
+    }
+    values = pa.array([str(v) for v in rule["values"]])
+    found: dict[int, str] = {}
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        table = pq.read_table(path, columns=list(dict.fromkeys(["episode_index", rule["column"]])))
+        column = table[rule["column"]].cast(pa.string())
+        hit = table.filter(pc.is_in(column, value_set=values))
+        for episode, value in zip(
+            hit["episode_index"].to_pylist(),
+            hit[rule["column"]].cast(pa.string()).to_pylist(),
+            strict=True,
+        ):
+            found[int(episode)] = of_value.get(value, "excluded")
+    return found
+
+
 def produce_excluded(root: Path) -> frozenset[int]:
     """The excluded episodes `r4r produce` leaves out: `excluded_episodes`, none when the
     priors' `exclude` is `export_only` (the export alone drops them)."""

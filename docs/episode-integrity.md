@@ -197,6 +197,35 @@ holding the selected episodes, 8 sampled episodes' frames; `priors/production.js
 written NaN (`r4r.merge.gripper_faults`, with the priors' own `gripper_faults` rule). Per-frame
 NaN for `jump` / `nonfinite` frames is not written yet (flagged in the reasons).
 
+## Source-fault removal (2026-11-24)
+
+User rule (2026-11-24): an episode whose delivered record has a source fault is **removed** from
+the published dataset, not only marked invalid, and every removal is logged with its reason.
+
+- **Classes** (`r4r.checks.faults`, `VERSION` faults-1), from the published columns:
+  `stale_state` (a: `arm_stale`, or `state_frozen` / `r4r/frozen` confirmed on the
+  delivered video: the constant arm's own wrist camera changes), `missing_signal` (b:
+  `nonfinite`, `tracking_lost_most`, `video_missing` / `truncated` / `undecodable` / `black`,
+  `index`, `timestamps_order`, `data_unreadable`), `joint_jumps` (c: `jump_many`),
+  `frozen_video` (d: `video_frozen`), `misplaced_video` (f: `video_order`), and the candidates
+  never removed on the columns alone: `stale_candidate` (`state_frozen` or `r4r/frozen`), `jump_candidate` (`jump`
+  alone: one or two spikes), `sync_candidate` (e: sync-flagged). Validation (sheets, precision)
+  and the per-root audit: `experiments/production/SOURCE-FAULTS.md`.
+- **Not faults** (never removed): an idle robot filmed while a person works (its own views
+  still), an arm parked while the base drives (airoa, agibot g2 carts), umi-single's windowed
+  `no fit`, sync flags from an idle arm's wrist view, the hiw-500 head check.
+- **Removal** is the priors' `exclude` with `export_only` (the produce shard map is kept, a
+  post-only re-export applies it) and its `reasons` `{class: [episodes]}`.
+- **Published**: `meta/r4r_removed_episodes.parquet` (`source_episode_index`, `length`,
+  `fault_class`, `description`, `rule_notes`), `meta/info.json` `r4r.removed` (counts and hours
+  per class) and the card section "Removed episodes (r4r)" (`r4r.removed`; the push keeps the
+  root's existing card and replaces or appends only that section).
+- **Log** (repo-tracked): `docs/removed-episodes.parquet`, one row per removed delivered episode
+  of every root (dataset, source and published indices, class, evidence, rule date, status,
+  detector), plus dataset-level rows (RoboMIND ur5e-real: stale arm state in 89 % of episodes,
+  dropped); `docs/removed-episodes.csv` is its per-dataset, per-class summary. Rebuilt from the
+  priors by `experiments/source-faults/tools/build_log.py`.
+
 ## Results (2026-11-19)
 
 [`experiments/integrity/SCAN.md`](../experiments/integrity/SCAN.md): every in-scope root

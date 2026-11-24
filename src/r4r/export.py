@@ -50,7 +50,7 @@ import pyarrow as pa
 import pyarrow.compute
 import pyarrow.parquet as pq
 
-from r4r import episodes_parquet, replay
+from r4r import episodes_parquet, removed, replay
 from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
@@ -806,6 +806,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
             "frames": numbers.total_frames,
             "rule": {k: rule.get(k) for k in ("column", "values", "notes")},
         }
+        provenance["removed"] = _removed(root, dest, numbers, str(rule.get("notes") or ""))
         info["total_episodes"] = total
         info["total_frames"] = int(info.get("total_frames", 0)) - numbers.total_frames
         info["splits"] = {"train": f"0:{total}"}
@@ -820,6 +821,11 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
             out_stats[name] = found
     (dest / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
     _write_card(parts_dir, provenance, state.robot_json)
+    if "removed" in provenance:
+        card = parts_dir / "README.md"
+        card.write_text(
+            removed.upsert_section(card.read_text(), removed.card_section(provenance["removed"]))
+        )
     summary = {
         "dataset": state.context["dataset"],
         "episodes": total,
@@ -840,6 +846,22 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     (parts_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary), flush=True)
     return summary
+
+
+def _removed(root: Path, dest: Path, numbers: Renumbering, notes: str) -> JsonObject:
+    """`meta/r4r_removed_episodes.parquet` (`r4r.removed`): the excluded delivered episodes with
+    their classes; returns its summary (`meta/info.json` `r4r.removed`)."""
+
+    from r4r.data.lerobot import excluded_reasons
+
+    reasons = excluded_reasons(root)
+    sizes = np.diff(numbers.frames_before)
+    lengths = {int(e): int(n) for e, n in zip(numbers.excluded, sizes, strict=True)}
+    found = removed.table({e: reasons.get(e, "excluded") for e in lengths}, lengths, notes)
+    (dest / removed.FILE).parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(found, dest / removed.FILE)
+    info = json.loads((root / "meta" / "info.json").read_text())
+    return removed.summary(found, float(info["fps"]), int(info["total_episodes"]))
 
 
 def _cast(table: pa.Table, schema: pa.Schema) -> pa.Table:

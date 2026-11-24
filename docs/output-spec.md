@@ -682,6 +682,18 @@ export's gate). The exports were deleted after the check.
 | lingyu/fold_socks | ok | 50 111 | 9.42e-08 | 4.5e-08 / 1.4e-07 |  |
 | soft-yubi-100h/mid-train--tea_red | ok | 12 24 | 8.43e-08 | 7.6e-08 / 1.8e-07 |  |
 
+### Every pushed root with the unified replayer (2026-11-24)
+
+Before the re-ship, the new `replay.py` ran on all 155 roots on the Hub that carried a
+`meta/robot/replay.py` (153 production roots, `handson`, the private abc-848x480 trial), read
+remotely (range requests, about 30 per root, 4,644 in all): `meta/robot.json` validated
+against `schema.json`, as did the r4r features of `meta/info.json` and the sampled
+`meta/episodes` rows; then two episodes per root (spread over the dataset, failed ones skipped,
+309 episodes) were replayed against the stored values. **155 of 155 exact**: largest ratio to
+the tolerance 0.25, largest difference 5.4e-7 m (GR00T r1-pro, far from the origin) and 1.1e-7
+rad. No sampled frame needed the 'Compatibility' NaN fill; `tests/test_replay_api.py` covers it.
+The roots had shipped five replayer versions; the copies they carry now are the current one.
+
 **Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300
 episodes; per-episode statistics of the new features, replay parameters, the JSON record) and

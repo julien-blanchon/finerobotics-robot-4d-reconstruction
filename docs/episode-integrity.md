@@ -211,8 +211,15 @@ the published dataset, not only marked invalid, and every removal is logged with
   never removed on the columns alone: `stale_candidate` (`state_frozen` or `r4r/frozen`), `jump_candidate` (`jump`
   alone: one or two spikes), `sync_candidate` (e: sync-flagged). Validation (sheets, precision)
   and the per-root audit: `experiments/production/SOURCE-FAULTS.md`.
-- **Not faults** (never removed): an idle robot filmed while a person works (its own views
-  still), an arm parked while the base drives (airoa, agibot g2 carts), umi-single's windowed
+- **Idle robot** (`idle_robot`, `r4r.checks.idle`; user decision 2026-11-24: uneventful episodes
+  are removed, the 2026-11-22 `robot_idle` removals stay): the robot's own record (state
+  columns: joints, grippers, base or tracked pose; not the action) moves by under 2 % of each
+  column's root range within every 1-s window for at least 80 % of the episode, **and** its own
+  views are still (median image change under 3 grey levels on every wrist or hand camera, every
+  camera when none). The video condition rejects driving bases and states that do not record the
+  arms (agibot g2, airoa). Audit and per-root plan: `experiments/production/SOURCE-FAULTS.md`.
+  Single-frame spikes stay flagged, not removed (user, 2026-11-24).
+- **Not faults** (never removed): an arm parked while the base drives (airoa, agibot g2 carts), umi-single's windowed
   `no fit`, sync flags from an idle arm's wrist view, the hiw-500 head check.
 - **Removal** is the priors' `exclude` with `export_only` (the produce shard map is kept, a
   post-only re-export applies it) and its `reasons` `{class: [episodes]}`.

@@ -23,6 +23,7 @@ files the export no longer names; `jupiter/hf/push.py` deletes them."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -502,6 +503,36 @@ def check_layout(dest: Path, info: JsonObject, cut_files: set[str]) -> JsonObjec
     }
 
 
+# The root files r4r writes (`owned`) and those of them a push may delete (`deletable`):
+# everything else under a root (other teams' sidecars such as `embeddings/`, the card, the
+# delivered `provenance.json`) is never written or deleted by r4r
+_DELETABLE = (
+    re.compile(r"^data/chunk-\d+/file-\d+\.parquet$"),
+    re.compile(r"^videos/[^/]+/chunk-\d+/file-\d+\.mp4$"),
+    re.compile(r"^meta/episodes/chunk-\d+/file-\d+\.parquet$"),
+)
+_OWNED = (
+    *_DELETABLE,
+    re.compile(r"^meta/(info|stats|robot)\.json$"),
+    re.compile(r"^meta/r4r_removed_episodes\.parquet$"),
+    re.compile(r"^meta/robot/.+"),
+    re.compile(r"^meta/r4r_source/.+"),
+)
+
+
+def owned(relative: str) -> bool:
+    """Whether a push may write the root file `relative` (module doc)."""
+
+    return any(p.match(relative) for p in _OWNED)
+
+
+def deletable(relative: str) -> bool:
+    """Whether a push may delete the root file `relative`: a data, video or `meta/episodes`
+    file of the LeRobot layout, never another team's file (`embeddings/`...)."""
+
+    return any(p.match(relative) for p in _DELETABLE)
+
+
 def stale_paths(delivered: Path, dest: Path, info: JsonObject) -> list[str]:
     """The delivered root's data, video and `meta/episodes` files the export no longer names
     (relative paths): what the Hub copy must delete."""
@@ -514,4 +545,5 @@ def stale_paths(delivered: Path, dest: Path, info: JsonObject) -> list[str]:
     old_meta = {
         str(p.relative_to(delivered)) for p in (delivered / "meta" / "episodes").glob("*/*.parquet")
     }
-    return sorted((old_data - data) | (old_videos - videos) | (old_meta - meta))
+    return sorted(p for p in (old_data - data) | (old_videos - videos) | (old_meta - meta)
+                  if deletable(p))  # fmt: skip

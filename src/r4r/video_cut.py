@@ -244,22 +244,34 @@ def _psnr(a: np.ndarray, b: np.ndarray) -> float:
     return math.inf if mse == 0 else 10 * math.log10(255.0**2 / mse)
 
 
-def _samples(source: Path, ranges: list[tuple[int, int]]) -> dict[int, np.ndarray]:
-    """The source's first, middle and last frame of every kept range, by written index."""
+def _samples(
+    source: Path, ranges: list[tuple[int, int]]
+) -> tuple[dict[int, np.ndarray], list[int]]:
+    """The source's first, middle and last frame of every kept range, by written index, and per
+    range its frames the decoder flags corrupt (a broken source stream: abc-640x480 file-741
+    decodes to garbage after a removed episode). A range with a corrupt frame gives no sample:
+    its copy or re-encode is as broken as the source, which is a source fault, not the cut's."""
 
-    wanted: dict[int, int] = {}  # source index -> written index
+    wanted: dict[int, tuple[int, int]] = {}  # source index -> (range, written index)
     written = 0
-    for a, b in ranges:
+    for k, (a, b) in enumerate(ranges):
         for i in {a, (a + b - 1) // 2, b - 1}:
-            wanted[i] = written + i - a
+            wanted[i] = (k, written + i - a)
         written += b - a
-    samples = {}
+    samples: dict[int, tuple[int, np.ndarray]] = {}
+    corrupt = [0] * len(ranges)
+    k = 0
     for index, frame in enumerate(decoded(source)):
-        if index in wanted:
-            samples[wanted[index]] = frame.to_ndarray(format="rgb24")  # type: ignore[attr-defined]
-        if index >= max(wanted):
+        while k < len(ranges) and index >= ranges[k][1]:
+            k += 1
+        if k == len(ranges):
             break
-    return samples
+        if index >= ranges[k][0] and frame.is_corrupt:  # type: ignore[attr-defined]
+            corrupt[k] += 1
+        if index in wanted:
+            r, at = wanted[index]
+            samples[at] = (r, frame.to_ndarray(format="rgb24"))  # type: ignore[attr-defined]
+    return {at: a for at, (r, a) in samples.items() if not corrupt[r]}, corrupt
 
 
 def verify(
@@ -275,7 +287,7 @@ def verify(
     drift = float(np.abs(times - np.arange(total) / fps).max(initial=0.0))
     if drift > 0.25 / fps:
         raise ValueError(f"{target.name}: frame times off the 1/fps grid by {drift:.4f} s")
-    samples = _samples(source, ranges)
+    samples, corrupt = _samples(source, ranges)
     worst, count = math.inf, 0
     for index, frame in enumerate(decoded(target)):
         count += 1
@@ -287,7 +299,7 @@ def verify(
         raise ValueError(f"{target.name}: copied frames differ from the source ({worst:.1f} dB)")
     if worst < MIN_PSNR:
         raise QualityError(f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)")
-    return {"frames": float(total), "psnr_min": worst, "drift_s": drift}
+    return {"frames": float(total), "psnr_min": worst, "drift_s": drift, "corrupt": corrupt}
 
 
 def cut(
@@ -315,6 +327,10 @@ def cut(
                 if attempt == REENCODE_ATTEMPTS - 1:
                     raise
     partial.replace(target)
+    corrupt = check.pop("corrupt")
+    check["source_corrupt"] = {
+        str(s.episode): n for s, n in zip(segments, corrupt, strict=True) if n
+    }
     timeline, at = {}, 0
     for s in segments:
         timeline[s.episode] = (at / fps, (at + s.length) / fps)

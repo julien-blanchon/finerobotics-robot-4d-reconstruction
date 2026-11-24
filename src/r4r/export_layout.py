@@ -43,7 +43,7 @@ PARTS = ".parts"
 VIDEO_PARTS = "videos"
 LAYOUT = "data-layout.json"
 EXPORTED = "exported"  # `.parts/exported/data/`: the files `export files` wrote, while relaid out
-DATA_MARGIN = 0.98  # of the limit, for the parquet footer
+DATA_MARGIN = 0.95  # of the limit: a cut file's own footer and page index
 TIMESTAMP_TOLERANCE = 1e-4  # s, between consecutive episodes of a video file
 
 
@@ -254,7 +254,12 @@ def data_layout(base: Path, sources: list[str], info: JsonObject) -> list[Piece]
     out, g = [], 0
     for source in sources:
         sizes, episodes = _row_groups(base / source)
-        cuts, total = [0], 0
+        # the file's bytes per compressed column byte (page headers, indexes, footer): the
+        # column chunks alone undercount a file by ~1 % (r1-lite file-040: 105,551,333 bytes
+        # written for a 100 MiB target)
+        scale = (base / source).stat().st_size / max(sum(sizes), 1)
+        sizes = [size * max(scale, 1.0) for size in sizes]
+        cuts, total = [0], 0.0
         for k, size in enumerate(sizes):
             if total and total + size > limit:
                 cuts.append(k)

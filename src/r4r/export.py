@@ -835,6 +835,10 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         "videos_stream_copied": sum(v.get("method") == "copy" for v in cut_parts),
         "videos_reencoded": sum(v.get("method") == "reencode" for v in cut_parts),
         "videos_dropped": sum(bool(v["dropped"]) for v in cut_parts),
+        # kept episodes whose delivered video decodes corrupt (a source fault to remove)
+        "source_corrupt_episodes": sorted(
+            {int(e) for v in cut_parts for e in v.get("source_corrupt", {})}
+        ),
     }
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")

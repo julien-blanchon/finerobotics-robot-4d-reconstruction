@@ -296,14 +296,6 @@
       "null"
      ],
      "description": "URDF link attached to `world` by a floating joint; null: a fixed base (the feature is the identity)"
-    },
-    "frame": {
-     "type": [
-      "string",
-      "null"
-     ],
-     "minLength": 1,
-     "description": "frame group id: bases with different ids are recorded in unrelated frames (each device relative to its own start); nothing of one group may be projected or drawn into a camera of another. Cameras, effectors and links take the group of the nearest floating base above them; absent or null, and anything under no floating base (static cameras, a fixed robot): the shared group `world`"
     }
    }
   },

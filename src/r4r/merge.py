@@ -495,10 +495,7 @@ class _Model:
             "lag": self.lag,
             "joint_offsets": self.joint_offsets,
             "bases": [{"name": "base", "feature": "observation.base.pose", "link": self.base_link}]
-            + [
-                {k: d[k] for k in ("name", "feature", "link")} | ({"frame": d["frame"]} if d.get("frame") else {})
-                for d in self.devices
-            ],
+            + [{k: d[k] for k in ("name", "feature", "link")} for d in self.devices],
             "cameras": self.cameras,
             "effectors": self.effectors,
         }
@@ -628,12 +625,6 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
         ee_priors = priors
     robot = load_robot(episode.robot, bodies=body_mounts(priors))
     devices = [b for b in layout["bases"] if b["name"] != "base"]
-    # Each device's frame group (priors `floating[k].frame`, devices in the floating order)
-    frames = [f.frame for f in priors.floating]
-    devices = [
-        d | ({"frame": frames[k]} if k < len(frames) and frames[k] else {})
-        for k, d in enumerate(devices)
-    ]
     base_link = layout["bases"][0]["link"]
     bases = {d["link"]: tuple(d["chain"]) for d in devices}
     if base_link is not None:

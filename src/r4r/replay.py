@@ -281,33 +281,6 @@ def parse_urdf(text: str) -> list[Joint]:
     return ordered
 
 
-SHARED = WORLD  # the frame group of bases without `frame` (spec 'Frame groups')
-
-
-def frame_groups(robot: dict) -> dict[str, list[str]]:
-    """Frame group id → the bases in it (`bases[].frame`; absent: the shared group `world`).
-    Bodies of different groups are in unrelated frames: never drawn into each other's
-    cameras."""
-
-    out: dict[str, list[str]] = {}
-    for b in robot.get("bases") or []:
-        out.setdefault(b.get("frame") or SHARED, []).append(b["name"])
-    return out
-
-
-def link_frame(robot: dict, urdf: list[Joint], link: str) -> str:
-    """The frame group of a URDF link: that of the nearest floating base at or above it, the
-    shared group `world` when none is (a static camera, a fixed robot)."""
-
-    groups = {b["link"]: b.get("frame") or SHARED for b in robot.get("bases") or [] if b.get("link")}
-    parent = {j.child: j.parent for j in urdf}
-    seen = set()
-    while link not in groups and link in parent and link not in seen:
-        seen.add(link)
-        link = parent[link]
-    return groups.get(link, SHARED)
-
-
 def urdf_links(urdf: list[Joint]) -> list[str]:
     """Every link of a parsed URDF, parents before children (`world` included when a joint
     hangs from it)."""
@@ -1187,32 +1160,6 @@ class Replay:
         return list(self.robot.get("bases") or [])
 
     @property
-    def frames(self) -> dict[str, list[str]]:
-        """Frame group → its bases (one group, `world`, unless the bases say otherwise):
-        bodies of different groups are in unrelated frames (spec 'Frame groups')."""
-
-        out: dict[str, list[str]] = {}
-        for d in self._descriptions():
-            for group, names in frame_groups(d).items():
-                out.setdefault(group, [])
-                out[group] += [n for n in names if n not in out[group]]
-        return out
-
-    def frame_of(self, index: int, name: str) -> str:
-        """The frame group of a URDF link, a camera or an end effector in one episode."""
-
-        robot, urdf = self.description(index)
-        if name in (robot.get("cameras") or {}):
-            link = self.episodes[index].get(f"r4r/camera/{name}/link") or WORLD
-        elif name in (robot.get("effectors") or {}):
-            link = robot["effectors"][name]["link"]
-        elif name in self.frames:
-            return name
-        else:
-            link = name
-        return link_frame(robot, urdf, link)
-
-    @property
     def joints(self) -> list[str]:
         """The URDF joints the joint map drives (top-level robot), in `r4r/joint_offsets`
         order."""
@@ -1391,29 +1338,13 @@ class Replay:
         }
 
     def project(
-        self,
-        index: int,
-        cam: str,
-        points: np.ndarray,
-        *,
-        frame: str | None = None,
-        depth: bool = False,
+        self, index: int, cam: str, points: np.ndarray, *, depth: bool = False
     ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """Pixels `[T, N, 2]` of points in the episode frame (`[N, 3]` fixed, or `[T, N, 3]` /
         `[T, 3]` per frame, e.g. from `point`) in camera `cam`'s video, through its lens
         (pinhole radial or fisheye). NaN behind the camera or where it is not calibrated.
-        With `depth`, also the camera-frame z `[T, N]`.
+        With `depth`, also the camera-frame z `[T, N]`."""
 
-        `frame`: what the points are attached to (a URDF link, an end effector, a camera or a
-        frame group id). Required when the dataset has several frame groups (spec 'Frame
-        groups'): points of another group than the camera's are NaN, never drawn."""
-
-        groups = self.frames
-        if frame is None and len(groups) > 1:
-            raise ValueError(
-                f"several frame groups {sorted(groups)}: say which the points belong to (frame=)"
-            )
-        foreign = frame is not None and self.frame_of(index, frame) != self.frame_of(index, cam)
         c = self.camera(index, cam)
         count = len(c["matrix"])
         p = np.asarray(points, np.float64)
@@ -1425,8 +1356,6 @@ class Replay:
         inverse[~np.isfinite(c["matrix"]).all((1, 2))] = np.nan
         local = np.einsum("tij,tnj->tni", inverse[:, :3, :3], p) + inverse[:, None, :3, 3]
         uv = project_points(local, c["intrinsics"], c["distortion"][:, None], c["lens"])
-        if foreign:  # unrelated frames: no pixel
-            uv[:], local[..., 2] = np.nan, np.nan
         return (uv, local[..., 2]) if depth else uv
 
     # ---- checking
@@ -1512,8 +1441,6 @@ def command_dump(replay: Replay, index: int, out: str, links: list[str] | None) 
 
 def command_links(replay: Replay, group: str | None) -> None:
     urdf = replay.urdf(group)
-    robot = description(replay.robot, group)
-    several = len(frame_groups(robot)) > 1
     floating = {b["link"]: b["feature"] for b in replay.bases if b.get("link")}
     mounted: dict[str, list[str]] = {}
     for cam in replay.cameras:
@@ -1523,8 +1450,6 @@ def command_links(replay: Replay, group: str | None) -> None:
     for joint in urdf:
         extra = f"  <- {floating[joint.child]}" if joint.child in floating else ""
         tags = ", ".join(mounted.get(joint.child, []))
-        if several:
-            extra += f"  frame {link_frame(robot, urdf, joint.child)}"
         print(f"{joint.child}  ({joint.kind} {joint.name} from {joint.parent}){extra}{'  [' + tags + ']' if tags else ''}")
 
 
@@ -1573,7 +1498,7 @@ def main(argv: list[str]) -> int:
     else:
         print(json.dumps({"format": replay.robot.get("format"), "embodiment": replay.robot.get("embodiment"),
                           "episodes": len(replay.episodes), "fps": replay.fps, "groups": replay.groups,
-                          "joints": replay.joints, "bases": replay.bases, "frames": replay.frames, "cameras": replay.cameras,
+                          "joints": replay.joints, "bases": replay.bases, "cameras": replay.cameras,
                           "effectors": list(replay.effectors), "links": len(replay.links)}, indent=1))
     return 0
 

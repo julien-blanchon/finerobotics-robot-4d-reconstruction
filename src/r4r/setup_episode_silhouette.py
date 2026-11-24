@@ -1205,6 +1205,7 @@ class Fitter:
         if prior.focal is None and o.focal <= 0:
             raise ValueError(f"episode_silhouette: {o.camera} needs a focal in the priors")
         self.focal = float(o.focal if o.focal > 0 else prior.focal)  # type: ignore[arg-type]
+        self.aspect = float(prior.aspect or 1.0)
         self.k = tuple(prior.distortion or ()) + (0.0,) * (4 - len(prior.distortion or ()))
         self.fisheye = prior.lens == "fisheye"
         height, width = next(c.size for c in first.cameras if c.name == o.camera)
@@ -1564,7 +1565,11 @@ class Fitter:
             # torso lands in the middle of the view): not in view
             rising = 1 + q * (3 * k1 + q * (5 * k2 + q * 7 * k3)) > 0
             front = (local[..., 2] > 0.03) & rising
-        return self.focal * local[..., :2] * scaled[..., None] + centre, front
+        # fy = fx · aspect (a non-square pixel: AgiBot G1 / A2D 512x384 cameras, aspect 1.32)
+        aspect = torch.tensor(
+            [1.0, getattr(self, "aspect", None) or 1.0], dtype=local.dtype, device=local.device
+        )
+        return self.focal * aspect * local[..., :2] * scaled[..., None] + centre, front
 
 
 def calibrated_poses(root: Path, camera: str, cap: int) -> list[tuple[np.ndarray, np.ndarray]]:

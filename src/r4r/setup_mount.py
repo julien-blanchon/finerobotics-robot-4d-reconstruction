@@ -380,6 +380,7 @@ class MountFitter:
             raise ValueError(f"episode_mount: {o.camera} needs a focal and a link in the priors")
         self.link = self.robot.body_names.index(prior.link)
         self.focal = float(prior.focal)
+        self.aspect = float(prior.aspect or 1.0)
         self.k = tuple(prior.distortion or ()) + (0.0,) * (4 - len(prior.distortion or ()))
         self.fisheye = prior.lens == "fisheye"
         height, width = next(c.size for c in first.cameras if c.name == o.camera)

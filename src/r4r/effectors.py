@@ -205,6 +205,21 @@ PRESETS: dict[str, EffectorPrior] = {
         ),
         closed=-0.0084,
     ),
+    # AgiBot G2 swift picker (Genie Sim's `G2_90d`, r4r's `G2_swiftpicker_sim`): a parallelogram
+    # linkage per jaw (`*_outer_joint1` driven, the rest mimic), jaws along the base's x; TCP the
+    # description's centre link (0.178 m along the base's z); pads on the fingers' (`*_support`)
+    # inner faces near the tips, 0.0896 m apart at q = 0, touching at the -0.91 rad limit
+    "swiftpicker_g2": EffectorPrior(
+        type="parallel",
+        body="gripper_[lr]_base_link$",
+        position=(0.0, 0.0, 0.178),
+        orientation=_orientation((0, -1, 0), (1, 0, 0), (0, 0, 1)),
+        pads=(
+            RobotPoint("left_support_link$", (-0.0257, 0.0485, 0.0)),
+            RobotPoint("right_support_link$", (-0.0257, 0.0485, 0.0)),
+        ),
+        closed=0.0,
+    ),
     # Toyota HSR: fingers rotate about the palm's x and close along its y; fingertip frames
     # (`hand_*_finger_tip_frame`, on the pads' inner edge) 4.4 mm apart at q = 0 (closed),
     # 0.137 m at the 1.24 rad limit; TCP between the closed fingertips, 0.093 m along z. The
@@ -356,6 +371,7 @@ PARENTS = {"galaxea_r1_pro": "arm_link7$", "galaxea_r1_lite": "arm_link6$"}
 # (on link7 / the end link, or on the wrist spacer of r4r's corrected real-unit descriptions)
 PARENTS |= {"omnipicker": "(arm_[lr]_link7|gripper_[lr]_flange_link)$"}
 PARENTS |= {"omnipicker_g2": "arm_[lr]_end(_spacer)?_link$"}
+PARENTS |= {"swiftpicker_g2": "arm_[lr]_end_link$"}
 
 # A body name on the left or right side (`left_…`, `…_l_…`, `L_…`, `ee_right`)
 SIDES = (("left", re.compile(r"(^|_)(left|l)(_|$)", re.IGNORECASE)),)

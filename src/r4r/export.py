@@ -850,6 +850,14 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         "source_corrupt_episodes": sorted(
             {int(e) for v in cut_parts for e in v.get("source_corrupt", {})}
         ),
+        # re-encodes accepted at the byte budget under the floor rule (video_cut module doc):
+        # each file's worst and median sampled PSNR, for the audit (coordinator 2026-11-24)
+        "videos_at_budget": [
+            {"path": v.get("path"), "psnr_min": round(float(v["psnr_min"]), 2),
+             "psnr_median": round(float(v["psnr_median"]), 2)}
+            for v in cut_parts
+            if (v.get("settings") or {}).get("at_budget") and "psnr_min" in v
+        ],
     }
     from r4r.data.priors import load_priors
 

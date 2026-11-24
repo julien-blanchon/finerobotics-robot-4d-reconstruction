@@ -865,6 +865,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     # the delivered meta files this export changes, as delivered: a later run reads this
     # export as its source (`r4r.source_view`)
     source_files(root, dest)
+    _sidecars(root, dest, numbers)
     cut_files = {v["path"] for v in cut_parts if not v["dropped"]}
     layout = export_layout.check_layout(dest, state.info, cut_files)
     stale = export_layout.stale_paths(root, dest, state.info)
@@ -896,6 +897,38 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     (parts_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary), flush=True)
     return summary
+
+
+def _sidecars(root: Path, dest: Path, numbers: Renumbering) -> None:
+    """Other teams' sidecars on main (`r4r.sidecars`: SigLIP2 `embeddings/`) renumbered with
+    the episodes, the removed ones' rows dropped, into `dest` and listed in
+    `.parts/sidecars.json` for the push; only for an export read from main (a view), whose
+    published numbers the sidecars use, and only when a number changes."""
+
+    from r4r import sidecars
+    from r4r.source_view import MARKER, is_view
+
+    if not is_view(root):
+        return
+    main = Path(json.loads((root / MARKER).read_text())["main"])
+    if not sidecars.sidecar_files(main):
+        return
+    table = pa.concat_tables(
+        [
+            pq.read_table(p, columns=["episode_index", "r4r/source_episode_index"])
+            for p in sorted((main / "meta" / "episodes").glob("*/*.parquet"))
+        ]  # fmt: skip
+    )
+    published = table["episode_index"].to_numpy().astype(np.int64)
+    delivered = table["r4r/source_episode_index"].to_numpy().astype(np.int64)
+    kept = np.array([not numbers.is_excluded(int(d)) for d in delivered], bool)
+    new = np.array([numbers.episode(int(d)) for d in delivered[kept]], np.int64)
+    old = published[kept]
+    order = np.argsort(old)
+    if len(old) == len(published) and np.array_equal(old[order], new[order]):
+        return  # nothing renumbered: the sidecars on main stay valid as they are
+    written = sidecars.remap_tree(main, dest, old[order], new[order])
+    (dest / sidecars.LIST).write_text(json.dumps(written) + "\n")
 
 
 def _removed(root: Path, dest: Path, numbers: Renumbering, notes: str) -> JsonObject:

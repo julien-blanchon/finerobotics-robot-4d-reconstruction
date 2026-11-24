@@ -105,6 +105,9 @@ class Options:
     free_body: str = ""
     # The focal held for the fits when the priors give none (see `r4r silhouette --focal`)
     focal: float = 0.0
+    # Seedless starts all around the robot (`r4r silhouette --grid`; 0: the priors' and
+    # neighbour setups' cameras): a camera re-placed freely with no calibrated setup (HABIT exo_view)
+    grid: int = 0
     # Frames masked per episode (`SilhouetteConfig.kept`; the fit uses every masked frame)
     kept: int = 3
     gate: Gate = Gate()
@@ -248,7 +251,7 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
         return
     base = Silhouette(
         context.dataset, camera, stations=tuple(names), samples=o.samples, held=o.held,
-        seeds=o.seeds, mirror=o.mirror, free_body=o.free_body, focal=o.focal,
+        seeds=o.seeds, mirror=o.mirror, free_body=o.free_body, focal=o.focal, grid=o.grid,
         scatter_px=o.gate.pass_scatter_px, masks=masks, retry=True,
     )  # fmt: skip
     first = work / "first.jsonl"

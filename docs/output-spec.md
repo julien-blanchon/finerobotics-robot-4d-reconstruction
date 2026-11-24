@@ -8,12 +8,17 @@ columns of `meta/episodes/chunk-*/file-*.parquet`**, **per-dataset values are in
 and its kinematics), and `meta/stats.json` covers every new feature. There is no side file.
 
 From the published dataset alone (`observation.state`, the episodes table, `meta/robot.json`, the
-URDF) anyone can replay r4r's forward kinematics exactly: `meta/robot/replay.py` (numpy only, a
-copy of `src/r4r/replay.py`) reproduces every camera, end-effector, fingertip and gripper value
+URDF) anyone can replay r4r's forward kinematics exactly: `meta/robot/replay.py` (one standalone
+file, numpy and pyarrow only, a `uv run` script; a copy of `src/r4r/replay.py`, section 'Replaying
+it') reproduces every camera, end-effector, fingertip and gripper value
 to float32 rounding: within max(1e-6, 2.4e-7 × |x|) of each stored value x (m or the value's
 unit; a position by its norm, so ≤ 1e-6 m within ~4 m of the origin, a couple of float32 ULPs
 beyond) and ≤ 1e-6 rad. The export replays every written file within that and refuses (NaN,
 reason in `r4r/error`) an episode that does not.
+
+`meta/robot/schema.json` (a copy of `src/r4r/schema.json`, also `docs/r4r-schema.json`) is the
+format's JSON Schema: `meta/robot.json`, the `meta/info.json` features r4r adds (`$defs/features`)
+and a `meta/episodes` row (`$defs/episode`). Section 'Compatibility' says how the format may change.
 
 Code: `src/r4r/output.py` (columns), `src/r4r/effectors.py` (end effectors),
 `src/r4r/merge.py` (`r4r merge`: the export), `src/r4r/describe.py` (URDF),
@@ -252,7 +257,8 @@ meta/robot.json              kinematics (below)
 meta/robot/<name>.urdf       r4r's corrected description: every link, joint, mimic and visual
 meta/robot/<name>.<group>.urdf  one per priors group with its own description
 meta/robot/assets/…          its meshes (as the URDF references them)
-meta/robot/replay.py         the replayer (numpy only)
+meta/robot/replay.py         the replayer (numpy + pyarrow; a uv inline script)
+meta/robot/schema.json       the format's JSON Schema
 meta/robot/source/…          the delivered robot.json (and the MJCF r4r compiled, when the
                              corrected description is an MJCF)
 ```
@@ -297,7 +303,11 @@ referenced relative to the URDF.
   its samples (`replay.resampled`: a sample is a frame where the value changes, at that frame;
   a gap over `1.5 · period` gets a sample `period` frames before the next change holding the
   old value; monotone cubic (PCHIP) between samples, held after the last). The delivered
-  column is not changed. Joints not listed stay at 0; URDF
+  column is not changed. Two optional steps sit between the map and `play` (absent or null:
+  skipped): `squeeze` `{feature, index, gap, offset}`, a force-controlled gripper past contact
+  (Toyota HSR): where the command (that column, mapped the same way) exceeds `q` by more than
+  `gap`, `q ← min(q + offset, command)`; then `knots` `[[x, q], ...]`, a piecewise-linear curve
+  applied to `q`. Joints not listed stay at 0; URDF
   `mimic` joints follow their source (`q = multiplier · q_src + offset`, after offsets).
 - **`lag`**: dataset values (the per-episode effective values are in `meta/episodes`).
   `joint_time_offsets`: a regular expression over joint names (full match) → frames added to
@@ -341,16 +351,73 @@ For episode `e` with `T` frames, raw state `x` (`observation.state`, its own row
    `link_from_ee`, `p_a`, `p_b` the pad points. Aperture: the gripper, or
    `‖p_thumb − p_index‖`.
 
+## Replaying it (`meta/robot/replay.py`)
+
+One file per dataset, a copy of `src/r4r/replay.py`: a PEP 723 script (`# /// script`,
+dependencies `numpy`, `pyarrow`), so `uv run meta/robot/replay.py ...` installs them on the fly,
+and an importable module. It reads a local root or a Hub dataset (`org/name` plus the root's
+path, `hf://datasets/org/name/<path>`, or a Hub URL), the latter by HTTP range requests pinned
+to one commit: the metadata files, the footers, and one request per row group it needs (about
+20 requests per checked root; `HF_TOKEN` or huggingface_hub's stored token for private repos).
+
 ```bash
-python meta/robot/replay.py /path/to/dataset --episodes 0 1 2      # max error per feature
+uv run meta/robot/replay.py check                         # this dataset (3 episodes from the Hub, all locally)
+uv run meta/robot/replay.py check . --episodes 0 1 2      # max error per feature, exit 1 past the tolerance
+uv run meta/robot/replay.py check finerobotics/abc-130k --subpath datasets/abc-640x480 --sample 5
+uv run meta/robot/replay.py dump . 0 --out ep0.npz        # every value, joint and link of episode 0 (.npz or .json)
+uv run meta/robot/replay.py links .                       # the URDF tree, floating bases, effector links
+uv run meta/robot/replay.py info .                        # cameras, effectors, bases, joints, groups
+python meta/robot/replay.py . --episodes 0                # the r4r/1 form (= check), still accepted
 ```
 
 ```python
-from replay import Replay           # meta/robot/replay.py, numpy + pyarrow only
-r = Replay("/path/to/dataset")
-values = r.episode(0)               # {"observation.camera.top.pose": [T, 7], ...}
-q = r.joint_positions(0)            # [T, J] URDF joint values (the old `state_aligned`)
+from replay import Replay                     # meta/robot/replay.py
+r = Replay("/path/to/dataset")                # or Replay("finerobotics/abc-130k", "datasets/abc-640x480")
+r.cameras, r.effectors, r.links, r.joints, r.groups
+r.episode(0)               # every r4r per-frame feature: replayed (FK) + stored (intrinsics, bases)
+r.replayed(0)              # only the FK values: camera / ee poses, gripper, aperture, fingertips
+r.stored(0)                # the published columns as stored
+r.joint_positions(0)       # {joint: [T]}: map, lag, offsets, mimic (the old `state_aligned`)
+r.link_pose(0, "left_link6")               # [T, 7] in the episode frame (matrix=True: [T, 4, 4])
+r.link_poses(0)                            # every link
+r.point(0, "left_link6", [0, 0, 0.12])     # a custom tracked point [T, 3] ([N, 3] offsets: [T, N, 3])
+r.camera(0, "top")         # pose, matrix, intrinsics, distortion, lens, width, height, link
+r.project(0, "top", r.point(0, "left_link6", [0, 0, 0.12]))   # pixels [T, N, 2], NaN behind
+r.compare(0)               # per feature: m, rad, excess (/ tolerance), filled (see 'Compatibility')
 ```
+
+`project` uses the lens model of section 'Per-frame features': `p = f · d(s) · (x, y)/r + c`,
+`d(s) = s (1 + k1 s² + k2 s⁴ + k3 s⁶ + k4 s⁸)`, `s = r/z` (pinhole, `k4 = 0`) or
+`s = atan2(r, z)` (fisheye), pixel centres at integers (`r4r.geometry.camera.project`, to 1e-9 px
+in `tests/test_replay_api.py`).
+
+## Compatibility
+
+`format` names the meaning of the published values. **`r4r/1` grows only additively**: new
+optional `meta/robot.json` keys, joint-map steps, `meta/episodes` columns and features, each
+absent or null meaning "not used" (a reader ignores keys it does not know), and **a value an
+earlier writer left NaN (unknown) may be given by a later one; a finite value never changes
+meaning**. A change to a finite value's meaning, or a new required key, is a new format
+(`r4r/2`), and the replayer then reads both. The replayer in a dataset is always the newest
+`r4r/1` one; it reproduces every `r4r/1` dataset.
+
+What `r4r/1` gained since 2026-11-19 (all optional, so older datasets replay unchanged):
+`groups` (2026-11-19), `r4r/camera/<cam>/link_turns` (11-20), the joint map's `period` (11-20),
+`squeeze` and `knots` (11-22), `r4r/joint/<joint>/origin` overrides, and the delivered features
+`r4r/gripper.state` / `r4r/finger.angle` used through the ordinary joint map. Two NaN
+refinements:
+
+| since | value | before (stored NaN) | now |
+|---|---|---|---|
+| 2026-11-21 (`8d15c60c`) | every pose of an episode whose mobile base motion is unknown (`observation.base.pose` NaN in every frame) | NaN | in the base frame of each frame (base at the identity) |
+| 2026-11-24 (`7d38e190`) | a parallel gripper's `gripper` / `aperture` on a frame where its device's tracking is lost | NaN | the opening with the device at its origin |
+
+`compare` / `check` count a frame where the dataset stores NaN and the replay a value as
+`filled`, not as an error, only in these two cases; any other NaN mismatch is an error. Five
+replayer versions were published between 2026-11-19 and 11-24 (sha256 prefixes `5c1a845f29`,
+`f00e0437e3`, `23a8353966`, `660e8c1312`, `e4a1883030`); they differ only by the additions and
+refinements above, and every pushed root was re-checked with the current one (section 'Checked on',
+2026-11-24).
 
 ## End effectors
 
@@ -614,6 +681,18 @@ export's gate). The exports were deleted after the check.
 | dexmimicgen/transport | ok | 343 686 | 7.88e-08 | 1.1e-07 / 1.2e-07 |  |
 | lingyu/fold_socks | ok | 50 111 | 9.42e-08 | 4.5e-08 / 1.4e-07 |  |
 | soft-yubi-100h/mid-train--tea_red | ok | 12 24 | 8.43e-08 | 7.6e-08 / 1.8e-07 |  |
+
+### Every pushed root with the unified replayer (2026-11-24)
+
+Before the re-ship, the new `replay.py` ran on all 155 roots on the Hub that carried a
+`meta/robot/replay.py` (153 production roots, `handson`, the private abc-848x480 trial), read
+remotely (range requests, about 30 per root, 4,644 in all): `meta/robot.json` validated
+against `schema.json`, as did the r4r features of `meta/info.json` and the sampled
+`meta/episodes` rows; then two episodes per root (spread over the dataset, failed ones skipped,
+309 episodes) were replayed against the stored values. **155 of 155 exact**: largest ratio to
+the tolerance 0.25, largest difference 5.4e-7 m (GR00T r1-pro, far from the origin) and 1.1e-7
+rad. No sampled frame needed the 'Compatibility' NaN fill; `tests/test_replay_api.py` covers it.
+The roots had shipped five replayer versions; the copies they carry now are the current one.
 
 **Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300

@@ -1,0 +1,924 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:r4r:robot-description:1",
+ "title": "r4r/1 robot description (meta/robot.json)",
+ "description": "A robot in a LeRobot v3 dataset: a URDF driven by joint-state features through a joint map, floating bases given per frame, cameras and end effectors rigid on links with per-episode placements in meta/episodes (`$defs/episode`), and the per-frame values that forward kinematics gives (`$defs/features`). Compatibility: readers ignore unknown keys; r4r/1 only grows by optional keys and columns, and a later writer may give a value an earlier one left NaN, never change a finite one (docs/output-spec.md 'Compatibility').",
+ "type": "object",
+ "required": [
+  "format",
+  "urdf",
+  "joints",
+  "bases",
+  "cameras",
+  "effectors"
+ ],
+ "properties": {
+  "format": {
+   "type": "string",
+   "pattern": "^r4r/1$"
+  },
+  "embodiment": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "up_axis": {
+   "enum": [
+    "x",
+    "y",
+    "z"
+   ]
+  },
+  "urdf": {
+   "type": "string",
+   "pattern": "\\.urdf$",
+   "description": "path relative to meta/"
+  },
+  "source_description": {
+   "type": "string"
+  },
+  "joints": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/joint"
+   }
+  },
+  "lag": {
+   "$ref": "#/$defs/lag"
+  },
+  "joint_offsets": {
+   "type": "object",
+   "additionalProperties": {
+    "type": [
+     "number",
+     "null"
+    ]
+   }
+  },
+  "bases": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/base"
+   }
+  },
+  "cameras": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/camera"
+   }
+  },
+  "effectors": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/effector"
+   }
+  },
+  "groups": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/description"
+   },
+   "description": "a dataset mixing robots: per group the description keys, replacing the top level for the episodes whose r4r/group names it"
+  }
+ },
+ "$defs": {
+  "pose": {
+   "description": "x y z qx qy qz qw: the transform from the entity's frame to its parent frame (m; unit quaternion, qw >= 0)",
+   "type": "array",
+   "minItems": 7,
+   "maxItems": 7,
+   "items": {
+    "type": [
+     "number",
+     "null"
+    ]
+   }
+  },
+  "point": {
+   "type": "object",
+   "required": [
+    "link",
+    "offset"
+   ],
+   "properties": {
+    "link": {
+     "type": "string",
+     "description": "URDF link the point is rigid on"
+    },
+    "offset": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "the point in the link frame (m)"
+    }
+   }
+  },
+  "joint": {
+   "type": "object",
+   "required": [
+    "joint",
+    "feature"
+   ],
+   "description": "q = sign*x, or with a range q = to0 + (sign*x - from0)(to1 - to0)/(from1 - from0); then squeeze, knots, play, clip (in this order); x is column `index` of `feature` at row clamp(t + state_shift), resampled first when `period` is set.",
+   "properties": {
+    "joint": {
+     "type": "string",
+     "description": "URDF joint name"
+    },
+    "feature": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "per-frame feature holding the raw value (observation.state, observation.joints.<name>, r4r/<name>); null: a joint only offset"
+    },
+    "index": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "sign": {
+     "type": "number",
+     "default": 1.0
+    },
+    "from": {
+     "oneOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "raw range [s0, s1]"
+    },
+    "to": {
+     "oneOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "joint range [t0, t1] (rad or m)"
+    },
+    "clip": {
+     "oneOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "play": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "description": "backlash (rad or m): the joint follows once more than play/2 away"
+    },
+    "period": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "exclusiveMinimum": 0,
+     "description": "frames: a low-rate column repeated at the video rate, interpolated between its samples (monotone cubic)"
+    },
+    "squeeze": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "required": [
+      "feature",
+      "index",
+      "gap",
+      "offset"
+     ],
+     "description": "a force-controlled gripper past contact: where command - q > gap, q = min(q + offset, command); command mapped like the joint",
+     "properties": {
+      "feature": {
+       "type": "string"
+      },
+      "index": {
+       "type": "integer"
+      },
+      "gap": {
+       "type": "number"
+      },
+      "offset": {
+       "type": "number"
+      }
+     }
+    },
+    "knots": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "description": "piecewise-linear curve [[x, q], ...] applied after the map"
+    }
+   }
+  },
+  "lag": {
+   "type": "object",
+   "properties": {
+    "state_shift": {
+     "type": "integer",
+     "description": "whole frames (dataset value)"
+    },
+    "time_offset": {
+     "type": "number",
+     "description": "frames (dataset value)"
+    },
+    "joint_time_offsets": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "number"
+     },
+     "description": "regular expression over joint names (full match) -> frames added to time_offset"
+    }
+   }
+  },
+  "base": {
+   "type": "object",
+   "required": [
+    "name",
+    "feature",
+    "link"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "`base` for the robot's base, else a device name (a handheld gripper)"
+    },
+    "feature": {
+     "type": "string",
+     "pattern": "^observation\\.base(\\.[^.]+)?\\.pose$"
+    },
+    "link": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "URDF link attached to `world` by a floating joint; null: a fixed base (the feature is the identity)"
+    }
+   }
+  },
+  "camera": {
+   "type": "object",
+   "required": [
+    "video",
+    "lens"
+   ],
+   "properties": {
+    "video": {
+     "type": "string",
+     "description": "video feature key (observation.images.<cam>)"
+    },
+    "lens": {
+     "enum": [
+      "pinhole",
+      "fisheye"
+     ]
+    },
+    "mount": {
+     "type": "string",
+     "description": "static | moving | dynamic | per station"
+    }
+   }
+  },
+  "effector": {
+   "type": "object",
+   "required": [
+    "type",
+    "link",
+    "link_from_ee"
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "parallel",
+      "multi_finger",
+      "dexterous",
+      "suction",
+      "tool",
+      "none"
+     ]
+    },
+    "preset": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "link": {
+     "type": "string"
+    },
+    "link_from_ee": {
+     "description": "the dataset's ee frame in its link's frame (z approach, y closing); the per-episode one is r4r/ee/<arm>/link_from_ee",
+     "type": "array",
+     "minItems": 7,
+     "maxItems": 7,
+     "items": {
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "pads": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/point"
+     },
+     "maxItems": 2,
+     "description": "two jaw pads: gripper = max((p_a - p_b) . y_ee - closed, 0)"
+    },
+    "closed": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "fingertips": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/point"
+     }
+    },
+    "aperture": {
+     "enum": [
+      "gripper",
+      "thumb-index",
+      null
+     ]
+    },
+    "opening_source": {
+     "enum": [
+      "measured",
+      "command",
+      null
+     ]
+    },
+    "actuation": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "a copied actuation feature"
+    }
+   }
+  },
+  "description": {
+   "type": "object",
+   "properties": {
+    "urdf": {
+     "type": "string",
+     "pattern": "\\.urdf$",
+     "description": "path relative to meta/"
+    },
+    "source_description": {
+     "type": "string"
+    },
+    "joints": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/joint"
+     }
+    },
+    "lag": {
+     "$ref": "#/$defs/lag"
+    },
+    "joint_offsets": {
+     "type": "object",
+     "additionalProperties": {
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "bases": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/base"
+     }
+    },
+    "cameras": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/camera"
+     }
+    },
+    "effectors": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/effector"
+     }
+    }
+   }
+  },
+  "features": {
+   "type": "object",
+   "description": "meta/info.json `features` entries r4r adds (per-frame data parquet columns, float32, NaN = unknown)",
+   "patternProperties": {
+    "^observation\\.camera\\.[^.]+\\.pose$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "camera pose (OpenCV axes) in the episode frame",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        7
+       ]
+      },
+      "names": {
+       "const": [
+        "x",
+        "y",
+        "z",
+        "qx",
+        "qy",
+        "qz",
+        "qw"
+       ]
+      }
+     }
+    },
+    "^observation\\.camera\\.[^.]+\\.intrinsics$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "pixels of the delivered video",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        4
+       ]
+      },
+      "names": {
+       "const": [
+        "fx",
+        "fy",
+        "cx",
+        "cy"
+       ]
+      }
+     }
+    },
+    "^observation\\.camera\\.[^.]+\\.distortion$": {
+     "anyOf": [
+      {
+       "type": "object",
+       "required": [
+        "dtype",
+        "shape"
+       ],
+       "description": "pinhole: OpenCV radial",
+       "properties": {
+        "dtype": {
+         "const": "float32"
+        },
+        "shape": {
+         "const": [
+          4
+         ]
+        },
+        "names": {
+         "const": [
+          "k1",
+          "k2",
+          "k3",
+          "zero"
+         ]
+        }
+       }
+      },
+      {
+       "type": "object",
+       "required": [
+        "dtype",
+        "shape"
+       ],
+       "description": "fisheye: OpenCV fisheye (Kannala-Brandt)",
+       "properties": {
+        "dtype": {
+         "const": "float32"
+        },
+        "shape": {
+         "const": [
+          4
+         ]
+        },
+        "names": {
+         "const": [
+          "k1",
+          "k2",
+          "k3",
+          "k4"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "^observation\\.ee\\.[^.]+\\.pose$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "end-effector frame in the episode frame",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        7
+       ]
+      },
+      "names": {
+       "const": [
+        "x",
+        "y",
+        "z",
+        "qx",
+        "qy",
+        "qz",
+        "qw"
+       ]
+      }
+     }
+    },
+    "^observation\\.ee\\.[^.]+\\.gripper$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "two-jaw opening (m)",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        1
+       ]
+      }
+     }
+    },
+    "^observation\\.ee\\.[^.]+\\.aperture$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "jaw opening or thumb-index distance (m)",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        1
+       ]
+      }
+     }
+    },
+    "^observation\\.ee\\.[^.]+\\.actuation$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "copied actuation",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        1
+       ]
+      }
+     }
+    },
+    "^observation\\.ee\\.[^.]+\\.fingertips$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "type": "array",
+       "prefixItems": [
+        {
+         "type": "integer",
+         "minimum": 1
+        },
+        {
+         "const": 3
+        }
+       ],
+       "minItems": 2,
+       "maxItems": 2
+      }
+     }
+    },
+    "^observation\\.base(\\.[^.]+)?\\.pose$": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "floating base pose in the episode frame",
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      },
+      "shape": {
+       "const": [
+        7
+       ]
+      },
+      "names": {
+       "const": [
+        "x",
+        "y",
+        "z",
+        "qx",
+        "qy",
+        "qz",
+        "qw"
+       ]
+      }
+     }
+    },
+    "^observation\\.joints\\.[^.]+": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "properties": {
+      "dtype": {
+       "const": "float32"
+      }
+     },
+     "description": "joint states the delivery lacks (IK, upstream records)"
+    },
+    "^r4r/": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape"
+     ],
+     "description": "values r4r computes from a delivered column (r4r/gripper.state, r4r/finger.angle)"
+    }
+   }
+  },
+  "episode": {
+   "type": "object",
+   "description": "a meta/episodes row: the r4r/* columns (replay parameters, quality); null = absent or not applicable",
+   "required": [
+    "episode_index",
+    "length"
+   ],
+   "properties": {
+    "episode_index": {
+     "type": "integer"
+    },
+    "length": {
+     "type": "integer"
+    },
+    "r4r/state_shift": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "r4r/time_offset": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "r4r/time_offset_solve": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "r4r/joint_offsets": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "description": "per robot.json joint (same order), added after the map"
+    },
+    "r4r/group": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "r4r/source_episode_index": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "r4r/route": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "enum": [
+      "fast",
+      "light",
+      "full",
+      "failed",
+      "not_produced",
+      null
+     ]
+    },
+    "r4r/error": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "r4r/valid": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "r4r/record": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "patternProperties": {
+    "^r4r/camera/[^/]+/link$": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "^r4r/camera/[^/]+/link_from_camera$": {
+     "oneOf": [
+      {
+       "description": "x y z qx qy qz qw: the transform from the entity's frame to its parent frame (m; unit quaternion, qw >= 0)",
+       "type": "array",
+       "minItems": 7,
+       "maxItems": 7,
+       "items": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "^r4r/camera/[^/]+/link_turns$": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "array",
+      "items": {
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "minItems": 4,
+      "maxItems": 4
+     }
+    },
+    "^r4r/ee/[^/]+/link_from_ee$": {
+     "oneOf": [
+      {
+       "description": "x y z qx qy qz qw: the transform from the entity's frame to its parent frame (m; unit quaternion, qw >= 0)",
+       "type": "array",
+       "minItems": 7,
+       "maxItems": 7,
+       "items": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "^r4r/ee/[^/]+/shift$": {
+     "oneOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "minItems": 3,
+       "maxItems": 3
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "^r4r/joint/[^/]+/origin$": {
+     "oneOf": [
+      {
+       "description": "x y z qx qy qz qw: the transform from the entity's frame to its parent frame (m; unit quaternion, qw >= 0)",
+       "type": "array",
+       "minItems": 7,
+       "maxItems": 7,
+       "items": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

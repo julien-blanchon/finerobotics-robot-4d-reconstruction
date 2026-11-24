@@ -515,6 +515,7 @@ def _write_robot(
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, out)
     shutil.copyfile(Path(replay.__file__), meta / "robot" / "replay.py")
+    shutil.copyfile(Path(replay.__file__).with_name("schema.json"), meta / "robot" / "schema.json")
     (meta / "robot" / "source").mkdir()
     delivered = root / "meta" / "robot.json"
     old: JsonObject = {}
@@ -1551,6 +1552,54 @@ def _write_stats(
     (target / "meta" / "stats.json").write_text(json.dumps(stats) + "\n")
 
 
+# The dataset card's replay section (also re-shipped to published cards by
+# `jupiter/hf/reship_replay.py`)
+REPLAY_HEADING = "## Forward kinematics (r4r)"
+REPLAY_SECTION = f"""{REPLAY_HEADING}
+
+Every kinematic value (cameras, end effectors, fingertips, gripper openings) replays exactly from
+the joint states and the metadata with `meta/robot/replay.py`, one standalone file (numpy and
+pyarrow, a `uv run` script); `meta/robot/schema.json` is the format's JSON Schema.
+
+```bash
+uv run meta/robot/replay.py check . --episodes 0     # max error per feature against the stored values
+uv run meta/robot/replay.py dump . 0 --out ep0.npz   # every value, joint and URDF link of episode 0
+uv run meta/robot/replay.py links .                  # the URDF tree
+```
+
+```python
+import sys; sys.path.insert(0, "meta/robot")
+from replay import Replay                     # numpy + pyarrow only
+r = Replay(".")                               # or Replay("<org>/<repo>", "<path of this dataset>")
+r.link_pose(0, "<link>")                      # any URDF link per frame, [T, 7] x y z qx qy qz qw
+r.project(0, "<camera>", r.point(0, "<link>", [0, 0, 0.1]))   # a tracked point in pixels
+```
+"""
+
+# The paragraph cards carried before the section (2026-11-19 to 11-24)
+_OLD_REPLAY = re.compile(
+    r"Replay every kinematic value from the state and the metadata \(numpy only\):\n\n"
+    r"```bash\npython meta/robot/replay\.py \. --episodes 0\n```\n*"
+)
+
+
+def upsert_replay_section(card: str) -> str:
+    """`card` with its "Forward kinematics (r4r)" section current: replaced up to the next
+    heading of the same or a higher level, else put where the old replay paragraph was, else
+    appended."""
+
+    section = REPLAY_SECTION.rstrip("\n") + "\n\n"
+    pattern = re.compile(
+        rf"^{re.escape(REPLAY_HEADING)}[ \t]*\n.*?(?=^#{{1,2}} |\Z)", re.MULTILINE | re.DOTALL
+    )
+    if pattern.search(card):
+        card = _OLD_REPLAY.sub("", card)
+        return pattern.sub(lambda _: section, card, count=1).rstrip("\n") + "\n"
+    if _OLD_REPLAY.search(card):
+        return _OLD_REPLAY.sub(lambda _: section, card, count=1).rstrip("\n") + "\n"
+    return card.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+
+
 def _write_card(target: Path, provenance: dict, robot_json: JsonObject) -> None:
     """`README.md`: LeRobot's dataset-card front matter (the data files, the LeRobot tag) and
     what r4r added."""
@@ -1577,12 +1626,7 @@ exact forward kinematics (`meta/robot.json`, `meta/robot/*.urdf`). Format `{prov
 (r4r commit `{provenance["commit"]}`, {provenance["date"]}): units metres and radians, poses
 `x y z qx qy qz qw`, OpenCV camera axes.
 
-Replay every kinematic value from the state and the metadata (numpy only):
-
-```bash
-python meta/robot/replay.py . --episodes 0
-```
-"""
+""" + REPLAY_SECTION
     (target / "README.md").write_text(text)
 
 

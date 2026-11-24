@@ -53,3 +53,5 @@ robomind2/dual-franka-sim-a7e895337643,joint_jumps,"excluded in priors, re-expor
 syngrasp-1b/syngrasp-1b,gripper_fault,"excluded in priors, re-export pending",20
 syngrasp-1b/syngrasp-1b,joint_jumps,"excluded in priors, re-export pending",879
 vista-umi-5k/fastumi-pro-40fps,missing_signal,"excluded in priors, export pending",48
+vista-umi-5k/fastumi-pro-20fps,cross_hand_unsolved,"excluded in priors, export pending",79
+vista-umi-5k/fastumi-pro-40fps,cross_hand_unsolved,"excluded in priors, export pending",138

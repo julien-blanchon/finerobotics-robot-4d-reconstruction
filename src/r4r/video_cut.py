@@ -201,6 +201,7 @@ def _reencode(
     fps: float,
     info: dict | None,
     attempt: int = 0,
+    swap: bool = False,
 ) -> dict[str, str]:
     import av
 
@@ -226,6 +227,9 @@ def _reencode(
                 break
             if index < ranges[k][0]:
                 continue
+            if swap:  # red and blue back in place (docs/video-color-fix.md)
+                rgb = frame.to_ndarray(format="rgb24")[..., ::-1]  # type: ignore[attr-defined]
+                frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb), format="rgb24")
             new = frame.reformat(width=width, height=height, format=pix_fmt)  # type: ignore[attr-defined]
             new.pts, new.time_base = written, 1 / rate
             new.pict_type = (
@@ -245,7 +249,7 @@ def _psnr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _samples(
-    source: Path, ranges: list[tuple[int, int]]
+    source: Path, ranges: list[tuple[int, int]], swap: bool = False
 ) -> tuple[dict[int, np.ndarray], list[int]]:
     """The source's first, middle and last frame of every kept range, by written index, and per
     range its frames the decoder flags corrupt (a broken source stream: abc-640x480 file-741
@@ -270,12 +274,18 @@ def _samples(
             corrupt[k] += 1
         if index in wanted:
             r, at = wanted[index]
-            samples[at] = (r, frame.to_ndarray(format="rgb24"))  # type: ignore[attr-defined]
+            rgb = frame.to_ndarray(format="rgb24")  # type: ignore[attr-defined]
+            samples[at] = (r, rgb[..., ::-1] if swap else rgb)
     return {at: a for at, (r, a) in samples.items() if not corrupt[r]}, corrupt
 
 
 def verify(
-    source: Path, target: Path, ranges: list[tuple[int, int]], fps: float, exact: bool
+    source: Path,
+    target: Path,
+    ranges: list[tuple[int, int]],
+    fps: float,
+    exact: bool,
+    swap: bool = False,
 ) -> dict[str, float]:
     """The written file decodes to exactly the kept frames on the new timeline, and sampled
     frames match the source (module doc). Raises when not."""
@@ -287,7 +297,7 @@ def verify(
     drift = float(np.abs(times - np.arange(total) / fps).max(initial=0.0))
     if drift > 0.25 / fps:
         raise ValueError(f"{target.name}: frame times off the 1/fps grid by {drift:.4f} s")
-    samples, corrupt = _samples(source, ranges)
+    samples, corrupt = _samples(source, ranges, swap)
     worst, count = math.inf, 0
     for index, frame in enumerate(decoded(target)):
         count += 1
@@ -303,25 +313,32 @@ def verify(
 
 
 def cut(
-    source: Path, target: Path, segments: list[Segment], fps: float, info: dict | None = None
+    source: Path,
+    target: Path,
+    segments: list[Segment],
+    fps: float,
+    info: dict | None = None,
+    swap: bool = False,
 ) -> dict:
     """`target`: `source` with only `segments` (module doc), checked; returns how, and each
-    kept episode's new (from, to) timestamps."""
+    kept episode's new (from, to) timestamps. `swap`: the source stores BGR as RGB (the priors'
+    `video_rb_swap`): always re-encoded, red and blue swapped back, checked against the
+    source swapped."""
 
     times, decode_pts, keys, _ = frame_times(source)
     ranges = frame_ranges(times, segments, fps)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.partial.mp4")
-    if clean_cuts(decode_pts, keys, ranges):
+    if not swap and clean_cuts(decode_pts, keys, ranges):
         method, settings = "copy", {}
         _copy(source, partial, ranges, fps)
         check = verify(source, partial, ranges, fps, exact=True)
     else:
-        method = "reencode"
+        method = "reencode+rb_swap" if swap else "reencode"
         for attempt in range(REENCODE_ATTEMPTS):
-            settings = _reencode(source, partial, ranges, fps, info, attempt)
+            settings = _reencode(source, partial, ranges, fps, info, attempt, swap)
             try:
-                check = verify(source, partial, ranges, fps, exact=False)
+                check = verify(source, partial, ranges, fps, exact=False, swap=swap)
                 break
             except QualityError:
                 if attempt == REENCODE_ATTEMPTS - 1:

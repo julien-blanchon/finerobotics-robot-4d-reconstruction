@@ -69,8 +69,15 @@ write videos) stay valid.
 
 - **agilex-5b28:** after the removal re-cut push lands, run the colour pass over main. The 864
   dropped files are gone by then; the 198 cut files are still BGR.
-- **Future re-exports and re-cuts:** these read the BGR `pre-r4r` sources. The swap should become
-  a priors flag in the pipeline.
+- **Future re-exports and re-cuts (done 2026-11-24):** these read the BGR `pre-r4r` sources. The
+  priors flag `"video_rb_swap": true` (set on every fixed or deferred root above that has a priors
+  file) makes `r4r.video_cut` re-encode each video file the export writes with red and blue
+  swapped back (never a stream copy; checked against the source swapped), and the export records
+  `r4r.video_rb_swap` in `meta/info.json`. The post-check's `colour` block compares a cut file's
+  frame with the same episode in `pre-r4r` and fails when the orientation is not the expected one.
+  For the deferred roots (agilex-5b28, dual-franka-sim) the cut files therefore land in RGB: the
+  colour pass after their push must recolour only the files whose lfs sha256 is still the
+  `pre-r4r` one.
 - **The `pre-r4r` branches** keep the swapped videos (rollback state).
 
 ## Log

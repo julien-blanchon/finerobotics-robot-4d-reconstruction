@@ -839,6 +839,10 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
             {int(e) for v in cut_parts for e in v.get("source_corrupt", {})}
         ),
     }
+    from r4r.data.priors import load_priors
+
+    if load_priors(root).video_rb_swap:  # docs/video-color-fix.md: cut files swapped back
+        provenance["video_rb_swap"] = True
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")
     delivered = root / "meta" / "stats.json"

@@ -642,6 +642,11 @@ class DatasetPriors:
     # `meta/r4r_removed_episodes.parquet` and the card's "Removed episodes (r4r)"; values it
     # does not name are `excluded`); None: none
     exclude: JsonObject | None = None
+    # The delivered videos (and the Hub's `pre-r4r` branch the export reads) store BGR frames
+    # as RGB (docs/video-color-fix.md): every video file the export writes (a removed episode's
+    # file cut, `r4r.video_cut`) is re-encoded with red and blue swapped back, never copied, so a
+    # re-export never brings the swapped colours back over the recoloured files on main
+    video_rb_swap: bool = False
     # The raw fields these priors were parsed from (for merging group and station overrides)
     raw: JsonObject = field(default_factory=dict, repr=False, compare=False)
     notes: str = ""
@@ -1111,6 +1116,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         gripper_recovery=raw.get("gripper_recovery"),
         finger_reading=raw.get("finger_reading"),
         exclude=_exclude(raw.get("exclude"), str(path)),
+        video_rb_swap=bool(raw.get("video_rb_swap", False)),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),
         record_offsets=_record_offsets(raw.get("record_offsets"), raw, str(path)),

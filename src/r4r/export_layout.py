@@ -115,20 +115,23 @@ def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
     return out
 
 
-def _cut_one(args: tuple[str, str, VideoFile, JsonObject]) -> JsonObject:
-    root, dest, video, info = Path(args[0]), Path(args[1]), args[2], args[3]
+def _cut_one(args: tuple[str, str, VideoFile, JsonObject, bool]) -> JsonObject:
+    root, dest, video, info, swap = Path(args[0]), Path(args[1]), args[2], args[3], args[4]
     relative = video.relative(info)
     done: JsonObject = {"path": relative, "removed": list(video.removed)}
     if not video.segments:  # removed episodes only: the file is dropped
         done |= {"dropped": True, "episodes": {}}
     else:
         feature = info["features"].get(video.key, {})
+        meta = feature.get("info") or {}
+        depth = bool(meta.get("is_depth_map") or meta.get("video.is_depth_map"))
         found = cut(
             root / relative,
             dest / relative,
             list(video.segments),
             float(info["fps"]),
-            feature.get("info"),
+            meta,
+            swap=swap and not depth,  # RGB cameras only, as the colour fix
         )
         limit = float(info.get("video_files_size_in_mb") or 200) * 2**20
         if found["bytes"] > max(limit, found["source_bytes"]):
@@ -154,7 +157,10 @@ def export_videos(
     mine = touched_videos(root, excluded)[i::n]
     todo = [v for v in mine if not (dest / v.part()).exists()]
     print(f"videos part {part}: {len(mine)} touched files, {len(todo)} to cut", flush=True)
-    jobs = [(str(root), str(dest), v, info) for v in todo]
+    from r4r.data.priors import load_priors
+
+    swap = load_priors(root).video_rb_swap  # BGR sources: every cut re-encoded, swapped back
+    jobs = [(str(root), str(dest), v, info, swap) for v in todo]
     if workers <= 1 or len(jobs) <= 1:
         return [_cut_one(j) for j in jobs]
     import multiprocessing as mp

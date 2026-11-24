@@ -10,6 +10,7 @@ Standalone on purpose (numpy and pyarrow only, no r4r import): the dataset ships
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -309,6 +310,7 @@ def joint_positions(
         if j.get("feature") is None:
             value = np.zeros(count)
         else:
+
             def mapped(feature: str, index: int) -> np.ndarray:
                 raw = np.asarray(columns[feature], np.float64).reshape(count, -1)[:, index]
                 if j.get("period"):
@@ -409,6 +411,18 @@ def turn_matrices(keys: object, count: int) -> np.ndarray:
     return out
 
 
+def _opening(effector: dict, poses: dict[str, np.ndarray], link: str) -> np.ndarray:
+    """A parallel gripper's opening `max((p_a - p_b) . y - closed, 0)` (m) from link poses."""
+
+    def point(p: dict) -> np.ndarray:
+        at = poses[p["link"]]
+        return (at[:, :3, :3] @ np.asarray(p["offset"], np.float64)) + at[:, :3, 3]
+
+    y = (poses[link] @ pose_matrix(np.asarray(effector["link_from_ee"], np.float64)))[:, :3, 1]
+    a, b = (point(p) for p in effector["pads"])
+    return np.maximum(((a - b) * y).sum(-1) - effector["closed"], 0.0)
+
+
 def episode_values(
     robot: dict, episode: dict, columns: dict[str, np.ndarray], urdf: list[Joint]
 ) -> dict[str, np.ndarray]:
@@ -427,6 +441,18 @@ def episode_values(
         if key.startswith("r4r/joint/") and key.endswith("/origin") and value is not None
     }
     poses = link_poses(urdf, q, bases, origins, count)
+    # Frames where a floating base (a handheld device) has no pose: its jaws' opening is taken
+    # with the base at the origin (the opening is the same in any device pose)
+    lost = any(not np.isfinite(m).all() for m in bases.values())
+
+    @functools.cache
+    def rigid() -> dict[str, np.ndarray]:
+        held = {
+            k: np.where(np.isfinite(m).all((1, 2))[:, None, None], m, np.eye(4))
+            for k, m in bases.items()
+        }
+        return link_poses(urdf, q, held, origins, count)
+
     out: dict[str, np.ndarray] = {}
     for cam in robot["cameras"]:
         link = episode[f"r4r/camera/{cam}/link"]
@@ -455,9 +481,9 @@ def episode_values(
 
         width = None
         if e["type"] == "parallel" and len(e["pads"]) == 2:
-            y = (link @ pose_matrix(np.asarray(e["link_from_ee"], np.float64)))[:, :3, 1]
-            a, b = (point(p) for p in e["pads"])
-            width = np.maximum(((a - b) * y).sum(-1) - e["closed"], 0.0)
+            width = _opening(e, poses, e["link"])
+            if np.isnan(width).any() and lost:  # a device's tracking lost: the same opening
+                width = np.where(np.isnan(width), _opening(e, rigid(), e["link"]), width)
             out[f"observation.ee.{arm}.gripper"] = width
         tips = {n: point(p) for n, p in e["fingertips"].items()}
         if e.get("aperture") == "gripper":

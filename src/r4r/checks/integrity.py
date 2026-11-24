@@ -1372,8 +1372,12 @@ def finalize(
     n = len(episodes)
     summary["episodes"] = n
     total = int(info.get("total_episodes", n))
+    from r4r.source_view import is_view, removed
+
+    gone = set(removed(root)) if is_view(root) else set()  # a view: its removed episodes absent
+    expected = sorted(set(range(total)) - gone)
     summary["meta_episode_index"] = (
-        "ok" if n == total and len(set(episodes.tolist())) == n and (n == 0 or (episodes.min() == 0 and episodes.max() == n - 1))
+        "ok" if n == total - len(gone) and len(set(episodes.tolist())) == n and episodes.tolist() == expected
         else f"{n} rows for {total} episodes, {len(set(episodes.tolist()))} distinct"
     )  # fmt: skip
     # raw rows by episode (the first occurrence)

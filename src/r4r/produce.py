@@ -1148,8 +1148,11 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
                 strict=True,
             )
         )
+        from r4r.source_view import data_file
+
         files = [
-            root / info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)
+            data_file(root, info["data_path"].format(chunk_index=c, file_index=f))
+            for c, f in sorted(pairs)
         ]
         lay = integrity.layout(root)
         scanned = integrity.scan_files(root, files, lay)

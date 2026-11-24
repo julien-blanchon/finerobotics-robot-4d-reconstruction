@@ -94,6 +94,7 @@ from r4r.merge import (
     with_integrity,
 )
 from r4r.output import LAYOUT_KEY
+from r4r.source_view import data_file, source_files
 from r4r.reconstruction import EPISODES_KEY
 
 if TYPE_CHECKING:
@@ -354,6 +355,10 @@ class Renumbering:
                 lengths |= dict(
                     zip(hit["episode_index"].to_pylist(), hit["length"].to_pylist(), strict=True)
                 )
+        from r4r.source_view import removed
+
+        # a view of a published root: the episodes its export removed are not in its tables
+        lengths = {e: n for e, (n, _) in removed(root).items()} | lengths
         sizes = np.array([int(lengths[int(x)]) for x in excluded], np.int64)
         before = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
         return cls(excluded, before, int(before[-1]))
@@ -412,7 +417,7 @@ def export_file(
 
     root, info, config = state.root, state.info, MergeConfig()
     relative = info["data_path"].format(chunk_index=chunk, file_index=file)
-    source = pq.read_table(root / relative)
+    source = pq.read_table(data_file(root, relative))
     order = source["episode_index"].to_numpy()
     cuts = np.flatnonzero(np.diff(order)) + 1
     starts = [0, *cuts.tolist()]
@@ -841,7 +846,11 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     }
     from r4r.data.priors import load_priors
 
-    if load_priors(root).video_rb_swap:  # docs/video-color-fix.md: cut files swapped back
+    from r4r.source_view import is_view
+
+    if is_view(root):  # read from the published root on main (`r4r.source_view`)
+        provenance["source"] = "main"
+    elif load_priors(root).video_rb_swap:  # docs/video-color-fix.md: cut files swapped back
         provenance["video_rb_swap"] = True
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")
@@ -853,6 +862,9 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         if found is not None:
             out_stats[name] = found
     (dest / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+    # the delivered meta files this export changes, as delivered: a later run reads this
+    # export as its source (`r4r.source_view`)
+    source_files(root, dest)
     cut_files = {v["path"] for v in cut_parts if not v["dropped"]}
     layout = export_layout.check_layout(dest, state.info, cut_files)
     stale = export_layout.stale_paths(root, dest, state.info)

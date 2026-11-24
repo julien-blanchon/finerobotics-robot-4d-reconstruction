@@ -150,11 +150,25 @@ def _episode_priors(
     return _root(root).priors.for_episode(group, station, dict(camera_stations))
 
 
+def _removed_already(root: Path) -> dict[int, tuple[int, str]]:
+    """A view of a published root (`r4r.source_view`): the episodes its export removed (absent
+    from the view, still excluded); else none."""
+
+    from r4r.source_view import is_view, removed
+
+    return removed(root) if is_view(root) else {}
+
+
 @functools.cache
 def excluded_episodes(root: Path) -> frozenset[int]:
     """The episodes the priors' `exclude` leaves out of produce and the export: those whose
-    delivered `meta/episodes` value of its `column` is one of its `values` (empty: none)."""
+    delivered `meta/episodes` value of its `column` is one of its `values` (empty: none), and
+    in a view of a published root those its export removed already."""
 
+    return frozenset(_rule_excluded(root)) | frozenset(_removed_already(root))
+
+
+def _rule_excluded(root: Path) -> frozenset[int]:
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
@@ -180,14 +194,14 @@ def excluded_reasons(root: Path) -> dict[int, str]:
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    found: dict[int, str] = {e: c for e, (_, c) in _removed_already(root).items()}
     rule = load_priors(root).exclude
     if not rule:
-        return {}
+        return found
     of_value = {
         str(v): name for name, listed in (rule.get("reasons") or {}).items() for v in listed
     }
     values = pa.array([str(v) for v in rule["values"]])
-    found: dict[int, str] = {}
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
         table = pq.read_table(path, columns=list(dict.fromkeys(["episode_index", rule["column"]])))
         column = table[rule["column"]].cast(pa.string())
@@ -206,7 +220,9 @@ def produce_excluded(root: Path) -> frozenset[int]:
     priors' `exclude` is `export_only` (the export alone drops them)."""
 
     rule = load_priors(root).exclude
-    return frozenset() if rule and rule.get("export_only") else excluded_episodes(root)
+    if rule and rule.get("export_only"):  # the removed ones are not in a view at all
+        return frozenset(_removed_already(root))
+    return excluded_episodes(root)
 
 
 def episode_count(root: Path) -> int:

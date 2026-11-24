@@ -757,8 +757,13 @@ def _camera_links(root: Path, episode: int, cameras: list[str]) -> dict[str, str
 def _main_rows(root: Path, info: dict, row: dict) -> pa.Table:
     """One episode's rows of the delivered data file (every column)."""
 
-    path = root / info["data_path"].format(
-        chunk_index=row["data/chunk_index"], file_index=row["data/file_index"]
+    from r4r.source_view import data_file
+
+    path = data_file(
+        root,
+        info["data_path"].format(
+            chunk_index=row["data/chunk_index"], file_index=row["data/file_index"]
+        ),
     )
     handle = pq.ParquetFile(path)
     from r4r.data.tables import _row_group_episodes
@@ -1606,7 +1611,8 @@ def _write_card(target: Path, provenance: dict, robot_json: JsonObject) -> None:
 
     cameras = ", ".join(f"`{c}`" for c in robot_json["cameras"])
     effectors = ", ".join(f"`{a}`" for a in robot_json["effectors"])
-    text = f"""---
+    text = (
+        f"""---
 task_categories:
 - robotics
 tags:
@@ -1626,7 +1632,9 @@ exact forward kinematics (`meta/robot.json`, `meta/robot/*.urdf`). Format `{prov
 (r4r commit `{provenance["commit"]}`, {provenance["date"]}): units metres and radians, poses
 `x y z qx qy qz qw`, OpenCV camera axes.
 
-""" + REPLAY_SECTION
+"""
+        + REPLAY_SECTION
+    )
     (target / "README.md").write_text(text)
 
 

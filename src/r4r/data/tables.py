@@ -196,7 +196,9 @@ class LeRobotTables:
                 and abs(span - start - duration) > max(RATE_TOLERANCE * duration, 2 / self.fps)
             ):
                 rates[key] = (span - start) / duration
-        return EpisodeFiles(self.root / data, videos, rates)
+        from r4r.source_view import data_file
+
+        return EpisodeFiles(data_file(self.root, data), videos, rates)
 
     def rows(self, episode: int, columns: Sequence[str]) -> dict[str, Column]:
         """`columns` of `episode`'s frames, in file order: numbers as tensors `[T, ...]` of the

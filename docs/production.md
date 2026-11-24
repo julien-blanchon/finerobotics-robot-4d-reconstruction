@@ -1209,6 +1209,34 @@ and spend: `experiments/production/` (`LEDGER.md`, `ledger.csv` one row per root
   partial routes (openneodata ur5e / arx5 / flexiv, robomind2 dual-franka), xvla-soft-fold, and the
   many-root families sharpadex and robobrain-x0 (repacked on the Hub).
 
+### Source from main (2026-11-24)
+
+Repos keep `main` only (user decision 2026-11-24: no `pre-r4r` or other backup branch; the
+removed episodes cannot be restored from the Hub, and there is no rollback point). Jobs mount
+`main` (`r4r_hf.py` `mounted`); when the plan's root there is an r4r export, `job.py`
+`source_from_main` reads it through its view (`r4r.source_view`):
+
+- `meta/` is `main`'s with the delivered versions of the files the export replaced laid over
+  it (`meta/r4r_source/`: `info.json`, `stats.json`, `robot.json`, a delivered `robot/` URDF it
+  overwrote), and `meta/episodes` without r4r's columns, each episode back at its delivered
+  number (`r4r/source_episode_index`) and frame `index`, so priors keyed by delivered episode
+  apply unchanged;
+- data files are `main`'s, made on first read without r4r's columns and with the delivered
+  numbers; videos are `main`'s as they are (already cut; on a colour-fixed root already RGB,
+  so the `video_rb_swap` re-encode does not apply to a view);
+- the episodes the export removed (`meta/r4r_removed_episodes.parquet`) stay excluded
+  (`r4r.data.lerobot.excluded_episodes`), new exclusions remove further ones; the export's
+  `meta/info.json` says `r4r.source: main`.
+
+Every export writes `meta/r4r_source/`. Roots published before: `jupiter/hf/source_backfill.py
+REPO --commit` copies it from `pre-r4r` (one commit per repo); it must run before a repo's
+`pre-r4r` branch is deleted. Checked: `tests/test_source_view.py` (dexmimicgen transport, one
+removed episode: produce + export of the view give the published export back, data
+identical, `meta/episodes` identical apart from the integrity check's 16 sampled video
+episodes, drawn among the rows there are; one more exclusion gives what an export from the
+delivery gives). The post-check's colour block takes `--colour-reference <main before the
+push>` for an export read from main.
+
 ### Held roots made to read their Hub copy (2026-11-19)
 
 The finerobotics Hub copies of the held roots differ from the delivery r4r was calibrated on.

@@ -175,7 +175,9 @@ def end_states(
                 where[(int(c), int(f))][int(e)] = (int(a), int(b) - 1)
     first, last = {}, {}
     for (chunk, file), spans in sorted(where.items()):
-        path = root / info["data_path"].format(chunk_index=chunk, file_index=file)
+        from r4r.source_view import data_file
+
+        path = data_file(root, info["data_path"].format(chunk_index=chunk, file_index=file))
         rows = sorted({r for span in spans.values() for r in span})
         table = pq.read_table(path, columns=["index", feature], filters=[("index", "in", rows)])
         index = table["index"].to_numpy()

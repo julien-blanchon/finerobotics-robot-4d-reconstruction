@@ -158,8 +158,11 @@ def export_videos(
     todo = [v for v in mine if not (dest / v.part()).exists()]
     print(f"videos part {part}: {len(mine)} touched files, {len(todo)} to cut", flush=True)
     from r4r.data.priors import load_priors
+    from r4r.source_view import is_view
 
-    swap = load_priors(root).video_rb_swap  # BGR sources: every cut re-encoded, swapped back
+    # BGR delivered sources: every cut re-encoded, swapped back; a view of a published root
+    # reads main's videos, already RGB (`r4r.source_view`)
+    swap = load_priors(root).video_rb_swap and not is_view(root)
     jobs = [(str(root), str(dest), v, info, swap) for v in todo]
     if workers <= 1 or len(jobs) <= 1:
         return [_cut_one(j) for j in jobs]

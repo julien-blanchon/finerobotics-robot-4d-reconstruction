@@ -124,5 +124,5 @@ baskets brown); utaustin-mutex (wood table); rdt-ft-data. Verify lines:
 cameras and ur5e-real `camera_top/chunk-000/file-095.mp4`. Their source packets carry duplicate pts
 (file-054: 3,332 duplicates and gaps of 2 frames). ffmpeg and PyAV re-encodes cannot keep those
 exact timestamps (the muxer rewrites them), so the pts check refused them. These two roots got
-no card note because they are not complete. A fix needs a decision: accept new timestamps for those
-files, or leave them.
+no card note at first. **User decision (2026-11-24): leave them BGR.** The robomind-v1 card section
+now names the two roots as fixed and lists the five exceptions (commit 47abcf8352 -> c89bc22429).

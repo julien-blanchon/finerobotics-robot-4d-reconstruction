@@ -240,6 +240,10 @@ class EpisodeOutput:
     # The base's motion in the world unknown in this episode (its station's `base_pose`
     # false): `observation.base.pose` NaN, everything else in the base frame
     base_unknown: bool = False
+    # `world_from_body` with the handheld devices' floating chains at their origin [T, L]: the
+    # parallel grippers' opening where a device's tracking is lost (its world pose NaN, its
+    # recorded jaw width not), the opening being the same in any device pose; None: no chains
+    rigid: Tensor[[int, int, *Mat4x4]] | None = None
 
 
 def _vectors(values: Tensor[[int, int]]) -> pa.Array:
@@ -293,9 +297,11 @@ def frame_table(layout: Layout, out: EpisodeOutput) -> pa.Table:
         prefix = f"observation.ee.{e.arm}"
         columns[f"{prefix}.pose"] = pose(ee_pose(e, world))
         width = opening(e, world)
+        if width is not None and out.rigid is not None:
+            width = torch.where(width.isnan(), opening(e, out.rigid.double()), width)
         if width is not None:
             columns[f"{prefix}.gripper"] = _scalars(width)
-        pinch = aperture(e, world)
+        pinch = width if width is not None else aperture(e, world)
         if pinch is not None:
             columns[f"{prefix}.aperture"] = _scalars(pinch)
         if e.fingertip_names:

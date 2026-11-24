@@ -513,7 +513,16 @@ def episode_output[T: IntVar](
     steps = len(qpos)
     frames = torch.arange(steps) * stride
     count = len(intrinsics)
+    rigid = None
+    chains = [j for *_, names in layout.devices for j in names]
+    if chains:  # the devices at their origin: openings where a device's tracking is lost
+        from r4r.rago.kinematics import forward_kinematics
+
+        at_origin = qpos.clone()
+        at_origin[:, [robot.joint_qpos[robot.joint_names.index(j)] for j in chains]] = 0.0
+        rigid = forward_kinematics(robot, at_origin).detach().cpu()
     return EpisodeOutput(
+        rigid=rigid,
         episode=number,
         frames=frames,
         timestamps=frames.double() / episode_fps(root),

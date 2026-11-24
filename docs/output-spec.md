@@ -315,7 +315,8 @@ referenced relative to the URDF.
 - **`joint_offsets`**: the dataset's fitted encoder offsets (the per-episode effective values,
   dataset plus episode, are `r4r/joint_offsets`).
 - **`bases`**: the floating bases: `name`, the per-frame `feature`, and `link`, the URDF link
-  attached to `world` by a `floating` joint (null: a fixed base, the feature is identity).
+  attached to `world` by a `floating` joint (null: a fixed base, the feature is identity);
+  optional `frame`, the base's frame group (section 'Frame groups').
 - **`cameras`**: per camera its video key, lens model and mount kind (its link and placement
   are per episode).
 - **`groups`**: for a dataset mixing robots, per group the same keys (`urdf`, `joints`, `lag`,
@@ -325,6 +326,27 @@ referenced relative to the URDF.
   is in `meta/episodes`), jaw pad points (link + offset), `closed` (their signed distance along
   the ee y-axis when the jaws touch), named fingertip points (link + offset), what `aperture`
   is (`gripper`, `thumb-index`, none) and the copied `actuation` column.
+
+## Frame groups
+
+Every pose is in the episode frame, but for handheld devices recorded **in unrelated frames**
+(each hand's record relative to its own start, with no known relation between the hands:
+vista-umi-5k; later openneodata umi-dual and FastUMI dual), "the episode frame" is a different
+frame per device. `meta/robot.json` `bases[].frame` (an optional non-empty string, priors
+`floating[k].frame`) names each such base's **frame group**:
+
+- a camera, end effector or URDF link belongs to the group of the nearest floating base at or
+  above its link (a camera's link per episode: `r4r/camera/<cam>/link`); anything under no
+  floating base (a static camera on `world`, a fixed robot) and every base without `frame`
+  belong to the shared group `world`;
+- **a consumer must not project or draw a body into a camera of another group** (its pixels
+  would be meaningless). Values within a group are as before;
+- absent everywhere (every dataset before vista-umi-5k): one shared frame, as before.
+
+`replay.py`: `frames` (group → bases), `frame_of(i, link | camera | effector)`, and `project(...,
+frame=<link, effector, camera or group>)`, which gives NaN for points of another group than the
+camera's and refuses (ValueError) to guess when the dataset has several groups; `links` and
+`info` show the groups.
 
 ## Kinematics: how the replay computes every value
 
@@ -411,6 +433,9 @@ refinements:
 |---|---|---|---|
 | 2026-11-21 (`8d15c60c`) | every pose of an episode whose mobile base motion is unknown (`observation.base.pose` NaN in every frame) | NaN | in the base frame of each frame (base at the identity) |
 | 2026-11-24 (`7d38e190`) | a parallel gripper's `gripper` / `aperture` on a frame where its device's tracking is lost | NaN | the opening with the device at its origin |
+
+Additive keys since the unified replayer: `bases[].frame` (2026-11-24, section 'Frame
+groups'): absent, one shared frame, which is what every earlier dataset means.
 
 `compare` / `check` count a frame where the dataset stores NaN and the replay a value as
 `filled`, not as an error, only in these two cases; any other NaN mismatch is an error. Five

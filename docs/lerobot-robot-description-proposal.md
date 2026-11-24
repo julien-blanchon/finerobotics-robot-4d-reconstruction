@@ -32,7 +32,11 @@ A **robot description** is a URDF plus a JSON file binding it to the dataset:
    `mimic` joints follow their source.
 2. **Floating bases.** A link attached to `world` by a URDF `floating` joint takes its pose per
    frame from a `[7]` pose feature (`x y z qx qy qz qw`). This covers a mobile base's odometry
-   and a handheld device's tracker with the same mechanism. A fixed base has no link.
+   and a handheld device's tracker with the same mechanism. A fixed base has no link. A base
+   may name a **frame group** (`frame`): bases recorded in unrelated frames (two hand trackers
+   each relative to its own start) get different groups. Everything under a base inherits its
+   group, and a consumer never draws one group's bodies into another group's cameras; absent,
+   one shared frame.
 3. **Mounts.** Cameras and end effectors are rigid on a link (`world` for a static camera). A
    camera has a lens model (`pinhole`: OpenCV radial `k1 k2 k3`; `fisheye`: Kannala–Brandt
    `k1..k4`). An end effector has a TCP frame (`link_from_ee`: z approach, y closing), optional
@@ -88,7 +92,8 @@ r.joint_positions(ep)                    # {joint: [T]} after map, lag, offsets,
 r.link_pose(ep, "wrist_link")            # [T, 7] in the episode frame
 r.point(ep, "wrist_link", [0, 0, 0.1])   # a tracked point [T, 3]
 r.camera(ep, "top")                      # pose, intrinsics, distortion, lens, size
-r.project(ep, "top", points)             # pixels [T, N, 2], NaN behind the camera
+r.project(ep, "top", points, frame="wrist_link")  # pixels [T, N, 2]; NaN behind the camera
+                                         # or for points of another frame group
 r.check(ep)                              # replay vs stored derived features
 ```
 

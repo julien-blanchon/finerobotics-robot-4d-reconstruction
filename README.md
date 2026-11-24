@@ -5,8 +5,10 @@ videos). For every frame it outputs **camera poses, intrinsics and distortion in
 base frame, in metres**, end-effector poses, gripper openings and fingertips and the base pose,
 with corrected kinematics and timing, published LeRobot-natively: new features in the data
 parquet, per-episode quality in `meta/episodes`, the corrected URDF and its joint map in
-`meta/robot.json`, and a numpy replayer that reproduces every pose from the state
-([output spec](docs/output-spec.md)). Dense depth and 3D tracks come later.
+`meta/robot.json`, and one standalone replayer per dataset (`meta/robot/replay.py`, numpy +
+pyarrow, a `uv run` script that also reads from the Hub) that reproduces every pose from the
+state and tracks any URDF link or point ([output spec](docs/output-spec.md), JSON Schema
+[`docs/r4r-schema.json`](docs/r4r-schema.json), [LeRobot proposal](docs/lerobot-robot-description-proposal.md)). Dense depth and 3D tracks come later.
 
 <table>
 <tr>

@@ -9,10 +9,15 @@ timeline from 0, so the file holds no footage of a removed episode and each kept
 - **Re-encode** otherwise, with the source's codec, pixel format and keyframe interval (the
   video feature's `video.*` settings when `meta/info.json` records them), a keyframe on every
   episode's first frame (a later removal can copy), quality-first rate control capped at the
-  source's own bitrate so the file never grows past its share of the source.
+  source's own bitrate so the file never grows past its share of the source; a retry raises
+  the cap, never past the file's byte budget (`cut`'s `budget`: the larger of the source and
+  `video_files_size_in_mb`).
 - **Checked** before it is kept: the written file decodes to exactly the kept frames on the
   new timeline (one frame per 1/fps), and sampled frames (first, middle, last of every episode)
-  match the source: identical for a copy, PSNR >= `MIN_PSNR` for a re-encode.
+  match the source: identical for a copy, PSNR >= `MIN_PSNR` for a re-encode; at the byte
+  budget, every sample >= `FLOOR_PSNR` with their median >= `MEDIAN_PSNR` (noisy footage:
+  hiw-500's D405 wrists give 29.4 dB on one of 78 samples at the source's rate, median 42.4 dB,
+  and 31.5 dB at twice its rate, a file of 1.7 times the source).
 
 LeRobot's own `delete_episodes` cuts the same way and keeps each file's path; a file only
 shrinks, so it stays under `video_files_size_in_mb`."""
@@ -35,12 +40,19 @@ if TYPE_CHECKING:
 # file-271: 30.9 dB at the source's rate), at most this many times in all
 REENCODE_ATTEMPTS = 3
 MIN_PSNR = 32.0  # dB, re-encoded sampled frames against the source (a second generation)
+FLOOR_PSNR = 28.0  # dB, the worst sample accepted once the byte budget is spent
+MEDIAN_PSNR = 36.0  # dB, the samples' median accepted then
 ENCODERS = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}
 QUALITY = {"libx264": 18, "libx265": 20, "libsvtav1": 28}  # crf when the info records none
 
 
 class QualityError(ValueError):
-    """Re-encoded sampled frames under `MIN_PSNR` against the source."""
+    """Re-encoded sampled frames under `MIN_PSNR` against the source; `check` is what `verify`
+    would have returned (worst and median sample)."""
+
+    def __init__(self, message: str, check: dict) -> None:
+        super().__init__(message)
+        self.check = check
 
 
 @dataclass(frozen=True)
@@ -152,9 +164,12 @@ def _settings(
     fps: float,
     size: int,
     attempt: int = 0,
+    budget: int | None = None,
 ) -> tuple[str, str, dict[str, str]]:
     """Encoder, pixel format and options for a re-encode (module doc); a later `attempt` (the
-    sampled frames under `MIN_PSNR`) doubles the bitrate cap and lowers the crf by 4 each time."""
+    sampled frames under `MIN_PSNR`) doubles the bitrate cap and lowers the crf by 4 each time,
+    the cap never past `budget` bytes over the source's duration (default: the source's size).
+    Options hold `at_budget` "1" when the cap is the budget's."""
 
     info = info or {}
     name = stream.codec_context.name  # type: ignore[attr-defined]
@@ -170,7 +185,10 @@ def _settings(
     seconds = len(decode_pts) / fps
     # capped at the source's mean bitrate: the file stays under its share of the source (a
     # second generation at that rate: 33.7 dB on abc-640x480, x264 crf 18)
-    kbps = max(int(2**attempt * size * 8 / max(seconds, 1e-6) / 1000), 50)
+    rate = 2**attempt * size * 8 / max(seconds, 1e-6) / 1000
+    # 5 % for the container and the rate control's overshoot
+    most = 0.95 * max(budget or size, size) * 8 / max(seconds, 1e-6) / 1000
+    kbps = max(int(min(rate, most)), 50)
     options = {"g": str(max(gop, 1)), "crf": str(crf)}
     if info.get("video.preset") is not None:
         options["preset"] = str(info["video.preset"])
@@ -180,6 +198,8 @@ def _settings(
         options["x265-params"] = f"vbv-maxrate={kbps}:vbv-bufsize={2 * kbps}:log-level=error"
     else:
         options["svtav1-params"] = f"mbr={kbps}"
+    if rate >= most:
+        options["at_budget"] = "1"
     return encoder, pix_fmt, options
 
 
@@ -202,6 +222,7 @@ def _reencode(
     info: dict | None,
     attempt: int = 0,
     swap: bool = False,
+    budget: int | None = None,
 ) -> dict[str, str]:
     import av
 
@@ -212,8 +233,9 @@ def _reencode(
         stream = probe.streams.video[0]
         size = source.stat().st_size
         encoder, pix_fmt, options = _settings(
-            stream, info, keys, decode_pts, base, fps, size, attempt
+            stream, info, keys, decode_pts, base, fps, size, attempt, budget
         )
+        at_budget = options.pop("at_budget", None)
         width, height = stream.codec_context.width, stream.codec_context.height
     with av.open(str(target), "w", options={"movflags": "faststart"}) as out:
         video = out.add_stream(encoder, rate=rate, options=options)
@@ -240,7 +262,9 @@ def _reencode(
             written += 1
         for packet in video.encode():
             out.mux(packet)
-    return {"encoder": encoder, "pix_fmt": pix_fmt} | options
+    return {"encoder": encoder, "pix_fmt": pix_fmt} | options | (
+        {"at_budget": at_budget} if at_budget else {}
+    )
 
 
 def _psnr(a: np.ndarray, b: np.ndarray) -> float:
@@ -298,18 +322,28 @@ def verify(
     if drift > 0.25 / fps:
         raise ValueError(f"{target.name}: frame times off the 1/fps grid by {drift:.4f} s")
     samples, corrupt = _samples(source, ranges, swap)
-    worst, count = math.inf, 0
+    values, count = [], 0
     for index, frame in enumerate(decoded(target)):
         count += 1
         if index in samples:
-            worst = min(worst, _psnr(samples[index], frame.to_ndarray(format="rgb24")))  # type: ignore[attr-defined]
+            values.append(_psnr(samples[index], frame.to_ndarray(format="rgb24")))  # type: ignore[attr-defined]
+    worst = min(values, default=math.inf)
     if count != total:
         raise ValueError(f"{target.name}: {count} frames decode, {total} kept")
     if exact and worst != math.inf:
         raise ValueError(f"{target.name}: copied frames differ from the source ({worst:.1f} dB)")
+    check = {
+        "frames": float(total),
+        "psnr_min": worst,
+        "psnr_median": float(np.median(values)) if values else math.inf,
+        "drift_s": drift,
+        "corrupt": corrupt,
+    }
     if worst < MIN_PSNR:
-        raise QualityError(f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)")
-    return {"frames": float(total), "psnr_min": worst, "drift_s": drift, "corrupt": corrupt}
+        raise QualityError(
+            f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)", check
+        )
+    return check
 
 
 def cut(
@@ -319,11 +353,12 @@ def cut(
     fps: float,
     info: dict | None = None,
     swap: bool = False,
+    budget: int | None = None,
 ) -> dict:
     """`target`: `source` with only `segments` (module doc), checked; returns how, and each
     kept episode's new (from, to) timestamps. `swap`: the source stores BGR as RGB (the priors'
     `video_rb_swap`): always re-encoded, red and blue swapped back, checked against the
-    source swapped."""
+    source swapped. `budget`: the most bytes a re-encode may take (default: the source's)."""
 
     times, decode_pts, keys, _ = frame_times(source)
     ranges = frame_ranges(times, segments, fps)
@@ -336,13 +371,19 @@ def cut(
     else:
         method = "reencode+rb_swap" if swap else "reencode"
         for attempt in range(REENCODE_ATTEMPTS):
-            settings = _reencode(source, partial, ranges, fps, info, attempt, swap)
+            settings = _reencode(source, partial, ranges, fps, info, attempt, swap, budget)
             try:
                 check = verify(source, partial, ranges, fps, exact=False, swap=swap)
                 break
-            except QualityError:
-                if attempt == REENCODE_ATTEMPTS - 1:
+            except QualityError as error:
+                if attempt < REENCODE_ATTEMPTS - 1 and not settings.get("at_budget"):
+                    continue
+                # no more bytes to spend: the floor (module doc)
+                worst, median = error.check["psnr_min"], error.check["psnr_median"]
+                if worst < FLOOR_PSNR or median < MEDIAN_PSNR:
                     raise
+                check = error.check
+                break
     partial.replace(target)
     corrupt = check.pop("corrupt")
     check["source_corrupt"] = {

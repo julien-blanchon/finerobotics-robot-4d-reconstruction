@@ -1,0 +1,455 @@
+"""The files of an r4r/1 export in LeRobot v3's layout when episodes are removed or files grow
+(`r4r.export`; docs/output-spec.md 'Removed episodes', 'File layout'):
+
+- **videos** (`python -m r4r.export videos`): every delivered video file holding a removed
+  episode is cut to its kept episodes (`r4r.video_cut`: stream copy on clean keyframes, else a
+  re-encode with the source's settings, checked frame by frame) at its own path, its kept
+  episodes' `from_timestamp` / `to_timestamp` restarting at 0; a file of removed episodes only
+  is dropped. Files only shrink, so each stays under `video_files_size_in_mb` (checked), and
+  their paths are kept, as LeRobot's own `delete_episodes` does.
+- **data** (`relayout_data`, in `assemble`): the exported data files (one per delivered file,
+  r4r's columns added, one row group per episode) cut at episode boundaries into files of at
+  most `data_files_size_in_mb` (LeRobot's limit, MiB; an episode larger than it alone in its
+  file), numbered in order from chunk 0 file 0 (`chunks_size` files per chunk), so a file's
+  rows follow the global `index` and LeRobot's full load reads them in that order. A root whose
+  files all fit and none is dropped keeps the delivered layout.
+- **checks** (`check_layout`): every data file `meta/episodes` names is there and within the
+  limit, no other data file; per video file, the episodes' ranges tile it from 0 with no gap
+  (no footage outside an episode) and a cut file has exactly their frames.
+
+What the Hub copy must lose (`stale_paths`): the delivered data, video and `meta/episodes`
+files the export no longer names; `jupiter/hf/push.py` deletes them."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import shutil
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from r4r.video_cut import Segment, cut
+
+if TYPE_CHECKING:
+    from r4r.data.priors import JsonObject
+
+PARTS = ".parts"
+VIDEO_PARTS = "videos"
+LAYOUT = "data-layout.json"
+EXPORTED = "exported"  # `.parts/exported/data/`: the files `export files` wrote, while relaid out
+DATA_MARGIN = 0.98  # of the limit, for the parquet footer
+TIMESTAMP_TOLERANCE = 1e-4  # s, between consecutive episodes of a video file
+
+
+# -- videos ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VideoFile:
+    """A delivered video file holding a removed episode: the kept ones' segments, in file order."""
+
+    key: str
+    chunk: int
+    file: int
+    segments: tuple[Segment, ...]
+    removed: tuple[int, ...]
+
+    def relative(self, info: JsonObject) -> str:
+        return str(info["video_path"]).format(
+            video_key=self.key, chunk_index=self.chunk, file_index=self.file
+        )
+
+    def part(self) -> str:
+        return f"{PARTS}/{VIDEO_PARTS}/{self.key}/chunk-{self.chunk:03d}-file-{self.file:03d}.json"
+
+
+def video_keys(names: list[str]) -> list[str]:
+    return sorted(
+        {c.split("/")[1] for c in names if c.startswith("videos/") and c.endswith("/chunk_index")}
+    )
+
+
+def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
+    """Every delivered video file holding an `excluded` episode (module doc), by key and file."""
+
+    if not excluded:
+        return []
+    columns: dict[str, list] = {}
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        names = pq.read_schema(path).names
+        wanted = ["episode_index", "length"] + [
+            f"videos/{k}/{x}"
+            for k in video_keys(names)
+            for x in ("chunk_index", "file_index", "from_timestamp", "to_timestamp")
+        ]
+        for name, values in pq.read_table(path, columns=wanted).to_pydict().items():
+            columns.setdefault(name, []).extend(values)
+    episodes = np.asarray(columns.get("episode_index", []), np.int64)
+    gone = np.isin(episodes, np.fromiter(excluded, np.int64))
+    out = []
+    for key in video_keys(list(columns)):
+        chunk = np.asarray(columns[f"videos/{key}/chunk_index"], np.int64)
+        file = np.asarray(columns[f"videos/{key}/file_index"], np.int64)
+        for c, f in sorted({(int(chunk[i]), int(file[i])) for i in np.flatnonzero(gone)}):
+            rows = np.flatnonzero((chunk == c) & (file == f))
+            kept = [
+                Segment(
+                    int(episodes[i]),
+                    float(columns[f"videos/{key}/from_timestamp"][i]),
+                    float(columns[f"videos/{key}/to_timestamp"][i]),
+                    int(columns["length"][i]),
+                )
+                for i in rows
+                if not gone[i]
+            ]
+            removed = tuple(int(episodes[i]) for i in rows if gone[i])
+            out.append(VideoFile(key, c, f, tuple(sorted(kept, key=lambda s: s.start)), removed))
+    return out
+
+
+def _cut_one(args: tuple[str, str, VideoFile, JsonObject]) -> JsonObject:
+    root, dest, video, info = Path(args[0]), Path(args[1]), args[2], args[3]
+    relative = video.relative(info)
+    done: JsonObject = {"path": relative, "removed": list(video.removed)}
+    if not video.segments:  # removed episodes only: the file is dropped
+        done |= {"dropped": True, "episodes": {}}
+    else:
+        feature = info["features"].get(video.key, {})
+        found = cut(
+            root / relative,
+            dest / relative,
+            list(video.segments),
+            float(info["fps"]),
+            feature.get("info"),
+        )
+        limit = float(info.get("video_files_size_in_mb") or 200) * 2**20
+        if found["bytes"] > max(limit, found["source_bytes"]):
+            raise ValueError(f"{relative}: {found['bytes']} bytes after the cut, over the limit")
+        done |= {"dropped": False, "episodes": found.pop("timestamps")} | found
+    part = dest / video.part()
+    part.parent.mkdir(parents=True, exist_ok=True)
+    partial = part.with_name(f".{part.name}.partial")
+    partial.write_text(json.dumps(done) + "\n")
+    partial.replace(part)
+    return done
+
+
+def export_videos(
+    root: Path, dest: Path, excluded: set[int], part: str = "0/1", workers: int = 1
+) -> list[JsonObject]:
+    """This part's touched video files (`touched_videos`[i::n]) cut into `dest` at their paths,
+    each with `dest/.parts/videos/<key>/chunk-C-file-F.json` (its kept episodes' new timestamps,
+    by delivered episode); done files skipped (resumable)."""
+
+    i, n = (int(v) for v in part.split("/"))
+    info = json.loads((root / "meta" / "info.json").read_text())
+    mine = touched_videos(root, excluded)[i::n]
+    todo = [v for v in mine if not (dest / v.part()).exists()]
+    print(f"videos part {part}: {len(mine)} touched files, {len(todo)} to cut", flush=True)
+    jobs = [(str(root), str(dest), v, info) for v in todo]
+    if workers <= 1 or len(jobs) <= 1:
+        return [_cut_one(j) for j in jobs]
+    import multiprocessing as mp
+
+    with ProcessPoolExecutor(min(workers, len(jobs)), mp_context=mp.get_context("spawn")) as pool:
+        return list(pool.map(_cut_one, jobs))
+
+
+def video_timestamps(
+    root: Path, dest: Path, excluded: set[int]
+) -> dict[str, dict[int, tuple[float, float]]]:
+    """Per video key, the new (from, to) of each kept delivered episode of a cut file; every
+    touched file must have its part (`export_videos`)."""
+
+    info = json.loads((root / "meta" / "info.json").read_text())
+    out: dict[str, dict[int, tuple[float, float]]] = {}
+    missing = []
+    for video in touched_videos(root, excluded):
+        part = dest / video.part()
+        if not part.exists():
+            missing.append(video.relative(info))
+            continue
+        done = json.loads(part.read_text())
+        kept = {int(e): (float(a), float(b)) for e, (a, b) in done["episodes"].items()}
+        if sorted(kept) != sorted(s.episode for s in video.segments):
+            raise SystemExit(f"{video.relative(info)}: cut episodes differ from meta/episodes")
+        out.setdefault(video.key, {}).update(kept)
+    if missing:
+        raise SystemExit(f"{len(missing)} video files not cut: {missing[:5]}")
+    return out
+
+
+def with_video_timestamps(
+    table: pa.Table, timestamps: dict[str, dict[int, tuple[float, float]]], delivered: list[int]
+) -> pa.Table:
+    """`meta/episodes` rows (`delivered`: each row's delivered episode) with the cut files'
+    episodes on their new timeline."""
+
+    for key, moved in timestamps.items():
+        for k, name in enumerate(("from_timestamp", "to_timestamp")):
+            column = f"videos/{key}/{name}"
+            if column not in table.column_names:
+                continue
+            values = table[column].to_pylist()
+            values = [
+                moved[e][k] if e in moved else v for e, v in zip(delivered, values, strict=True)
+            ]
+            at = table.column_names.index(column)
+            table = table.set_column(at, column, pa.array(values, table.schema.field(column).type))
+    return table
+
+
+# -- data --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Piece:
+    """A file of the final data layout: row groups [start, stop) of an exported data file."""
+
+    source: str  # relative path the `files` stage wrote (`data_path` of the delivered file)
+    start: int
+    stop: int
+    whole: bool  # every row group of the source
+    chunk: int
+    file: int
+    first: int  # first and last exported episode
+    last: int
+
+
+def _row_groups(path: Path) -> tuple[list[int], list[int]]:
+    """Per row group of an exported data file (one per episode): compressed bytes, episode."""
+
+    metadata = pq.read_metadata(path)
+    sizes = [
+        sum(g.column(j).total_compressed_size for j in range(g.num_columns))
+        for g in (metadata.row_group(i) for i in range(metadata.num_row_groups))
+    ]
+    column = pq.ParquetFile(path).schema_arrow.get_field_index("episode_index")
+    episodes = []
+    for i in range(metadata.num_row_groups):
+        stats = metadata.row_group(i).column(column).statistics
+        if stats is None or not stats.has_min_max or stats.min != stats.max:
+            table = pq.ParquetFile(path).read_row_group(i, columns=["episode_index"])
+            values = np.unique(table["episode_index"].to_numpy())
+            if len(values) != 1:
+                raise ValueError(f"{path}: row group {i} holds {len(values)} episodes")
+            episodes.append(int(values[0]))
+        else:
+            episodes.append(int(stats.min))
+    return sizes, episodes
+
+
+def data_layout(base: Path, sources: list[str], info: JsonObject) -> list[Piece]:
+    """The final data files (module doc) from the exported ones (`sources`, in delivered order,
+    under `base`): each cut where its row groups pass the limit, numbered in order."""
+
+    limit = float(info.get("data_files_size_in_mb") or 100) * 2**20 * DATA_MARGIN
+    per_chunk = int(info.get("chunks_size") or 1000)
+    out, g = [], 0
+    for source in sources:
+        sizes, episodes = _row_groups(base / source)
+        cuts, total = [0], 0
+        for k, size in enumerate(sizes):
+            if total and total + size > limit:
+                cuts.append(k)
+                total = 0
+            total += size
+        cuts.append(len(sizes))
+        for a, b in itertools.pairwise(cuts):
+            whole = a == 0 and b == len(sizes)
+            out.append(
+                Piece(
+                    source, a, b, whole, g // per_chunk, g % per_chunk, episodes[a], episodes[b - 1]
+                )
+            )
+            g += 1
+    return out
+
+
+def target(piece: Piece, info: JsonObject) -> str:
+    return str(info["data_path"]).format(chunk_index=piece.chunk, file_index=piece.file)
+
+
+def relayout_data(dest: Path, sources: list[str], info: JsonObject) -> list[Piece]:
+    """`dest/data/` in the final layout (`data_layout`), recorded in `.parts/data-layout.json`
+    (a second call reads it back); the exported files are moved to `.parts/exported/` while
+    the new ones are written, then removed. A root whose layout is the delivered one is left
+    as it is."""
+
+    record = dest / PARTS / LAYOUT
+    if record.exists():
+        return [Piece(**p) for p in json.loads(record.read_text())]
+    pieces = data_layout(dest, sources, info)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    if all(p.whole and target(p, info) == p.source for p in pieces):
+        record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
+        return pieces
+    old = dest / PARTS / EXPORTED
+    if not (old / "data").exists():
+        old.mkdir(parents=True, exist_ok=True)
+        (dest / "data").rename(old / "data")
+    shutil.rmtree(dest / "data", ignore_errors=True)  # a relayout stopped half-way
+    for p in pieces:
+        source, out = old / p.source, dest / target(p, info)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if p.whole and target(p, info) == p.source and source.is_symlink():
+            out.symlink_to(source.resolve())  # the same file at the same path (a linked export)
+            continue
+        if p.whole:
+            shutil.copyfile(source, out)
+            continue
+        reader = pq.ParquetFile(source)
+        partial = out.with_name(f".{out.name}.partial")
+        with pq.ParquetWriter(partial, reader.schema_arrow) as writer:
+            for k in range(p.start, p.stop):
+                group = reader.read_row_group(k)
+                writer.write_table(group, row_group_size=max(group.num_rows, 1))
+        partial.replace(out)
+    record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
+    shutil.rmtree(old)
+    return pieces
+
+
+def with_data_files(table: pa.Table, pieces: list[Piece]) -> pa.Table:
+    """`meta/episodes` rows (exported numbering) with each episode's final data file."""
+
+    firsts = np.array([p.first for p in pieces], np.int64)
+    if (np.diff(firsts) <= 0).any():
+        raise ValueError("data files not in episode order")
+    episodes = table["episode_index"].to_numpy().astype(np.int64)
+    k = np.searchsorted(firsts, episodes, side="right") - 1
+    if (k < 0).any() or any(episodes[i] > pieces[k[i]].last for i in range(len(k))):
+        raise ValueError("an episode outside every data file")
+    for name, values in (
+        ("data/chunk_index", [pieces[j].chunk for j in k]),
+        ("data/file_index", [pieces[j].file for j in k]),
+    ):
+        at = table.column_names.index(name)
+        table = table.set_column(at, name, pa.array(values, table.schema.field(name).type))
+    return table
+
+
+# -- checks and stale files ---------------------------------------------------------------
+
+
+def referenced(info: JsonObject, episodes: pa.Table) -> tuple[set[str], set[str]]:
+    """The data and video files `meta/episodes` rows name (relative paths)."""
+
+    data = {
+        str(info["data_path"]).format(chunk_index=int(c), file_index=int(f))
+        for c, f in zip(
+            episodes["data/chunk_index"].to_pylist(),
+            episodes["data/file_index"].to_pylist(),
+            strict=True,
+        )
+    }
+    videos = set()
+    for key in video_keys(episodes.column_names):
+        for c, f in zip(
+            episodes[f"videos/{key}/chunk_index"].to_pylist(),
+            episodes[f"videos/{key}/file_index"].to_pylist(),
+            strict=True,
+        ):
+            videos.add(
+                str(info["video_path"]).format(video_key=key, chunk_index=int(c), file_index=int(f))
+            )
+    return data, videos
+
+
+def episodes_table(root: Path) -> pa.Table:
+    """The `meta/episodes` columns the layout needs, every file of `root`."""
+
+    tables = []
+    for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
+        names = pq.read_schema(path).names
+        wanted = [
+            c
+            for c in names
+            if c in ("episode_index", "length", "data/chunk_index", "data/file_index")
+            or (c.startswith("videos/") and c.count("/") == 2)
+        ]
+        tables.append(pq.read_table(path, columns=wanted))
+    return pa.concat_tables(tables, promote_options="permissive")
+
+
+def tiling_gaps(info: JsonObject, episodes: pa.Table) -> dict[str, str]:
+    """Video files (relative paths) whose episodes do not tile them from 0 (a gap is footage of
+    no episode, an overlap two episodes sharing frames), with the first offence."""
+
+    fps = float(info["fps"])
+    lengths = episodes["length"].to_numpy()
+    bad: dict[str, str] = {}
+    for key in video_keys(episodes.column_names):
+        c = episodes[f"videos/{key}/chunk_index"].to_numpy()
+        f = episodes[f"videos/{key}/file_index"].to_numpy()
+        a = episodes[f"videos/{key}/from_timestamp"].to_numpy().astype(np.float64)
+        b = episodes[f"videos/{key}/to_timestamp"].to_numpy().astype(np.float64)
+        order = np.lexsort((a, f, c))
+        at, current = 0.0, None
+        for i in order:
+            if (c[i], f[i]) != current:
+                current, at = (c[i], f[i]), 0.0
+            name = str(info["video_path"]).format(
+                video_key=key, chunk_index=int(c[i]), file_index=int(f[i])
+            )
+            if abs(a[i] - at) > max(TIMESTAMP_TOLERANCE, 0.5 / fps):
+                bad.setdefault(name, f"episode at {a[i]:.4f} s, the previous ends {at:.4f} s")
+            elif abs((b[i] - a[i]) * fps - lengths[i]) > 0.5:
+                bad.setdefault(name, f"{b[i] - a[i]:.4f} s for {lengths[i]} frames")
+            at = b[i]
+    return bad
+
+
+def check_layout(dest: Path, info: JsonObject, cut_files: set[str]) -> JsonObject:
+    """The export's file layout (module doc), from its `meta/episodes` and files: raises when a
+    data file is missing, unnamed or over the limit, or a video file the export cut
+    (`cut_files`) is not tiled by its episodes; returns the counts (delivered files not tiled
+    are counted, they are published as delivered)."""
+
+    table = episodes_table(dest)
+    data, videos = referenced(info, table)
+    on_disk = {str(p.relative_to(dest)) for p in (dest / "data").glob("*/*.parquet")}
+    # files no row names (a linked export's earlier layout) are not pushed (`push.py`): counted
+    problems = [f"missing {p}" for p in sorted(data - on_disk)]
+    limit = float(info.get("data_files_size_in_mb") or 100) * 2**20
+    rows = table.select(["data/chunk_index", "data/file_index"]).to_pylist()
+    per_file: dict[tuple[int, int], int] = {}
+    for r in rows:
+        key = (int(r["data/chunk_index"]), int(r["data/file_index"]))
+        per_file[key] = per_file.get(key, 0) + 1
+    for (c, f), count in per_file.items():
+        path = dest / str(info["data_path"]).format(chunk_index=c, file_index=f)
+        if path.exists() and path.stat().st_size > limit and count > 1:
+            problems.append(f"{path.relative_to(dest)}: {path.stat().st_size} bytes over the limit")
+    gaps = tiling_gaps(info, table)
+    problems += [f"{p}: {why}" for p, why in sorted(gaps.items()) if p in cut_files]
+    if problems:
+        raise SystemExit(f"layout: {len(problems)} problems: {problems[:5]}")
+    return {
+        "data_files": len(data),
+        "data_files_unnamed": len(on_disk - data),
+        "video_files": len(videos),
+        "video_files_cut": len(cut_files),
+        "delivered_video_files_not_tiled": len(gaps),
+    }
+
+
+def stale_paths(delivered: Path, dest: Path, info: JsonObject) -> list[str]:
+    """The delivered root's data, video and `meta/episodes` files the export no longer names
+    (relative paths): what the Hub copy must delete."""
+
+    data, videos = referenced(info, episodes_table(dest))
+    old_data, old_videos = referenced(
+        json.loads((delivered / "meta" / "info.json").read_text()), episodes_table(delivered)
+    )
+    meta = {str(p.relative_to(dest)) for p in (dest / "meta" / "episodes").glob("*/*.parquet")}
+    old_meta = {
+        str(p.relative_to(delivered)) for p in (delivered / "meta" / "episodes").glob("*/*.parquet")
+    }
+    return sorted((old_data - data) | (old_videos - videos) | (old_meta - meta))

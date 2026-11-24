@@ -1,12 +1,14 @@
 """The r4r/1 export in parts, for production (docs/output-spec.md; docs/production.md
 'Production run'): the dataset `r4r merge` writes, built per delivered data file so that many
 processes or jobs share a large dataset, and in the delivered file layout: each data file is the
-delivered one with r4r's columns added (same rows, same order, same path), `meta/episodes` keeps
-the delivered files and every delivered column. A push then replaces files one for one, and the
-video references (`videos/*` of `meta/episodes`) are untouched.
+delivered one with r4r's columns added (same rows, same order), `meta/episodes` keeps the
+delivered files and every delivered column. Removed episodes leave every file
+(`r4r.export_layout`): their data rows, their footage (video files cut, timestamps moved) and
+files left empty; data files over LeRobot's size limit are cut.
 
     python -m r4r.export context DATASET RECON           # once, after `r4r produce --finalize`
     python -m r4r.export files DATASET RECON DEST --part i/n --workers W
+    python -m r4r.export videos DATASET DEST --part i/n --workers W
     python -m r4r.export assemble DATASET RECON DEST
 
 1. `context`: each output part's layout and record keys (`r4r.merge.record_keys`) and the
@@ -25,11 +27,19 @@ video references (`videos/*` of `meta/episodes`) are untouched.
    not written, and the others are renumbered so that `episode_index`, `index` and
    `dataset_from_index` / `dataset_to_index` stay contiguous (`Renumbering`; LeRobot finds an
    episode by its position); a file all of whose episodes are excluded is not written.
-3. `assemble`: every delivered episode present; `meta/episodes` in the delivered files (one
-   schema), `meta/info.json`, `meta/stats.json` (delivered entries; r4r's features aggregated
-   from the per-episode statistics), `meta/robot.json` + `meta/robot/`, the card
-   (`DEST/.parts/README.md`), and `DEST/.parts/summary.json`: valid, flagged and risk shares
-   per camera, the worst replay and reconstruction differences.
+3. `videos` (with removed episodes): per delivered video file holding a removed episode
+   (the files `k mod n = i`), `DEST/<video_path>` with the kept episodes only and
+   `DEST/.parts/videos/<key>/chunk-C-file-F.json` (their new timestamps); a file of removed
+   episodes only is dropped (`r4r.export_layout.export_videos`, `r4r.video_cut`).
+4. `assemble`: every delivered episode present; the data files laid out within
+   `data_files_size_in_mb` (`r4r.export_layout.relayout_data`; the delivered layout when every
+   file fits); `meta/episodes` in the delivered files (one schema; data files and cut videos'
+   timestamps updated), `meta/info.json`, `meta/stats.json` (delivered entries; r4r's features
+   aggregated from the per-episode statistics), `meta/robot.json` + `meta/robot/`, the card
+   (`DEST/.parts/README.md`), `DEST/.parts/stale.json` (the delivered files the export no
+   longer names: the push deletes them), the layout checked (`check_layout`), and
+   `DEST/.parts/summary.json`: valid, flagged and risk shares per camera, the worst replay and
+   reconstruction differences.
 """
 
 from __future__ import annotations
@@ -50,7 +60,7 @@ import pyarrow as pa
 import pyarrow.compute
 import pyarrow.parquet as pq
 
-from r4r import episodes_parquet, removed, replay
+from r4r import episodes_parquet, export_layout, removed, replay
 from r4r.checks.gripper_sample import is_sample, summary_of
 from r4r.checks.gripper_view import view_files, views_of
 from r4r.merge import (
@@ -748,14 +758,17 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         raise SystemExit(f"{len(holder)} episodes exported of {total}")
     stats = {n: _Stats() for n in state.features}
     tally = _Tally(list(state.robot_json["cameras"]))
+    excluded = {int(e) for e in numbers.excluded}
+    # the cut video files' new timestamps (`export videos`), and the data files laid out
+    moved = export_layout.video_timestamps(root, dest, excluded) if numbers else {}
+    sources = [s["file"] for s in summaries if not s.get("empty")]
+    pieces = export_layout.relayout_data(dest, sources, state.info)
     cache: OrderedDict[int, pa.Table] = OrderedDict()
     for source in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
         wanted = pq.read_table(source, columns=["episode_index"])["episode_index"].to_numpy()
+        kept = [int(x) for x in wanted if not numbers.is_excluded(int(x))]
         if numbers:
-            wanted = np.array(
-                [numbers.episode(int(x)) for x in wanted if not numbers.is_excluded(int(x))],
-                np.int64,
-            )
+            wanted = np.array([numbers.episode(x) for x in kept], np.int64)
             if not len(wanted):
                 continue
         tables = []
@@ -771,6 +784,9 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         )
         if table["episode_index"].to_pylist() != wanted.tolist():
             raise SystemExit(f"{source.name}: episodes differ from the delivered file")
+        table = export_layout.with_data_files(table, pieces)
+        if moved:
+            table = export_layout.with_video_timestamps(table, moved, kept)
         relative = source.relative_to(root)
         (dest / relative).parent.mkdir(parents=True, exist_ok=True)
         episodes_parquet.write(table, dest / relative)
@@ -810,6 +826,16 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         info["total_episodes"] = total
         info["total_frames"] = int(info.get("total_frames", 0)) - numbers.total_frames
         info["splits"] = {"train": f"0:{total}"}
+    cut_parts = [json.loads(p.read_text()) for p in sorted(
+        (parts_dir / export_layout.VIDEO_PARTS).glob("*/*.json"))] if numbers else []  # fmt: skip
+    provenance["layout"] = {
+        "data_files": len(pieces),
+        "data_files_cut": sum(not p.whole for p in pieces),
+        "videos_cut": sum(not v["dropped"] for v in cut_parts),
+        "videos_stream_copied": sum(v.get("method") == "copy" for v in cut_parts),
+        "videos_reencoded": sum(v.get("method") == "reencode" for v in cut_parts),
+        "videos_dropped": sum(bool(v["dropped"]) for v in cut_parts),
+    }
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")
     delivered = root / "meta" / "stats.json"
@@ -820,6 +846,10 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         if found is not None:
             out_stats[name] = found
     (dest / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+    cut_files = {v["path"] for v in cut_parts if not v["dropped"]}
+    layout = export_layout.check_layout(dest, state.info, cut_files)
+    stale = export_layout.stale_paths(root, dest, state.info)
+    (parts_dir / "stale.json").write_text(json.dumps(stale) + "\n")
     _write_card(parts_dir, provenance, state.robot_json)
     if "removed" in provenance:
         card = parts_dir / "README.md"
@@ -842,6 +872,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         "check": {"m": checked[0], "rad": checked[1]},
         "replay": provenance["replay"],
         "commit": provenance["commit"],
+        "layout": layout | provenance["layout"] | {"stale_files": len(stale)},
     } | tally.result()
     (parts_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary), flush=True)
@@ -992,6 +1023,11 @@ def main() -> None:
     p.add_argument(
         "--produced-only", action="store_true", help="only the data files of produced episodes"
     )
+    p = sub.add_parser("videos")
+    p.add_argument("dataset")
+    p.add_argument("dest", type=Path)
+    p.add_argument("--part", default="0/1")
+    p.add_argument("--workers", type=int, default=1)
     p = sub.add_parser("assemble")
     p.add_argument("dataset")
     p.add_argument("reconstruction", type=Path)
@@ -1000,6 +1036,12 @@ def main() -> None:
     from r4r.cli import dataset_root
 
     root = dataset_root(args.dataset)
+    if args.command == "videos":
+        from r4r.data.lerobot import excluded_episodes
+
+        excluded = {int(e) for e in excluded_episodes(root)}
+        export_layout.export_videos(root, args.dest, excluded, args.part, args.workers)
+        return
     recon = _target_dir(args.reconstruction, root)
     if args.command == "context":
         print(json.dumps(context(root, recon))[:2000])

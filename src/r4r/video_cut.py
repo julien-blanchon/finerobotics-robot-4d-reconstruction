@@ -1,0 +1,292 @@
+"""A LeRobot v3 video file without the episodes an export removes (`r4r.export videos`,
+docs/output-spec.md 'Removed episodes'): the kept episodes' frames, in their order, on a new
+timeline from 0, so the file holds no footage of a removed episode and each kept episode's
+`from_timestamp` / `to_timestamp` are the sums of the lengths before it.
+
+- **Stream copy** when every cut lies on a clean keyframe (a keyframe presented after every
+  earlier packet and before every later one, as `lerobot.datasets.dataset_tools` checks): the
+  packets are copied, the frames are bit-identical.
+- **Re-encode** otherwise, with the source's codec, pixel format and keyframe interval (the
+  video feature's `video.*` settings when `meta/info.json` records them), a keyframe on every
+  episode's first frame (a later removal can copy), quality-first rate control capped at the
+  source's own bitrate so the file never grows past its share of the source.
+- **Checked** before it is kept: the written file decodes to exactly the kept frames on the
+  new timeline (one frame per 1/fps), and sampled frames (first, middle, last of every episode)
+  match the source: identical for a copy, PSNR >= `MIN_PSNR` for a re-encode.
+
+LeRobot's own `delete_episodes` cuts the same way and keeps each file's path; a file only
+shrinks, so it stays under `video_files_size_in_mb`."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+MIN_PSNR = 32.0  # dB, re-encoded sampled frames against the source (a second generation)
+ENCODERS = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}
+QUALITY = {"libx264": 18, "libx265": 20, "libsvtav1": 28}  # crf when the info records none
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A kept episode's part of a source video file (seconds, `meta/episodes` columns)."""
+
+    episode: int
+    start: float
+    stop: float
+    length: int
+
+
+def frame_times(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, Fraction]:
+    """Every frame's presentation time (s), in presentation order, and per packet in decode
+    order its pts and keyframe flag, with the stream's time base (packets only, no decode)."""
+
+    import av
+
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        base = Fraction(stream.time_base)
+        pts, keys = [], []
+        for packet in container.demux(stream):
+            if packet.size == 0:
+                continue
+            if packet.pts is None:
+                raise ValueError(f"{path}: a packet without pts")
+            pts.append(int(packet.pts))
+            keys.append(bool(packet.is_keyframe))
+    decode = np.asarray(pts, np.int64)
+    return np.sort(decode) * float(base), decode, np.asarray(keys, bool), base
+
+
+def frame_ranges(times: np.ndarray, segments: list[Segment], fps: float) -> list[tuple[int, int]]:
+    """Each segment's frames [a, b) in presentation order: those presented within half a frame
+    of [start, stop); their count must be the episode's length."""
+
+    half = 0.5 / fps
+    out = []
+    for s in segments:
+        a = int(np.searchsorted(times, s.start - half))
+        b = int(np.searchsorted(times, s.stop - half))
+        if b - a != s.length:
+            raise ValueError(
+                f"episode {s.episode}: {b - a} frames in [{s.start:.4f}, {s.stop:.4f}) s, "
+                f"length {s.length}"
+            )
+        out.append((a, b))
+    if any(b0 > a1 for (_, b0), (a1, _) in itertools.pairwise(out)):
+        raise ValueError("segments overlap or are out of order")
+    return out
+
+
+def clean_cuts(decode_pts: np.ndarray, keys: np.ndarray, ranges: list[tuple[int, int]]) -> bool:
+    """Whether every cut is a clean keyframe (module doc): there the decode-order packet index
+    is the presentation index, and no kept packet references a dropped one."""
+
+    n = len(decode_pts)
+    before = np.concatenate([[-np.inf], np.maximum.accumulate(decode_pts.astype(np.float64))])
+    after = np.concatenate(
+        [np.minimum.accumulate(decode_pts[::-1].astype(np.float64))[::-1], [np.inf]]
+    )
+
+    def clean(i: int) -> bool:
+        return i == n or (keys[i] and before[i] < decode_pts[i] == after[i])
+
+    return all(clean(a) and clean(b) for a, b in ranges)
+
+
+def _copy(source: Path, target: Path, ranges: list[tuple[int, int]], fps: float) -> None:
+    import av
+
+    with (
+        av.open(str(source)) as inp,
+        av.open(str(target), "w", options={"movflags": "faststart"}) as out,
+    ):
+        stream = inp.streams.video[0]
+        tick = round(1 / fps / stream.time_base)
+        copy = out.add_stream_from_template(stream, opaque=True)
+        offsets: list[int] = []
+        index, k = 0, 0
+        for packet in inp.demux(stream):
+            if packet.size == 0:
+                continue
+            while k < len(ranges) and index >= ranges[k][1]:
+                k += 1
+            if k == len(ranges):
+                break
+            if index >= ranges[k][0]:
+                if len(offsets) <= k:
+                    offsets.append(sum(y - x for x, y in ranges[:k]) * tick - packet.pts)
+                packet.pts += offsets[k]
+                if packet.dts is not None:
+                    packet.dts += offsets[k]
+                packet.stream = copy
+                out.mux(packet)
+            index += 1
+
+
+def _settings(
+    stream: object,
+    info: dict | None,
+    keys: np.ndarray,
+    decode_pts: np.ndarray,
+    base: Fraction,
+    fps: float,
+    size: int,
+) -> tuple[str, str, dict[str, str]]:
+    """Encoder, pixel format and options for a re-encode (module doc)."""
+
+    info = info or {}
+    name = stream.codec_context.name  # type: ignore[attr-defined]
+    encoder = ENCODERS.get(str(info.get("video.codec") or name), ENCODERS.get(name))
+    if encoder is None:
+        raise ValueError(f"no encoder for codec {name}")
+    pix_fmt = str(info.get("video.pix_fmt") or stream.codec_context.pix_fmt)  # type: ignore[attr-defined]
+    key_pts = np.sort(decode_pts[keys])
+    gap = np.diff(key_pts) * float(base) * fps
+    gop = int(info.get("video.g") or (round(float(np.median(gap))) if len(gap) else 2))
+    crf = info.get("video.crf") if info.get("video.crf") is not None else QUALITY[encoder]
+    seconds = len(decode_pts) / fps
+    # capped at the source's mean bitrate: the file stays under its share of the source (a
+    # second generation at that rate: 33.7 dB on abc-640x480, x264 crf 18)
+    kbps = max(int(size * 8 / max(seconds, 1e-6) / 1000), 50)
+    options = {"g": str(max(gop, 1)), "crf": str(crf)}
+    if info.get("video.preset") is not None:
+        options["preset"] = str(info["video.preset"])
+    if encoder == "libx264":
+        options |= {"maxrate": f"{kbps}k", "bufsize": f"{2 * kbps}k"}
+    elif encoder == "libx265":
+        options["x265-params"] = f"vbv-maxrate={kbps}:vbv-bufsize={2 * kbps}:log-level=error"
+    else:
+        options["svtav1-params"] = f"mbr={kbps}"
+    return encoder, pix_fmt, options
+
+
+def decoded(path: Path) -> Iterator[object]:
+    """The frames of `path` in presentation order."""
+
+    import av
+
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        yield from container.decode(stream)
+
+
+def _reencode(
+    source: Path, target: Path, ranges: list[tuple[int, int]], fps: float, info: dict | None
+) -> dict[str, str]:
+    import av
+
+    _, decode_pts, keys, base = frame_times(source)
+    starts = {a for a, _ in ranges}
+    rate = Fraction(fps).limit_denominator(1001)
+    with av.open(str(source)) as probe:
+        stream = probe.streams.video[0]
+        size = source.stat().st_size
+        encoder, pix_fmt, options = _settings(stream, info, keys, decode_pts, base, fps, size)
+        width, height = stream.codec_context.width, stream.codec_context.height
+    with av.open(str(target), "w", options={"movflags": "faststart"}) as out:
+        video = out.add_stream(encoder, rate=rate, options=options)
+        video.width, video.height, video.pix_fmt = width, height, pix_fmt
+        video.time_base = 1 / rate
+        k, written = 0, 0
+        for index, frame in enumerate(decoded(source)):
+            while k < len(ranges) and index >= ranges[k][1]:
+                k += 1
+            if k == len(ranges):
+                break
+            if index < ranges[k][0]:
+                continue
+            new = frame.reformat(width=width, height=height, format=pix_fmt)  # type: ignore[attr-defined]
+            new.pts, new.time_base = written, 1 / rate
+            new.pict_type = (
+                av.video.frame.PictureType.I if index in starts else av.video.frame.PictureType.NONE
+            )
+            for packet in video.encode(new):
+                out.mux(packet)
+            written += 1
+        for packet in video.encode():
+            out.mux(packet)
+    return {"encoder": encoder, "pix_fmt": pix_fmt} | options
+
+
+def _psnr(a: np.ndarray, b: np.ndarray) -> float:
+    mse = float(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2))
+    return math.inf if mse == 0 else 10 * math.log10(255.0**2 / mse)
+
+
+def verify(
+    source: Path, target: Path, ranges: list[tuple[int, int]], fps: float, exact: bool
+) -> dict[str, float]:
+    """The written file decodes to exactly the kept frames on the new timeline, and sampled
+    frames match the source (module doc). Raises when not."""
+
+    total = sum(b - a for a, b in ranges)
+    times, *_ = frame_times(target)
+    if len(times) != total:
+        raise ValueError(f"{target.name}: {len(times)} frames, {total} kept")
+    drift = float(np.abs(times - np.arange(total) / fps).max(initial=0.0))
+    if drift > 0.25 / fps:
+        raise ValueError(f"{target.name}: frame times off the 1/fps grid by {drift:.4f} s")
+    wanted: dict[int, int] = {}  # source index -> written index
+    written = 0
+    for a, b in ranges:
+        for i in {a, (a + b - 1) // 2, b - 1}:
+            wanted[i] = written + i - a
+        written += b - a
+    samples = {}
+    for index, frame in enumerate(decoded(source)):
+        if index in wanted:
+            samples[wanted[index]] = frame.to_ndarray(format="rgb24")  # type: ignore[attr-defined]
+        if index >= max(wanted):
+            break
+    worst, count = math.inf, 0
+    for index, frame in enumerate(decoded(target)):
+        count += 1
+        if index in samples:
+            worst = min(worst, _psnr(samples[index], frame.to_ndarray(format="rgb24")))  # type: ignore[attr-defined]
+    if count != total:
+        raise ValueError(f"{target.name}: {count} frames decode, {total} kept")
+    if (exact and worst != math.inf) or worst < MIN_PSNR:
+        raise ValueError(f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)")
+    return {"frames": float(total), "psnr_min": worst, "drift_s": drift}
+
+
+def cut(
+    source: Path, target: Path, segments: list[Segment], fps: float, info: dict | None = None
+) -> dict:
+    """`target`: `source` with only `segments` (module doc), checked; returns how, and each
+    kept episode's new (from, to) timestamps."""
+
+    times, decode_pts, keys, _ = frame_times(source)
+    ranges = frame_ranges(times, segments, fps)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.partial.mp4")
+    method, settings = "copy", {}
+    if clean_cuts(decode_pts, keys, ranges):
+        _copy(source, partial, ranges, fps)
+    else:
+        method, settings = "reencode", _reencode(source, partial, ranges, fps, info)
+    check = verify(source, partial, ranges, fps, exact=method == "copy")
+    partial.replace(target)
+    timeline, at = {}, 0
+    for s in segments:
+        timeline[s.episode] = (at / fps, (at + s.length) / fps)
+        at += s.length
+    return {
+        "method": method,
+        "settings": settings,
+        "bytes": target.stat().st_size,
+        "source_bytes": source.stat().st_size,
+        "source_frames": len(times),
+        "timestamps": {str(e): list(v) for e, v in timeline.items()},
+    } | check

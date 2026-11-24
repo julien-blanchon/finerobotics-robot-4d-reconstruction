@@ -199,10 +199,26 @@ provenance:
 When the priors exclude episodes (`exclude`: a delivered `meta/episodes` column and values,
 e.g. one robot unit whose camera fits no mount), they are left out of the export: neither their
 data rows nor their `meta/episodes` rows are written, the other episodes are renumbered so that
-`episode_index`, `index` and `dataset_from_index` / `dataset_to_index` stay contiguous (the
-videos are unchanged: each episode keeps its delivered `videos/*` references), `total_episodes`,
-`total_frames` and `splits` count the exported episodes, and `r4r.excluded` gives
-`{"episodes", "frames", "rule"}`. The delivered `source/*` columns keep each episode's identity.
+`episode_index`, `index` and `dataset_from_index` / `dataset_to_index` stay contiguous,
+`total_episodes`, `total_frames` and `splits` count the exported episodes, and `r4r.excluded`
+gives `{"episodes", "frames", "rule"}`. The delivered `source/*` columns keep each episode's
+identity.
+
+**File layout** (`r4r.export_layout`, since 2026-11-24). A removed episode leaves the videos
+too: each video file holding one is cut to its kept episodes, at its own path (`r4r.video_cut`:
+stream copy when the cuts lie on keyframes, LeRobot's case; else a re-encode with the source's
+codec, pixel format and keyframe interval, a keyframe on every episode start, the bitrate capped
+at the source's, PSNR >= 32 dB on sampled frames), the kept episodes' `from_timestamp` /
+`to_timestamp` restart at 0, and a file of removed episodes only is deleted. Files only shrink,
+as with LeRobot's `delete_episodes`, so they stay within `video_files_size_in_mb`; an emptied
+file leaves a gap in the file indices, as there. Data files are cut at episode boundaries to
+`data_files_size_in_mb` (r4r's columns roughly double a delivered file) and numbered in order
+from `chunk-000/file-000` (`chunks_size` per chunk), so the sorted files follow `index`; a root
+whose files all fit keeps the delivered layout. Every episode's video range tiles its file with
+no footage outside an episode; the post-push check verifies the Hub copy (no unnamed data, video
+or `meta/episodes` file, sizes, tiling, the sampled and removal-adjacent files decoding to
+exactly their episodes' frames). `r4r.layout` counts the files cut, copied, re-encoded and
+dropped.
 
 `format` changes only when a published feature or column changes meaning; `commit` is the r4r
 checkout that wrote it (`+dirty` when it had changes); `priors_sha256` hashes the priors JSON and

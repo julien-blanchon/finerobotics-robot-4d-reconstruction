@@ -190,8 +190,11 @@ class SilhouetteFit:
 
 
 # Bodies whose names match are fingers (down-weighted, and what `arms_seen` counts)
-# The last two: Trossen WXAI jaws (`*_gripper_left/right`), i2rt YAM jaws (`*_tip_left/right`)
-FINGERS = r"link7$|link8$|finger|_gripper_(left|right)$|_tip_(left|right)$"
+# Then: Trossen WXAI jaws (`*_gripper_left/right`), i2rt YAM jaws (`*_tip_left/right`), the
+# SO-100 / SO-101 moving jaw (`*_moving_jaw_so100_v1_link`, `*_moving_jaw_so101_v1_link`)
+FINGERS = (
+    r"link7$|link8$|finger|_gripper_(left|right)$|_tip_(left|right)$|moving_jaw_so10[01]_v1_link$"
+)
 
 
 def surface_points(

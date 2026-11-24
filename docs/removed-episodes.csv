@@ -52,3 +52,4 @@ robomind2/dual-franka-real-all-tasks,camera_no_pose,"excluded in priors, re-expo
 robomind2/dual-franka-sim-a7e895337643,joint_jumps,"excluded in priors, re-export pending",1
 syngrasp-1b/syngrasp-1b,gripper_fault,"excluded in priors, re-export pending",20
 syngrasp-1b/syngrasp-1b,joint_jumps,"excluded in priors, re-export pending",879
+vista-umi-5k/fastumi-pro-40fps,missing_signal,"excluded in priors, export pending",48

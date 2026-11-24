@@ -4,10 +4,15 @@ abc-130k/abc-640x480,misplaced_video,removed on the Hub,33
 abc-130k/abc-640x480,not_published_upstream,removed on the Hub,2722
 abc-130k/abc-848x480,misplaced_video,removed on the Hub,96
 abc-130k/abc-848x480,not_published_upstream,removed on the Hub,50
+agibot-world/g2-cohort-02,idle_robot,"excluded in priors, re-export pending",1
 airoa-moma-5k/airoa-moma-5k,unit_excluded,removed on the Hub,717
+daimon-infinity/ugripper-left,idle_robot,"excluded in priors, re-export pending",31
+daimon-infinity/ugripper-right,idle_robot,"excluded in priors, re-export pending",16
+deco50/body35,idle_robot,"excluded in priors, re-export pending",1
 droid/droid,camera_no_pose,"excluded in priors, re-export pending",12289
 droid/droid,robot_idle,"excluded in priors, re-export pending",46
 droid/droid,stale_state,"excluded in priors, re-export pending",2
+fastumi-100k/fastumi-single-arm,idle_robot,"excluded in priors, re-export pending",2
 fastumi-100k/fastumi-single-arm,tracker_frozen,removed on the Hub,13
 fetchman/fetchman-data,joint_jumps,removed on the Hub,5
 fineart/fineart,camera_no_pose,removed on the Hub,170
@@ -15,18 +20,23 @@ full-folding/full_folding,camera_no_pose,removed on the Hub,188
 full-folding/full_folding,joint_jumps,"excluded in priors, re-export pending",7
 g1-childrens-table/g1_wbt_dex1_building-children-table,export_refused,"excluded in priors, re-export pending",11
 galaxea-open-world/r1-lite,joint_jumps,removed on the Hub,8
+hiw-500/hiw-500,idle_robot,"excluded in priors, re-export pending",3
 hiw-500/hiw-500,robot_idle,removed on the Hub,1
 hy-embodied/hy-embodied,camera_no_pose,"excluded in priors, re-export pending",5047
+hy-embodied/hy-embodied,idle_robot,"excluded in priors, re-export pending",1
 interndata-a1-sim/agilex-split-aloha,joint_jumps,removed on the Hub,259
 interndata-a1-sim/franka-b090d20bcf,joint_jumps,removed on the Hub,65
 kai0/task_a--advantage,camera_no_pose,removed on the Hub,488
 kai0/task_a--base,camera_no_pose,removed on the Hub,488
 kai0/task_a--dagger,camera_no_pose,removed on the Hub,489
+molmoact2-yam/bimanual-yam,idle_robot,"excluded in priors, re-export pending",40
 molmoact2-yam/bimanual-yam,robot_idle,removed on the Hub,2
 molmobot/rby1-open,joint_jumps,removed on the Hub,1
 molmobot/rby1-pick-10,joint_jumps,removed on the Hub,1
+openneodata/umi-single,idle_robot,"excluded in priors, re-export pending",2
 primebot-challenge/official_data--robot_data--partial_task_batch4_train,robot_idle,removed on the Hub,1
 realomni-10kh/realomni-10kh,camera_no_pose,"excluded in priors, re-export pending",1872
+realomni-10kh/realomni-10kh,missing_signal,"excluded in priors, re-export pending",7945
 robocoin/lane02-agilex-cobot-magic,camera_no_pose,"excluded in priors, re-export pending",2665
 robocoin/lane02-agilex-cobot-magic,joint_jumps,removed on the Hub,1
 robocoin/lane103-aloha,frozen_video,removed on the Hub,11
@@ -36,7 +46,9 @@ robointer-droid/robointer-droid,robot_idle,removed on the Hub,43
 robointer-droid/robointer-droid,stale_state,removed on the Hub,2
 robomind/ur5e-real,stale_state,dataset dropped (never pushed),1
 robomind2/agilex-5b28c0d50bec,camera_no_pose,removed on the Hub,3827
+robomind2/agilex-5b28c0d50bec,idle_robot,"excluded in priors, re-export pending",4
 robomind2/agilex-5b28c0d50bec,stale_state,"excluded in priors, re-export pending",498
 robomind2/dual-franka-real-all-tasks,camera_no_pose,"excluded in priors, re-export pending",3527
+robomind2/dual-franka-sim-a7e895337643,joint_jumps,"excluded in priors, re-export pending",1
 syngrasp-1b/syngrasp-1b,gripper_fault,"excluded in priors, re-export pending",20
 syngrasp-1b/syngrasp-1b,joint_jumps,"excluded in priors, re-export pending",879

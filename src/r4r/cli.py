@@ -1497,6 +1497,11 @@ class Reconstruct:
         }
         if any(lost.values()):
             summary["lost_frames"] = {n: k for n, k in lost.items() if k}
+        # Short lost-tracking gaps interpolated between two recorded poses (`_floating`): runs
+        # (first timestep, count) per floating pose; those frames have a pose, not a record
+        if rig.loaded[0].filled:
+            filled = rig.loaded[0].filled
+            summary["filled_frames"] = {n: [list(r) for r in v] for n, v in filled.items()}
         light = set(unknowns.free) | (set(checked) if summary.get("flagged") else set())
         if light - set(names):  # a body solved (a re-placed robot base): every camera with it
             light |= set(names)

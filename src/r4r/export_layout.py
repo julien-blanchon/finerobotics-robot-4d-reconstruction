@@ -126,6 +126,8 @@ def _cut_one(args: tuple[str, str, VideoFile, JsonObject, bool]) -> JsonObject:
         feature = info["features"].get(video.key, {})
         meta = feature.get("info") or {}
         depth = bool(meta.get("is_depth_map") or meta.get("video.is_depth_map"))
+        limit = float(info.get("video_files_size_in_mb") or 200) * 2**20
+        source_bytes = (root / relative).stat().st_size
         found = cut(
             root / relative,
             dest / relative,
@@ -133,8 +135,8 @@ def _cut_one(args: tuple[str, str, VideoFile, JsonObject, bool]) -> JsonObject:
             float(info["fps"]),
             meta,
             swap=swap and not depth,  # RGB cameras only, as the colour fix
+            budget=int(max(limit, source_bytes)),  # a re-encode's retries stay under it
         )
-        limit = float(info.get("video_files_size_in_mb") or 200) * 2**20
         if found["bytes"] > max(limit, found["source_bytes"]):
             raise ValueError(f"{relative}: {found['bytes']} bytes after the cut, over the limit")
         done |= {"dropped": False, "episodes": found.pop("timestamps")} | found

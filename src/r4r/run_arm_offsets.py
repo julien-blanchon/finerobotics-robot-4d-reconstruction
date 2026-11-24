@@ -62,7 +62,8 @@ class RunConfig:
     """The fit's settings (`setup` options of `priors/production.json`)."""
 
     camera: str = "ego"
-    # The run of an episode: this `meta/episodes` column with its last `-<counter>` removed
+    # The run of an episode: this `meta/episodes` column with its last `-<counter>` removed,
+    # or (`station...`) a setup key of the priors episodes table, e.g. `station.top_head`
     column: str = "source/trajectory_id"
     sides: tuple[str, ...] = ("left", "right")
     joints: tuple[str, ...] = (
@@ -126,6 +127,7 @@ class RunConfig:
     min_before_hand: float = 6.0
     inflate: float = 1.7
     inflate_hand: float = 1.25
+    note: str = ""  # documentation only
 
     @classmethod
     def from_options(cls, options: dict[str, Any]) -> RunConfig:
@@ -153,9 +155,20 @@ def runs(root: Path, config: RunConfig) -> dict[str, list[tuple[int, int]]]:
     import pandas as pd
 
     files = sorted((root / "meta" / "episodes").glob("*/*.parquet"))
-    table = pd.concat(
-        [pd.read_parquet(f, columns=["episode_index", "length", config.column]) for f in files]
-    )
+    if config.column.startswith("station"):
+        # the priors episodes table's setup key (Kai0: `station.top_head` = c<chunk>-f<file>)
+        from r4r.data.priors import episode_table_path
+
+        lengths = pd.concat(
+            [pd.read_parquet(f, columns=["episode_index", "length"]) for f in files]
+        )
+        keys = pd.read_parquet(episode_table_path(root), columns=["episode", config.column])
+        keys = keys.dropna().drop_duplicates("episode")
+        table = lengths.merge(keys, left_on="episode_index", right_on="episode")
+    else:
+        table = pd.concat(
+            [pd.read_parquet(f, columns=["episode_index", "length", config.column]) for f in files]
+        )
     out: dict[str, list[tuple[int, int]]] = {}
     for e, n, tid in zip(table.episode_index, table.length, table[config.column], strict=True):
         out.setdefault(run_name(tid), []).append((int(e), int(n)))
@@ -770,7 +783,7 @@ def write(table_path: Path, root: Path, results: list[dict], config: RunConfig) 
         for side in config.sides:
             arm = r.get("arms", {}).get(side, {})
             ok = arm.get("status") == "applied"
-            for joint, d in zip(config.joint_names(side), arm.get("deg") or [None] * 4, strict=True):
+            for joint, d in zip(config.joint_names(side), arm.get("deg") or [None] * len(config.joints), strict=True):
                 values[f"offset.{joint}"] = round(math.radians(d), 6) if ok and d is not None else None
             if not ok and arm.get("status") != "zero":
                 flags.append(f"{side} arm offsets not applied ({arm.get('status', r['status'])})")
@@ -839,6 +852,7 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
     work = context.target / f".run-arm-offsets-{names[0]}"
     masks = work / "masks" if context.masks is None else context.masks / config.camera
     masks.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)  # also with `--masks` elsewhere: the selection goes here
     chosen = select(root, names, config)
     selection = work / "selection.json"
     selection.write_text(json.dumps(chosen))

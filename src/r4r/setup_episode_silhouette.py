@@ -142,6 +142,10 @@ class Options:
     # (`lookat_seeds`), added to the seeds before `screen`; with `seeds` empty, the only ones
     lookat: tuple[int, float, float] = ()  # type: ignore[assignment]
     focal: float = 0.0  # >0: the focal held (px at the video size) instead of the priors'
+    # (metres, degrees): every start's position kept within `metres` of the first seed's and
+    # its turn within `degrees` of the start (projected after each Adam step): a record that is
+    # close but not exact (VITRA's head camera), where a free fit trades depth for scale
+    bound: tuple[float, float] = ()  # type: ignore[assignment]
     # Per setup (`station` of the episodes table) instead of per episode: two of up to `tries`
     # episodes of the setup fitted alone must agree within `agree_px` (px at 512), then one fit
     # on both; the pose is written to every episode of the setup (`run_setups`)
@@ -180,7 +184,7 @@ class Options:
         values = dict(raw)
         if "still" in values:
             values["still"] = tuple(int(v) for v in values["still"])  # type: ignore[union-attr]
-        for key in ("wide", "lookat", "only"):
+        for key in ("wide", "lookat", "only", "bound"):
             if key in values:
                 values[key] = tuple(values[key])  # type: ignore[arg-type]
         if "moving" in values:
@@ -1352,6 +1356,10 @@ class Fitter:
         t.requires_grad_(True)
         w = torch.zeros(len(starts), 3, dtype=torch.float64, device=self.device, requires_grad=True)
         opt = torch.optim.Adam([t, w], lr=0.01)
+        centre = None
+        if self.o.bound and self.seeds:
+            centre = torch.tensor(np.asarray(self.seeds[0][1]), device=self.device)
+            metres, radians = float(self.o.bound[0]), math.radians(float(self.o.bound[1]))
         which = None
         for i in range(self.o.steps):
             cap = self.o.cap * (3 if i < self.o.steps // 3 else 1)
@@ -1363,6 +1371,11 @@ class Fitter:
             opt.zero_grad()
             loss.sum().backward()
             opt.step()
+            if centre is not None:  # `bound`: project back into the allowed region
+                with torch.no_grad():
+                    d = t - centre
+                    t.copy_(centre + d * (metres / d.norm(dim=-1, keepdim=True).clamp_min(metres)))
+                    w.mul_(radians / w.norm(dim=-1, keepdim=True).clamp_min(radians))
             if i == self.o.steps * 2 // 3:
                 for g in opt.param_groups:
                     g["lr"] = 0.0025

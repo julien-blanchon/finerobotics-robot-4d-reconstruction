@@ -93,6 +93,9 @@ class Episode[T: IntVar, NState: IntVar]:
     # A mobile base's recorded motion since the first timestep, in its own frame [T, 4, 4]
     # (from the priors' `base_odometry`), the start of its per-frame pose
     base_motion: Tensor[[T, *Mat4x4]] | None = None
+    # Per floating pose (`r4r.data.lerobot.floating_name`), the runs (first timestep, count)
+    # whose lost tracking was interpolated between two recorded poses
+    filled: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
 
 
 def usable_steps(steps: int) -> range:

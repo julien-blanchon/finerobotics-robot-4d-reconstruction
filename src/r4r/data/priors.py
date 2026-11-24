@@ -483,6 +483,9 @@ class FloatingPose:
     # The device's name in the output (`observation.base.<name>.pose`); empty: the end effector
     # below the chain, else `device<k>`
     name: str = ""
+    # Longest run of lost frames (tracking lost between two recorded poses) interpolated, in
+    # frames at the dataset's rate; None: `r4r.data.lerobot.FILL_FRAMES`, 0: never
+    fill: int | None = None
 
     @property
     def posed_later(self) -> bool:
@@ -1111,6 +1114,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 tuple(f.get("chunks", ())),
                 (f["step"]["feature"], tuple(f["step"]["columns"])) if "step" in f else None,
                 f.get("name", ""),
+                None if f.get("fill") is None else int(f["fill"]),
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

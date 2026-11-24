@@ -328,7 +328,8 @@ def load_episode(
     cameras = _world_cameras(cameras, every, priors, record, robot, root, feature)
     cameras = [_corrected(c) for c in cameras]
     joints = priors.joint_map(_joints(robot, priors.replaced))
-    state, base_motion = _measurements(every, priors, feature, stride, joints)
+    filled: dict[str, list[tuple[int, int]]] = {}
+    state, base_motion = _measurements(every, priors, feature, stride, joints, filled)
     if priors.base_odometry is not None and priors.base_odometry.kind == "legged":
         priors, base_motion = _legged_base(root, robot, priors, every, joints, feature, stride)
     return Episode(
@@ -342,6 +343,7 @@ def load_episode(
         station=None if record is None else record.station,
         camera_stations=own,
         base_motion=base_motion,
+        filled=filled,
     )
 
 
@@ -661,13 +663,16 @@ def _measurements(
     feature: str | tuple[str, ...],
     stride: int,
     joints: tuple[JointMap, ...] = (),
+    filled: dict[str, list[tuple[int, int]]] | None = None,
 ) -> tuple[Tensor[[int, int]], Tensor[[int, *Mat4x4]] | None]:
     """The robot's state and base motion at every `stride`-th frame of the episode `every`.
 
     Both are measured with the joints: frame t's come from frame t + `state_shift` (a known
     video/joint-state offset, in frames at the dataset's rate whatever the stride), clamped.
     A low-rate column (a joint map's `period`) is first interpolated between its samples over
-    the episode's every row (`r4r.replay.resampled`, as the replayer does).
+    the episode's every row (`r4r.replay.resampled`, as the replayer does). `filled`, when
+    given, receives per floating pose (`floating_name`) the runs (first measured step, count)
+    whose lost record was interpolated (`_floating`).
     """
 
     index = _measured_steps(every, priors, stride)
@@ -684,14 +689,62 @@ def _measurements(
         for column, period in periods.items():
             state[:, column] = torch.from_numpy(resampled(state[:, column].numpy(), period))
     state = state[index]
-    for pose in priors.floating:
-        state = torch.cat([state, _floating(every, pose, index)], dim=1)
+    for k, pose in enumerate(priors.floating):
+        joints6, bridged = _floating(every, pose, index)
+        state = torch.cat([state, joints6], dim=1)
+        if filled is not None and bridged.any():
+            filled[floating_name(pose, k)] = _runs(bridged)
     return state, _base_motion(priors, rows) if recorded else None
+
+
+def floating_name(pose: FloatingPose, k: int) -> str:
+    """A floating pose's name in the episode record: its own `name`, else `device<k>`."""
+
+    return pose.name or f"device{k}"
+
+
+def _runs(mask: Tensor[[int]]) -> list[tuple[int, int]]:
+    """The runs of true values of `mask`: (first index, count)."""
+
+    edges = torch.diff(torch.cat([mask.new_zeros(1), mask, mask.new_zeros(1)]).int())
+    starts = torch.nonzero(edges == 1).flatten().tolist()
+    ends = torch.nonzero(edges == -1).flatten().tolist()
+    return [(a, b - a) for a, b in zip(starts, ends, strict=True)]
+
+
+# Lost-tracking gaps of at most this many frames (~0.33 s at 30 fps) between two recorded
+# poses are interpolated (priors `floating` `fill`, 0: never); longer gaps stay NaN
+FILL_FRAMES = 10
+
+
+def _filled(
+    rotation: Tensor[[int, 3, 3]], position: Tensor[[int, 3]], longest: int
+) -> tuple[Tensor[[int, 3, 3]], Tensor[[int, 3]], Tensor[[int]]]:
+    """Interior runs of lost frames (non-finite rotation or position) of at most `longest`
+    frames, with a recorded pose on both sides, interpolated between those two poses: the
+    position linearly, the rotation along the geodesic (`R_a exp(s log(R_a^T R_b))`), at the
+    run's share of the way s. Also the mask of the interpolated frames."""
+
+    lost = ~(rotation.isfinite().all((1, 2)) & position.isfinite().all(1))
+    done = torch.zeros_like(lost)
+    if longest <= 0 or not lost.any():
+        return rotation, position, done
+    rotation, position = rotation.clone(), position.clone()
+    for start, count in _runs(lost):
+        a, b = start - 1, start + count
+        if count > longest or a < 0 or b >= len(lost):
+            continue
+        s = torch.arange(1, count + 1, dtype=position.dtype) / (count + 1)
+        position[start:b] = position[a] + s[:, None] * (position[b] - position[a])
+        turn = se3.so3_log(rotation[a].T @ rotation[b])
+        rotation[start:b] = rotation[a] @ se3.so3_exp(s[:, None] * turn)
+        done[start:b] = True
+    return rotation, position, done
 
 
 def _floating(
     every: Mapping[str, Column], pose: FloatingPose, index: Tensor[[int]]
-) -> Tensor[[int, 6]]:
+) -> tuple[Tensor[[int, 6]], Tensor[[int]]]:
     """A recorded 6-DoF pose as the joints of a floating chain at the rows `index` of the
     episode `every`: x, y, z (m), then yaw, pitch, roll of `Rz Ry Rx` (rad, unwrapped over those
     rows; priors `floating`). A frame whose orientation is not finite or all zeros where zeros
@@ -699,10 +752,12 @@ def _floating(
     the device: RealOmni writes zero quaternions and `state_valid` false, DiverseUMI NaN) is not
     a pose: its six columns are NaN, so the chain's
     bodies and cameras have no pose there. A pose recorded per tracking chunk is first moved
-    into the episode's reference chunk (`_bridged`)."""
+    into the episode's reference chunk (`_bridged`). Then a short gap of lost frames between
+    two recorded poses (at most `pose.fill`, default `FILL_FRAMES`) is interpolated
+    (`_filled`); also returned: which of the rows `index` were interpolated."""
 
     if pose.posed_later:  # posed after the reconstruction (`FloatingPose.posed_later`)
-        return torch.full((len(index), 6), torch.nan)
+        return torch.full((len(index), 6), torch.nan), torch.zeros(len(index), dtype=torch.bool)
     values = _columns(every, pose.feature)
     position = pose.scale * values[:, list(pose.position)]
     orientation = values[:, list(pose.orientation)]
@@ -717,8 +772,10 @@ def _floating(
         step[:, :3] *= pose.scale
         chunks = [_columns(every, name)[:, 0].long() for name in pose.chunks]
         rotation, position = _bridged(rotation, position, chunks, step)
+    longest = FILL_FRAMES if pose.fill is None else pose.fill
+    rotation, position, done = _filled(rotation, position, longest)
     rotation, position = rotation[index], position[index]
-    return torch.cat([position, rotations.zyx_angles(rotation)], dim=1)
+    return torch.cat([position, rotations.zyx_angles(rotation)], dim=1), done[index]
 
 
 BRIDGE_FRAMES = 15  # a chunk change is bridged by at most this many recorded steps

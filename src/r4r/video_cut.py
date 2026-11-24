@@ -31,9 +31,16 @@ import numpy as np
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+# a re-encode under MIN_PSNR is done again with twice the bitrate cap and crf - 4 (abc-848x480
+# file-271: 30.9 dB at the source's rate), at most this many times in all
+REENCODE_ATTEMPTS = 3
 MIN_PSNR = 32.0  # dB, re-encoded sampled frames against the source (a second generation)
 ENCODERS = {"h264": "libx264", "hevc": "libx265", "av1": "libsvtav1"}
 QUALITY = {"libx264": 18, "libx265": 20, "libsvtav1": 28}  # crf when the info records none
+
+
+class QualityError(ValueError):
+    """Re-encoded sampled frames under `MIN_PSNR` against the source."""
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,9 @@ def _copy(source: Path, target: Path, ranges: list[tuple[int, int]], fps: float)
                 packet.pts += offsets[k]
                 if packet.dts is not None:
                     packet.dts += offsets[k]
+                # every packet its duration: the muxer writes the last one's, else 0 and the
+                # mp4's last frame falls outside the stream (rby1-open file-408: 9256 of 9257)
+                packet.duration = tick
                 packet.stream = copy
                 out.mux(packet)
             index += 1
@@ -141,8 +151,10 @@ def _settings(
     base: Fraction,
     fps: float,
     size: int,
+    attempt: int = 0,
 ) -> tuple[str, str, dict[str, str]]:
-    """Encoder, pixel format and options for a re-encode (module doc)."""
+    """Encoder, pixel format and options for a re-encode (module doc); a later `attempt` (the
+    sampled frames under `MIN_PSNR`) doubles the bitrate cap and lowers the crf by 4 each time."""
 
     info = info or {}
     name = stream.codec_context.name  # type: ignore[attr-defined]
@@ -154,10 +166,11 @@ def _settings(
     gap = np.diff(key_pts) * float(base) * fps
     gop = int(info.get("video.g") or (round(float(np.median(gap))) if len(gap) else 2))
     crf = info.get("video.crf") if info.get("video.crf") is not None else QUALITY[encoder]
+    crf = max(int(crf) - 4 * attempt, 0)
     seconds = len(decode_pts) / fps
     # capped at the source's mean bitrate: the file stays under its share of the source (a
     # second generation at that rate: 33.7 dB on abc-640x480, x264 crf 18)
-    kbps = max(int(size * 8 / max(seconds, 1e-6) / 1000), 50)
+    kbps = max(int(2**attempt * size * 8 / max(seconds, 1e-6) / 1000), 50)
     options = {"g": str(max(gop, 1)), "crf": str(crf)}
     if info.get("video.preset") is not None:
         options["preset"] = str(info["video.preset"])
@@ -182,7 +195,12 @@ def decoded(path: Path) -> Iterator[object]:
 
 
 def _reencode(
-    source: Path, target: Path, ranges: list[tuple[int, int]], fps: float, info: dict | None
+    source: Path,
+    target: Path,
+    ranges: list[tuple[int, int]],
+    fps: float,
+    info: dict | None,
+    attempt: int = 0,
 ) -> dict[str, str]:
     import av
 
@@ -192,7 +210,9 @@ def _reencode(
     with av.open(str(source)) as probe:
         stream = probe.streams.video[0]
         size = source.stat().st_size
-        encoder, pix_fmt, options = _settings(stream, info, keys, decode_pts, base, fps, size)
+        encoder, pix_fmt, options = _settings(
+            stream, info, keys, decode_pts, base, fps, size, attempt
+        )
         width, height = stream.codec_context.width, stream.codec_context.height
     with av.open(str(target), "w", options={"movflags": "faststart"}) as out:
         video = out.add_stream(encoder, rate=rate, options=options)
@@ -224,6 +244,24 @@ def _psnr(a: np.ndarray, b: np.ndarray) -> float:
     return math.inf if mse == 0 else 10 * math.log10(255.0**2 / mse)
 
 
+def _samples(source: Path, ranges: list[tuple[int, int]]) -> dict[int, np.ndarray]:
+    """The source's first, middle and last frame of every kept range, by written index."""
+
+    wanted: dict[int, int] = {}  # source index -> written index
+    written = 0
+    for a, b in ranges:
+        for i in {a, (a + b - 1) // 2, b - 1}:
+            wanted[i] = written + i - a
+        written += b - a
+    samples = {}
+    for index, frame in enumerate(decoded(source)):
+        if index in wanted:
+            samples[wanted[index]] = frame.to_ndarray(format="rgb24")  # type: ignore[attr-defined]
+        if index >= max(wanted):
+            break
+    return samples
+
+
 def verify(
     source: Path, target: Path, ranges: list[tuple[int, int]], fps: float, exact: bool
 ) -> dict[str, float]:
@@ -237,18 +275,7 @@ def verify(
     drift = float(np.abs(times - np.arange(total) / fps).max(initial=0.0))
     if drift > 0.25 / fps:
         raise ValueError(f"{target.name}: frame times off the 1/fps grid by {drift:.4f} s")
-    wanted: dict[int, int] = {}  # source index -> written index
-    written = 0
-    for a, b in ranges:
-        for i in {a, (a + b - 1) // 2, b - 1}:
-            wanted[i] = written + i - a
-        written += b - a
-    samples = {}
-    for index, frame in enumerate(decoded(source)):
-        if index in wanted:
-            samples[wanted[index]] = frame.to_ndarray(format="rgb24")  # type: ignore[attr-defined]
-        if index >= max(wanted):
-            break
+    samples = _samples(source, ranges)
     worst, count = math.inf, 0
     for index, frame in enumerate(decoded(target)):
         count += 1
@@ -256,8 +283,10 @@ def verify(
             worst = min(worst, _psnr(samples[index], frame.to_ndarray(format="rgb24")))  # type: ignore[attr-defined]
     if count != total:
         raise ValueError(f"{target.name}: {count} frames decode, {total} kept")
-    if (exact and worst != math.inf) or worst < MIN_PSNR:
-        raise ValueError(f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)")
+    if exact and worst != math.inf:
+        raise ValueError(f"{target.name}: copied frames differ from the source ({worst:.1f} dB)")
+    if worst < MIN_PSNR:
+        raise QualityError(f"{target.name}: sampled frames differ from the source ({worst:.1f} dB)")
     return {"frames": float(total), "psnr_min": worst, "drift_s": drift}
 
 
@@ -271,12 +300,20 @@ def cut(
     ranges = frame_ranges(times, segments, fps)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.partial.mp4")
-    method, settings = "copy", {}
     if clean_cuts(decode_pts, keys, ranges):
+        method, settings = "copy", {}
         _copy(source, partial, ranges, fps)
+        check = verify(source, partial, ranges, fps, exact=True)
     else:
-        method, settings = "reencode", _reencode(source, partial, ranges, fps, info)
-    check = verify(source, partial, ranges, fps, exact=method == "copy")
+        method = "reencode"
+        for attempt in range(REENCODE_ATTEMPTS):
+            settings = _reencode(source, partial, ranges, fps, info, attempt)
+            try:
+                check = verify(source, partial, ranges, fps, exact=False)
+                break
+            except QualityError:
+                if attempt == REENCODE_ATTEMPTS - 1:
+                    raise
     partial.replace(target)
     timeline, at = {}, 0
     for s in segments:

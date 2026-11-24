@@ -640,6 +640,7 @@ def _needed(
         if pose.posed_later:
             continue
         names += [pose.feature, *pose.chunks, *(() if pose.step is None else (pose.step[0],))]
+        names += [pose.confidence] if pose.confidence else []
     odometry = priors.base_odometry
     if odometry is not None:
         names += (odometry.feature,) if isinstance(odometry.feature, str) else odometry.feature
@@ -764,6 +765,11 @@ def _floating(
     lost = ~orientation.isfinite().all(1) | ~position.isfinite().all(1)
     if not pose.rotation.startswith(("rpy", "euler", "rotvec")):  # zeros are no quaternion
         lost |= orientation.abs().sum(1) == 0
+    if pose.confidence:
+        lost |= ~(_columns(every, pose.confidence)[:, 0] >= pose.min_confidence)
+    if pose.frozen and len(values) > 1:
+        record = values[:, [*pose.position, *pose.orientation]]
+        lost[1:] |= (record[1:] == record[:-1]).all(1)
     rotation = rotations.from_columns(orientation, pose.rotation)
     rotation[lost] = torch.nan
     position = position.masked_fill(lost[:, None], torch.nan)

@@ -131,7 +131,10 @@ record's frame): `[{"feature": "observation.state", "position": [0, 1, 2], "orie
 `r4r.geometry.rotations.from_columns`. Each entry appends six columns to the joint state, after
 the state feature's own: x, y, z (metres) and yaw, pitch, roll of `R = Rz(yaw) Ry(pitch)
 Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like any column.
-`name` names the device in the output (`observation.base.<name>.pose`). An empty `feature`
+`name` names the device in the output (`observation.base.<name>.pose`). `confidence` names a
+per-frame tracking confidence feature: frames under `min_confidence` (default 0.5) are lost;
+`frozen` true also loses frames that repeat the previous frame's record exactly (a tracker
+holding its last pose). Lost frames are then filled or left NaN like any other (`fill`). An empty `feature`
 (no `position`, `orientation`, `rotation`) is a chain no column records: NaN at load, posed
 after the reconstruction by a production step (HiFi-UMI's worn head from the hands' marker
 cubes, `r4r.headtags`).
@@ -486,6 +489,13 @@ class FloatingPose:
     # Longest run of lost frames (tracking lost between two recorded poses) interpolated, in
     # frames at the dataset's rate; None: `r4r.data.lerobot.FILL_FRAMES`, 0: never
     fill: int | None = None
+    # A per-frame tracking confidence (feature, its first column): frames under
+    # `min_confidence` are lost (WIYH: `.confidence` 0 on 4-9 % of hand frames)
+    confidence: str = ""
+    min_confidence: float = 0.5
+    # Frames whose record repeats the previous frame's exactly are lost too (a tracker that
+    # holds its last pose when it loses the device: WIYH's hands, at confidence 1)
+    frozen: bool = False
 
     @property
     def posed_later(self) -> bool:
@@ -1115,6 +1125,9 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 (f["step"]["feature"], tuple(f["step"]["columns"])) if "step" in f else None,
                 f.get("name", ""),
                 None if f.get("fill") is None else int(f["fill"]),
+                f.get("confidence", ""),
+                float(f.get("min_confidence", 0.5)),
+                bool(f.get("frozen", False)),
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

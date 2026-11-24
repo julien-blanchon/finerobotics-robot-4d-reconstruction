@@ -25,7 +25,8 @@ run from the run's own images, no clicks:
    `min_frames` usable frames; the fitted chamfer at most `max_chamfer` px, the ends within
    `max_tip`, and better than at zero (chamfer + end) by `min_gain` px; every offset within `max_deg`;
    the fits on the even and on the odd episodes alone put the wrist within `agree_px` of
-   each other on every frame (median). An arm that fails keeps zero offsets.
+   each other on every frame (median). Per-episode mode (a run with one usable episode):
+   `single_frames` frames of it, and the halves are its even and odd frames in time order. An arm that fails keeps zero offsets.
 
 Written into the episodes table for every episode of the run: `offset.<joint>` (rad, on top of
 the priors' and station offsets; null unless applied), `offset_fit` (`applied`, `gated: ...`
@@ -75,6 +76,10 @@ class RunConfig:
     wrist: str = "{S}_hand_base_link"
     episodes: int = 4
     frames: int = 3
+    # Per-episode mode: a run with a single usable episode (e.g. one episode per run) gets this
+    # many frames of it, and its halves' agreement compares the fits on its even and odd frames
+    # (in time order) instead of its even and odd episodes
+    single_frames: int = 12
     min_length: int = 40
     span: tuple[float, float] = (0.15, 0.85)
     margin: float = 20.0  # px: a wrist this far inside the frame is in view
@@ -340,7 +345,9 @@ def select(
     for name in names:
         candidates = [e for e, n in every.get(name, []) if n >= config.min_length]
         chosen: dict[str, list[int]] = {}
-        for e in spread(candidates, config.episodes):
+        picked = spread(candidates, config.episodes)
+        count = config.frames if len(picked) > 1 else config.single_frames
+        for e in picked:
             try:
                 r, q = _route(steps, root, e)
             except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
@@ -361,7 +368,7 @@ def select(
                 ):
                     ok.append(t)
             if ok:
-                chosen[str(e)] = [int(t) for t in spread(ok, config.frames)]
+                chosen[str(e)] = [int(t) for t in spread(ok, count)]
         if chosen:
             out[name] = chosen
     return out
@@ -633,6 +640,18 @@ def _combined(
     return total
 
 
+def halves(frames: list[Any]) -> list[list[Any]]:
+    """The two halves for the agreement gate: the even and the odd episodes of the run, or, with
+    a single episode (per-episode mode), its even and odd frames in time order."""
+
+    eps = sorted({f.episode for f in frames})
+    if len(eps) > 1:
+        return [[f for f in frames if eps.index(f.episode) % 2 == p] for p in (0, 1)]
+    order = sorted(range(len(frames)), key=lambda k: frames[k].t)
+    rank = {k: i for i, k in enumerate(order)}
+    return [[f for k, f in enumerate(frames) if rank[k] % 2 == p] for p in (0, 1)]
+
+
 def _fit_side(
     frames: list[_Frame], arms: _Arms, side: str, config: RunConfig, start: np.ndarray
 ) -> np.ndarray:
@@ -692,8 +711,7 @@ def fit_run(
         if use_hand:
             ha = [v for v in _scores(use, arms, f"{side}:hand", x, None) if v is not None]
             entry["hand_after_px"] = round(float(np.median(ha)), 2) if ha else None
-        eps = sorted({f.episode for f in use})
-        half = [[f for f in use if eps.index(f.episode) % 2 == p] for p in (0, 1)]
+        half = halves(use)
         if all(len(h) >= 2 for h in half):
             xa, xb = (_fit_side(h, arms, side, config, x) for h in half)
             agree = float(np.nanmedian(np.linalg.norm(

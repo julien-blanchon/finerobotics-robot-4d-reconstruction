@@ -26,13 +26,14 @@ Projection uses OpenCV (`cv2.projectPoints`, `cv2.fisheye.projectPoints`) on the
 
     python -m r4r.viz.clicks sample DATASET N SEED [--exclude 1,2,3]
     python -m r4r.viz.clicks make SHARD DATASET CLICKS.json SHEETS_DIR [--open 0.08] [--views 1]
-        [--no-sheets] [--facing | --fast] [--cameras a,b] [--per-arm] [--wrist-depth 0.25]
+        [--no-sheets] [--facing | --fast] [--cameras a,b] [--per-arm] [--wrist-depth 0.25] [--wrist-own]
     python -m r4r.viz.clicks redraw SHARD CLICKS.json OUT.json [--open 0.08]
     python -m r4r.viz.clicks score CLICKS.json
 
 `--wrist-depth` (m, default `OTHER_ARM`) is how far in front of a wrist camera its target's end
 effector must be: 0.05 lets a wrist view take its own hand's fingertips (dexterous hands whose
-fingers are always in their wrist view, SharpaDex) when the other arm never comes in front.
+fingers are always in their wrist view, SharpaDex) when the other arm never comes in front;
+`--wrist-own` keeps a wrist view's target on its own arm (the arm named in the camera's name).
 
 `make` writes the targets (with the drawn points) into CLICKS.json and the sheets
 `SHEETS_DIR/sheet_<i>.png` (two targets each: the whole frame and a zoom, both gridded in the
@@ -57,6 +58,7 @@ import pyarrow.parquet as pq
 
 MARGIN = 0.06  # a scene target's TCP lies this fraction of the image size inside its border
 OTHER_ARM = 0.25  # a wrist view's target: an end effector at least this far in front (m)
+WRIST_OWN = False  # a wrist view's target on its own arm only (the arm named in the camera)
 SHIFTS = np.round(np.arange(-0.10, 0.1001, 0.01), 3)  # along the approach axis (m)
 SHOW = 448  # height of the whole frame and side of the zoom on a sheet (display pixels)
 
@@ -276,6 +278,8 @@ def _targets(
             for arm in order:
                 if arm not in points:
                     continue
+                if kind == "wrist" and WRIST_OWN and arm not in camera:
+                    continue  # `--wrist-own`: a wrist view's own hand only
                 pts, metric, axis = points[arm]
                 k = _column(part, f"observation.camera.{camera}.intrinsics")
                 if not np.isfinite(k).any():  # written NaN in this episode (uncalibrated)
@@ -560,6 +564,7 @@ if __name__ == "__main__":
         print(" ".join(map(str, sample(args[1], int(args[2]), int(args[3]), excluded))))
     elif args[0] == "make":
         OTHER_ARM = float(option("--wrist-depth", str(OTHER_ARM)))
+        WRIST_OWN = "--wrist-own" in args
         opened, views = float(option("--open", "0.08")), int(option("--views", "1"))
         make(
             Path(args[1]),

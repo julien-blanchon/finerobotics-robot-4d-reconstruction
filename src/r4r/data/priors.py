@@ -134,7 +134,10 @@ Rx(roll)` (radians, unwrapped over the episode); `joints` map them by index like
 `name` names the device in the output (`observation.base.<name>.pose`). `confidence` names a
 per-frame tracking confidence feature: frames under `min_confidence` (default 0.5) are lost;
 `frozen` true also loses frames that repeat the previous frame's record exactly (a tracker
-holding its last pose). Lost frames are then filled or left NaN like any other (`fill`). An empty `feature`
+holding its last pose). `frame` (a string) puts the device in its own frame group when its
+record is in a frame unrelated to the others' (each hand relative to its own start:
+vista-umi-5k): published as `meta/robot.json` `bases[].frame`, and nothing of one group is drawn
+into another's cameras (docs/output-spec.md 'Frame groups'); empty: the shared frame. Lost frames are then filled or left NaN like any other (`fill`). An empty `feature`
 (no `position`, `orientation`, `rotation`) is a chain no column records: NaN at load, posed
 after the reconstruction by a production step (HiFi-UMI's worn head from the hands' marker
 cubes, `r4r.headtags`).
@@ -496,6 +499,10 @@ class FloatingPose:
     # Frames whose record repeats the previous frame's exactly are lost too (a tracker that
     # holds its last pose when it loses the device: WIYH's hands, at confidence 1)
     frozen: bool = False
+    # The device's frame group (`meta/robot.json` `bases[].frame`): devices whose records are in
+    # unrelated frames (each relative to its own start, no relation known: vista-umi-5k) get
+    # different ids, and nothing of one is drawn into another's cameras; empty: the shared frame
+    frame: str = ""
 
     @property
     def posed_later(self) -> bool:
@@ -1134,6 +1141,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 f.get("confidence", ""),
                 float(f.get("min_confidence", 0.5)),
                 bool(f.get("frozen", False)),
+                str(f.get("frame") or ""),
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

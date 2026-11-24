@@ -1168,6 +1168,19 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         print(f"integrity: {type(error).__name__}: {error}")
 
 
+def _missing_files(target: Path, expected: list[Path]) -> list[str]:
+    """The expected shard files not in `target`, and the `checks-`/`frozen-` files of present
+    shards when other shards have one (an upload that lost them, hiw-500 of2-p1: their
+    episodes would be exported with `r4r/valid` None)."""
+
+    missing = [p.name for p in expected if not p.exists()]
+    for kind in ("checks", "frozen"):
+        if any(target.glob(f"{kind}-[0-9]*.parquet")):
+            names = [p.name.replace("shard-", f"{kind}-") for p in expected if p.exists()]
+            missing += [n for n in names if not (target / n).exists()]
+    return missing
+
+
 def finalize(
     root: Path,
     target: Path,
@@ -1177,9 +1190,10 @@ def finalize(
     partial: bool = False,
 ) -> None:
     """Gather the shards' checks (`checks.parquet`, which `r4r merge` reads), frozen flags,
-    one flag row per episode (`flags.parquet`) and the measured cost (`production.json`). Says
-    which shards are missing instead when the run is not complete, unless `partial`: then over
-    the shards there are (their episodes only)."""
+    one flag row per episode (`flags.parquet`) and the measured cost (`production.json`). Exits
+    with an error naming the missing files when the run is not complete (a shard, or a shard's
+    `checks-`/`frozen-` file while other shards have one), unless `partial`: then over the
+    shards there are (their episodes only)."""
 
     import numpy as np
     import pyarrow as pa
@@ -1190,15 +1204,18 @@ def finalize(
     from r4r.reconstruction import shard_path, shards
 
     expected = [shard_path(target, k) for k in shards(selection, size)]
-    missing = [p.name for p in expected if not p.exists()]
+    missing = _missing_files(target, expected)
     if missing and not partial:
-        print(f"finalize: {len(missing)} of {len(expected)} shards missing ({missing[:5]} ...)")
-        return
+        # an error, so a `post` job stops here instead of exporting without the checks
+        raise SystemExit(
+            f"finalize: {len(missing)} files of {len(expected)} shards missing ({missing[:8]})"
+        )
     if missing:
+        absent = sum(not p.exists() for p in expected)
         expected = [p for p in expected if p.exists()]
         selection = [int(r["episode"]) for p in expected for r in _episodes_of(p)]
         print(f"finalize (partial): {len(expected)} shards, {len(selection)} episodes; "
-              f"{len(missing)} shards missing, their episodes not produced")  # fmt: skip
+              f"{absent} shards missing, their episodes not produced ({missing[:8]})")  # fmt: skip
         if not expected:
             return
     # One check table, as `r4r check` writes it (sync, camera and frozen rows): `r4r merge`

@@ -341,11 +341,14 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         paths = [dest / target(p, info) for p in done]
         if all(p.exists() for p in paths) and not [
             p for p, path in zip(done, paths, strict=True)
-            if p.first != p.last and path.stat().st_size > limit
+            if (p.first != p.last and path.stat().st_size > limit)
+            or _holds(path) != list(range(p.first, p.last + 1))
         ]:  # fmt: skip
             return done
-        # an earlier layout left files over the limit (older sizing) or missing (a run stopped
-        # before copying them): laid out again from what the files hold
+        # an earlier layout left files over the limit (older sizing), missing (a run stopped
+        # before copying them) or holding other episodes than it says (a bucket export whose
+        # files at those names are of another layout: hifi-umi-2k rl6, pushed unloadable): laid
+        # out again from what the files hold
         record.unlink()  # a link into the bucket export: replaced, not written through
     pieces = data_layout(dest, info, episodes)
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -469,6 +472,31 @@ def tiling_gaps(info: JsonObject, episodes: pa.Table) -> dict[str, str]:
     return bad
 
 
+def _holds(path: Path) -> list[int]:
+    """The episodes a data file holds, in order (its row groups' footers; [] if unreadable)."""
+
+    try:
+        return list(dict.fromkeys(_row_groups(path)[1]))
+    except ValueError:  # row groups mixing episodes (a delivered or LeRobot-written file)
+        column = pq.read_table(path, columns=["episode_index"])["episode_index"].to_numpy()
+        return list(dict.fromkeys(column.tolist()))
+    except Exception:  # truncated or not a parquet file
+        return []
+
+
+def data_mismatches(dest: Path, info: JsonObject) -> list[str]:
+    """The data files `meta/episodes` names that do not hold exactly the episodes it puts in
+    them (or are missing): what must never be pushed."""
+
+    table = episodes_table(dest)
+    named: dict[str, list[int]] = {}
+    for e, c, f in zip(table["episode_index"].to_pylist(), table["data/chunk_index"].to_pylist(),
+                       table["data/file_index"].to_pylist(), strict=True):  # fmt: skip
+        name = str(info["data_path"]).format(chunk_index=int(c), file_index=int(f))
+        named.setdefault(name, []).append(int(e))
+    return [n for n, eps in sorted(named.items()) if _holds(dest / n) != sorted(eps)]
+
+
 def check_layout(dest: Path, info: JsonObject, cut_files: set[str]) -> JsonObject:
     """The export's file layout (module doc), from its `meta/episodes` and files: raises when a
     data file is missing, unnamed or over the limit, or a video file the export cut
@@ -486,10 +514,19 @@ def check_layout(dest: Path, info: JsonObject, cut_files: set[str]) -> JsonObjec
     for r in rows:
         key = (int(r["data/chunk_index"]), int(r["data/file_index"]))
         per_file[key] = per_file.get(key, 0) + 1
+    named: dict[tuple[int, int], list[int]] = {}
+    for e, r in zip(table["episode_index"].to_pylist(), rows, strict=True):
+        named.setdefault((int(r["data/chunk_index"]), int(r["data/file_index"])), []).append(int(e))
     for (c, f), count in per_file.items():
         path = dest / str(info["data_path"]).format(chunk_index=c, file_index=f)
         if path.exists() and path.stat().st_size > limit and count > 1:
             problems.append(f"{path.relative_to(dest)}: {path.stat().st_size} bytes over the limit")
+        # the file holds exactly the episodes `meta/episodes` puts in it (a name is not enough:
+        # hifi-umi-2k rl6 pushed a re-laid meta over files of another layout)
+        if path.exists() and _holds(path) != sorted(named[(c, f)]):
+            problems.append(
+                f"{path.relative_to(dest)}: holds other episodes than meta/episodes says"
+            )
     gaps = tiling_gaps(info, table)
     problems += [f"{p}: {why}" for p, why in sorted(gaps.items()) if p in cut_files]
     if problems:

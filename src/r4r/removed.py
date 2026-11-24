@@ -37,6 +37,7 @@ CLASSES = {
     "tracker_frozen": "a handheld device's tracked pose stops updating while its camera moves",
     "idle_robot": "the robot's joints, grippers and base hold still for at least 80 % of the "
     "episode and its own views are still (r4r.checks.idle)",
+    "robot_out_of_view": "the robot's arms are never in view of the camera r4r places it from",
     "robot_idle": "the robot never moves during the episode while a person acts (no robot "
     "action recorded)",
     # earlier exclusions: r4r cannot publish them at full quality

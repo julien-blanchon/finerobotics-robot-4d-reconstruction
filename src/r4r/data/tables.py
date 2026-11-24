@@ -89,8 +89,11 @@ class LeRobotTables:
         starts: Path | None = None,
         recovery: GripperRecovery | None = None,
         reading: FingerReading | None = None,
+        grid_timestamps: bool = False,
     ) -> None:
         self.root = root
+        # `timestamp` read as `frame_index` / fps (the priors' `timestamps_from_frame_index`)
+        self.grid_timestamps = grid_timestamps
         # The read caches below are shared by the threads of a process (SAM 3 decode threads,
         # `r4r.sam3_engine.stream`): reads that fill or use them hold this lock
         self._lock = threading.RLock()
@@ -235,13 +238,19 @@ class LeRobotTables:
                 self._data = (path, handle, _row_group_episodes(handle))
             _, handle, spans = self._data
             groups = np.flatnonzero((spans[:, 0] <= episode) & (spans[:, 1] >= episode)).tolist()
+            grid = self.grid_timestamps and "timestamp" in columns
             wanted = list(dict.fromkeys(["episode_index", *(c for c in columns if c not in side)]))
+            if grid:
+                wanted = [c for c in wanted if c != "timestamp"] + ["frame_index"]
             stored = [self.resolve(c) for c in wanted]
             table = handle.read_row_groups(groups, columns=list(dict.fromkeys(stored)))
             table = table.filter(pa.array(table["episode_index"].to_numpy() == episode))
             out = {
                 name: _column(table[own]) for name, own in zip(wanted[1:], stored[1:], strict=True)
             }
+            if grid:  # the frame's own time on the video grid
+                frames = table["frame_index"].to_numpy().astype(np.float64)
+                out["timestamp"] = torch.from_numpy((frames / self.fps).astype(np.float32))
             if side:
                 assert self.side is not None
                 extra = self.side.rows(episode, side)

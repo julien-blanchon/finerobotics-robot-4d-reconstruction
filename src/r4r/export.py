@@ -94,6 +94,7 @@ from r4r.merge import (
     with_integrity,
 )
 from r4r.output import LAYOUT_KEY
+from r4r.data.lerobot import _root
 from r4r.source_view import data_file, source_files
 from r4r.reconstruction import EPISODES_KEY
 
@@ -446,6 +447,9 @@ def export_file(
         if count != int(row["length"]):
             raise ValueError(f"episode {number}: {count} rows, length {row['length']}")
         base = source.slice(start, count)
+        if _root(root).priors.timestamps_from_frame_index and "timestamp" in base.column_names:
+            frames = base["frame_index"].to_numpy().astype(np.float64)
+            base = _replace(base, "timestamp", frames / float(info["fps"]))
         if numbers:
             base = _renumbered_rows(base, numbers)
         group, shard = state.shard_of.get(number, (None, None))
@@ -493,6 +497,9 @@ def export_file(
             value = np.asarray(value, np.float64).reshape(count, *f["shape"])
             table = _set(table, name, _column(value, list(f["shape"])))
             stats |= {f"stats/{name}/{k}": v for k, v in _stats(value).items()}
+        if _root(root).priors.timestamps_from_frame_index:  # the rewritten timestamps' own
+            column = np.asarray(table["timestamp"].to_numpy(), np.float64).reshape(count, 1)
+            stats |= {f"stats/timestamp/{k}": v for k, v in _stats(column).items()}
         if writer is None:
             writer = pq.ParquetWriter(partial, table.schema)
         writer.write_table(table, row_group_size=max(table.num_rows, 1))

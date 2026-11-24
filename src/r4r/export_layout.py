@@ -289,7 +289,18 @@ def relayout_data(dest: Path, sources: list[str], info: JsonObject) -> list[Piec
 
     record = dest / PARTS / LAYOUT
     if record.exists():
-        return [Piece(**p) for p in json.loads(record.read_text())]
+        done = [Piece(**p) for p in json.loads(record.read_text())]
+        limit = float(info.get("data_files_size_in_mb") or 100) * 2**20
+        over = [
+            p for p in done
+            if p.first != p.last and (dest / target(p, info)).stat().st_size > limit
+        ]  # fmt: skip
+        if not over:
+            return done
+        # an earlier layout left files over the limit (a rerun with newer sizing): its files,
+        # in order, are the sources now (the exported ones were replaced in a bucket export)
+        sources = list(dict.fromkeys(target(p, info) for p in done))
+        record.unlink()  # a link into the bucket export: replaced, not written through
     pieces = data_layout(dest, sources, info)
     record.parent.mkdir(parents=True, exist_ok=True)
     if all(p.whole and target(p, info) == p.source for p in pieces):

@@ -22,7 +22,6 @@ files the export no longer names; `jupiter/hf/push.py` deletes them."""
 
 from __future__ import annotations
 
-import itertools
 import json
 import shutil
 from concurrent.futures import ProcessPoolExecutor
@@ -42,6 +41,9 @@ if TYPE_CHECKING:
 PARTS = ".parts"
 VIDEO_PARTS = "videos"
 LAYOUT = "data-layout.json"
+RELAID = "relaid"  # `.parts/relaid/data/`: an assemble job's new data files, staged in the
+# bucket before they replace the exported ones (`jupiter/hf/job.py`), so a stopped copy loses
+# no episode
 EXPORTED = "exported"  # `.parts/exported/data/`: the files `export files` wrote, while relaid out
 DATA_MARGIN = 0.95  # of the limit: a cut file's own footer and page index
 TIMESTAMP_TOLERANCE = 1e-4  # s, between consecutive episodes of a video file
@@ -245,34 +247,68 @@ def _row_groups(path: Path) -> tuple[list[int], list[int]]:
     return sizes, episodes
 
 
-def data_layout(base: Path, sources: list[str], info: JsonObject) -> list[Piece]:
-    """The final data files (module doc) from the exported ones (`sources`, in delivered order,
-    under `base`): each cut where its row groups pass the limit, numbered in order."""
+def _episode_units(base: Path) -> dict[int, tuple[str, int, int]]:
+    """Every episode's row group in the data files under `base/data` (path, row group, bytes),
+    the first file holding it in path order; a file whose footer does not read (a copy cut
+    short) is left out."""
+
+    units: dict[int, tuple[str, int, int]] = {}
+    found = sorted((base / "data").glob("*/*.parquet"))
+    found += sorted((base / PARTS / RELAID / "data").glob("*/*.parquet"))
+    for path in found:
+        try:
+            sizes, episodes = _row_groups(path)
+        except Exception:
+            continue
+        scale = path.stat().st_size / max(sum(sizes), 1)
+        name = str(path.relative_to(base))
+        for k, (size, episode) in enumerate(zip(sizes, episodes, strict=True)):
+            units.setdefault(episode, (name, k, round(size * max(scale, 1.0))))
+    return units
+
+
+def data_layout(base: Path, info: JsonObject, episodes: int) -> list[Piece]:
+    """The final data files (module doc) of episodes 0..`episodes`-1 from the data files under
+    `base/data`, read for what they hold (the exported files, or an earlier layout's, or a mix
+    of both left by a stopped run): runs of consecutive row groups of one file, each cut where
+    its row groups pass the limit (sizes scaled to the file's bytes: the column chunks alone
+    undercount a file by ~1 %, r1-lite file-040 105,551,333 bytes for 100 MiB), numbered in
+    order."""
 
     limit = float(info.get("data_files_size_in_mb") or 100) * 2**20 * DATA_MARGIN
     per_chunk = int(info.get("chunks_size") or 1000)
+    units = _episode_units(base)
+    missing = [e for e in range(episodes) if e not in units]
+    if missing:  # lost to an earlier layout copied back in part: export the data files again
+        raise SystemExit(
+            f"data: {len(missing)} episodes in no data file (a stopped re-layout replaced their "
+            f"exported files; run the post again): {missing[:5]}"
+        )
+    runs: list[list[int]] = []
+    for e in range(episodes):
+        name, k, _ = units[e]
+        if runs and units[runs[-1][-1]][0] == name and units[runs[-1][-1]][1] == k - 1:
+            runs[-1].append(e)
+        else:
+            runs.append([e])
+    counts: dict[str, int] = {}
+    for name, _, _ in units.values():
+        counts[name] = counts.get(name, 0) + 1
     out, g = [], 0
-    for source in sources:
-        sizes, episodes = _row_groups(base / source)
-        # the file's bytes per compressed column byte (page headers, indexes, footer): the
-        # column chunks alone undercount a file by ~1 % (r1-lite file-040: 105,551,333 bytes
-        # written for a 100 MiB target)
-        scale = (base / source).stat().st_size / max(sum(sizes), 1)
-        sizes = [size * max(scale, 1.0) for size in sizes]
-        cuts, total = [0], 0.0
-        for k, size in enumerate(sizes):
-            if total and total + size > limit:
-                cuts.append(k)
-                total = 0
+    for run in runs:
+        name = units[run[0]][0]
+        groups, total = [[run[0]]], float(units[run[0]][2])
+        for e in run[1:]:
+            size = units[e][2]
+            if total + size > limit:
+                groups.append([])
+                total = 0.0
+            groups[-1].append(e)
             total += size
-        cuts.append(len(sizes))
-        for a, b in itertools.pairwise(cuts):
-            whole = a == 0 and b == len(sizes)
-            out.append(
-                Piece(
-                    source, a, b, whole, g // per_chunk, g % per_chunk, episodes[a], episodes[b - 1]
-                )
-            )
+        for group in groups:
+            a, b = units[group[0]][1], units[group[-1]][1] + 1
+            whole = a == 0 and b == pq.read_metadata(base / name).num_row_groups
+            out.append(Piece(name, a, b, whole, g // per_chunk, g % per_chunk, group[0], group[-1]))
             g += 1
     return out
 
@@ -281,27 +317,27 @@ def target(piece: Piece, info: JsonObject) -> str:
     return str(info["data_path"]).format(chunk_index=piece.chunk, file_index=piece.file)
 
 
-def relayout_data(dest: Path, sources: list[str], info: JsonObject) -> list[Piece]:
+def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
     """`dest/data/` in the final layout (`data_layout`), recorded in `.parts/data-layout.json`
-    (a second call reads it back); the exported files are moved to `.parts/exported/` while
-    the new ones are written, then removed. A root whose layout is the delivered one is left
-    as it is."""
+    (a second call reads it back while its files are all there and within the limit, else lays
+    out again from what is there); the files read are moved to `.parts/exported/` while the
+    new ones are written, then removed. A root whose layout is the delivered one is left as it
+    is."""
 
     record = dest / PARTS / LAYOUT
     if record.exists():
         done = [Piece(**p) for p in json.loads(record.read_text())]
         limit = float(info.get("data_files_size_in_mb") or 100) * 2**20
-        over = [
-            p for p in done
-            if p.first != p.last and (dest / target(p, info)).stat().st_size > limit
-        ]  # fmt: skip
-        if not over:
+        paths = [dest / target(p, info) for p in done]
+        if all(p.exists() for p in paths) and not [
+            p for p, path in zip(done, paths, strict=True)
+            if p.first != p.last and path.stat().st_size > limit
+        ]:  # fmt: skip
             return done
-        # an earlier layout left files over the limit (a rerun with newer sizing): its files,
-        # in order, are the sources now (the exported ones were replaced in a bucket export)
-        sources = list(dict.fromkeys(target(p, info) for p in done))
+        # an earlier layout left files over the limit (older sizing) or missing (a run stopped
+        # before copying them): laid out again from what the files hold
         record.unlink()  # a link into the bucket export: replaced, not written through
-    pieces = data_layout(dest, sources, info)
+    pieces = data_layout(dest, info, episodes)
     record.parent.mkdir(parents=True, exist_ok=True)
     if all(p.whole and target(p, info) == p.source for p in pieces):
         record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
@@ -312,7 +348,8 @@ def relayout_data(dest: Path, sources: list[str], info: JsonObject) -> list[Piec
         (dest / "data").rename(old / "data")
     shutil.rmtree(dest / "data", ignore_errors=True)  # a relayout stopped half-way
     for p in pieces:
-        source, out = old / p.source, dest / target(p, info)
+        out = dest / target(p, info)
+        source = old / p.source if p.source.startswith("data/") else dest / p.source
         out.parent.mkdir(parents=True, exist_ok=True)
         if p.whole and target(p, info) == p.source and source.is_symlink():
             out.symlink_to(source.resolve())  # the same file at the same path (a linked export)

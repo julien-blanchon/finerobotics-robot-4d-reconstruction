@@ -164,11 +164,22 @@ class Options:
     loo_px: float = 0.0
     # `per_setup`: only these setups (a validation sample; empty: every setup)
     only: tuple[str, ...] = ()
+    # A camera on a moving link (a mobile base's mast, `mount: moving` in the priors): with
+    # `on_link`, the surface points are expressed in the camera's link frame before the fit,
+    # so the fitted pose is the camera's mount on its link (what the episodes table holds for a
+    # moving camera) and not a pose in the base frame. `still`: state columns (e.g. the base's
+    # recorded velocities) that must all be within `still_max` on the masked frames (frames
+    # where the base stands still; all frames when none does)
+    on_link: bool = False
+    still: tuple[int, ...] = ()
+    still_max: float = 0.02
     note: str = ""  # documentation only
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> Options:
         values = dict(raw)
+        if "still" in values:
+            values["still"] = tuple(int(v) for v in values["still"])  # type: ignore[union-attr]
         for key in ("wide", "lookat", "only"):
             if key in values:
                 values[key] = tuple(values[key])  # type: ignore[arg-type]
@@ -466,7 +477,7 @@ def mask_setups(
                 state = load_episode(context.root, e, decode=()).state.numpy()
             except (FileNotFoundError, OSError, RuntimeError):
                 continue
-            frames = pick_frames(state, o.frames, o.moving, o.moving_deg)
+            frames = pick_frames(state, o.frames, o.moving, o.moving_deg, still=o.still, still_max=o.still_max)
             if e in probes and frames:
                 chosen[f"e{e}"] = {str(e): frames}
             elif frames:
@@ -593,7 +604,7 @@ def agreeing(context: SetupContext, o: Options, kept: dict[int, list[float]]) ->
         return []
     frames = {
         p: pick_frames(load_episode(context.root, p, decode=()).state.numpy(), o.frames,
-                       o.moving, o.moving_deg)
+                       o.moving, o.moving_deg, still=o.still, still_max=o.still_max)
         for p in kept
     }  # fmt: skip
     worst: dict[int, float] = {}
@@ -629,7 +640,7 @@ def verify_batch(
             state = load_episode(context.root, e, decode=()).state.numpy()
         except (FileNotFoundError, OSError, RuntimeError):
             continue  # untried: a later run tries it again
-        frames = spread(pick_frames(state, o.frames, o.moving, o.moving_deg), o.verify_frames)
+        frames = spread(pick_frames(state, o.frames, o.moving, o.moving_deg, still=o.still, still_max=o.still_max), o.verify_frames)
         if frames:
             chosen[f"v{e}"] = {str(e): frames}
     began = time.perf_counter()
@@ -1061,6 +1072,8 @@ def pick_frames(
     moving: tuple[int, ...],
     degrees: float,
     margin: float = 0.05,
+    still: tuple[int, ...] = (),
+    still_max: float = 0.02,
 ) -> list[int]:
     """`count` frame indices spread in time over the frames whose `moving` columns leave the
     rest pose by more than `degrees` (all interior frames when none is given or none moves),
@@ -1072,6 +1085,9 @@ def pick_frames(
     inner = inner[(inner > 0) & (inner < n - 1)]
     if len(inner) == 0:
         return []
+    if still:  # frames where the `still` columns (e.g. base velocities) are near zero
+        calm = inner[np.abs(state[inner][:, list(still)]).max(1) <= still_max]
+        inner = calm if len(calm) else inner
     pool = inner
     if moving:
         away = inner[np.abs(state[inner][:, list(moving)]).max(1) > degrees]
@@ -1098,7 +1114,7 @@ def mask_batch(
     for e in episodes:
         try:
             state = load_episode(context.root, e, decode=()).state.numpy()
-            frames = pick_frames(state, o.frames, o.moving, o.moving_deg)
+            frames = pick_frames(state, o.frames, o.moving, o.moving_deg, still=o.still, still_max=o.still_max)
         except (FileNotFoundError, OSError, RuntimeError) as error:
             print(f"episode {e}: {type(error).__name__}: {error}")
             continue
@@ -1193,6 +1209,12 @@ class Fitter:
         self.fisheye = prior.lens == "fisheye"
         height, width = next(c.size for c in first.cameras if c.name == o.camera)
         self.size = (int(height), int(width))
+        # `on_link`: the points in the camera's link frame (the fitted pose is its mount)
+        self.link: str | None = None
+        if o.on_link:
+            if prior.mount != "moving" or not prior.link:
+                raise ValueError(f"episode_silhouette: on_link needs {o.camera} moving on a link")
+            self.link = prior.link
         # The reduction to the masks' size: SCALE at the priors' resolution
         self.reduce = o.scale * pixel_scales(root).get(o.camera, (1.0, 1.0))[0]
         model = compile_model(first.robot, visual=True)
@@ -1238,7 +1260,13 @@ class Fitter:
             t = x[:, names.index(name)]
             local = torch.as_tensor(points, dtype=torch.float64)
             parts.append(torch.einsum("fij,nj->fni", t[:, :3, :3], local) + t[:, None, :3, 3])
-        return torch.cat(parts, 1)
+        out = torch.cat(parts, 1)
+        link = getattr(self, "link", None)
+        if link is not None:  # base frame -> the camera link's frame, per frame
+            t = x[:, names.index(link)]
+            r, p = t[:, :3, :3], t[:, :3, 3]
+            out = torch.einsum("fji,fnj->fni", r, out - p[:, None, :])
+        return out
 
     def terms(
         self, parts: list[tuple[int, dict[int, np.ndarray]]]

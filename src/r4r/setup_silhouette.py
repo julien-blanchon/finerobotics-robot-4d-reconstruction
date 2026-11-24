@@ -103,6 +103,9 @@ class Options:
     seeds: int = 3
     mirror: bool = False
     free_body: str = ""
+    # Bodies (regex on names) that only explain mask pixels (`r4r silhouette --exclude`): parts the
+    # camera sees but SAM 3's "robot arm" mask leaves out (a humanoid's torso and legs)
+    exclude: str = ""
     # The focal held for the fits when the priors give none (see `r4r silhouette --focal`)
     focal: float = 0.0
     # Seedless starts all around the robot (`r4r silhouette --grid`; 0: the priors' and
@@ -252,6 +255,7 @@ def run(context: SetupContext, o: Options, episodes: set[int], lock: Path | None
     base = Silhouette(
         context.dataset, camera, stations=tuple(names), samples=o.samples, held=o.held,
         seeds=o.seeds, mirror=o.mirror, free_body=o.free_body, focal=o.focal, grid=o.grid,
+        exclude=o.exclude,
         scatter_px=o.gate.pass_scatter_px, masks=masks, retry=True,
     )  # fmt: skip
     first = work / "first.jsonl"

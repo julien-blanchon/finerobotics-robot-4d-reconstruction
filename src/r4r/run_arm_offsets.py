@@ -25,7 +25,8 @@ run from the run's own images, no clicks:
    `min_frames` usable frames; the fitted chamfer at most `max_chamfer` px, the ends within
    `max_tip`, and better than at zero (chamfer + end) by `min_gain` px; every offset within `max_deg`;
    the fits on the even and on the odd episodes alone put the wrist within `agree_px` of
-   each other on every frame (median). An arm that fails keeps zero offsets.
+   each other on every frame (median). Per-episode mode (a run with one usable episode):
+   `single_frames` frames of it, and the halves are its even and odd frames in time order. An arm that fails keeps zero offsets.
 
 Written into the episodes table for every episode of the run: `offset.<joint>` (rad, on top of
 the priors' and station offsets; null unless applied), `offset_fit` (`applied`, `gated: ...`
@@ -61,7 +62,8 @@ class RunConfig:
     """The fit's settings (`setup` options of `priors/production.json`)."""
 
     camera: str = "ego"
-    # The run of an episode: this `meta/episodes` column with its last `-<counter>` removed
+    # The run of an episode: this `meta/episodes` column with its last `-<counter>` removed,
+    # or (`station...`) a setup key of the priors episodes table, e.g. `station.top_head`
     column: str = "source/trajectory_id"
     sides: tuple[str, ...] = ("left", "right")
     joints: tuple[str, ...] = (
@@ -75,6 +77,10 @@ class RunConfig:
     wrist: str = "{S}_hand_base_link"
     episodes: int = 4
     frames: int = 3
+    # Per-episode mode: a run with a single usable episode (e.g. one episode per run) gets this
+    # many frames of it, and its halves' agreement compares the fits on its even and odd frames
+    # (in time order) instead of its even and odd episodes
+    single_frames: int = 12
     min_length: int = 40
     span: tuple[float, float] = (0.15, 0.85)
     margin: float = 20.0  # px: a wrist this far inside the frame is in view
@@ -121,6 +127,7 @@ class RunConfig:
     min_before_hand: float = 6.0
     inflate: float = 1.7
     inflate_hand: float = 1.25
+    note: str = ""  # documentation only
 
     @classmethod
     def from_options(cls, options: dict[str, Any]) -> RunConfig:
@@ -148,9 +155,20 @@ def runs(root: Path, config: RunConfig) -> dict[str, list[tuple[int, int]]]:
     import pandas as pd
 
     files = sorted((root / "meta" / "episodes").glob("*/*.parquet"))
-    table = pd.concat(
-        [pd.read_parquet(f, columns=["episode_index", "length", config.column]) for f in files]
-    )
+    if config.column.startswith("station"):
+        # the priors episodes table's setup key (Kai0: `station.top_head` = c<chunk>-f<file>)
+        from r4r.data.priors import episode_table_path
+
+        lengths = pd.concat(
+            [pd.read_parquet(f, columns=["episode_index", "length"]) for f in files]
+        )
+        keys = pd.read_parquet(episode_table_path(root), columns=["episode", config.column])
+        keys = keys.dropna().drop_duplicates("episode")
+        table = lengths.merge(keys, left_on="episode_index", right_on="episode")
+    else:
+        table = pd.concat(
+            [pd.read_parquet(f, columns=["episode_index", "length", config.column]) for f in files]
+        )
     out: dict[str, list[tuple[int, int]]] = {}
     for e, n, tid in zip(table.episode_index, table.length, table[config.column], strict=True):
         out.setdefault(run_name(tid), []).append((int(e), int(n)))
@@ -340,7 +358,9 @@ def select(
     for name in names:
         candidates = [e for e, n in every.get(name, []) if n >= config.min_length]
         chosen: dict[str, list[int]] = {}
-        for e in spread(candidates, config.episodes):
+        picked = spread(candidates, config.episodes)
+        count = config.frames if len(picked) > 1 else config.single_frames
+        for e in picked:
             try:
                 r, q = _route(steps, root, e)
             except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
@@ -361,7 +381,7 @@ def select(
                 ):
                     ok.append(t)
             if ok:
-                chosen[str(e)] = [int(t) for t in spread(ok, config.frames)]
+                chosen[str(e)] = [int(t) for t in spread(ok, count)]
         if chosen:
             out[name] = chosen
     return out
@@ -633,6 +653,18 @@ def _combined(
     return total
 
 
+def halves(frames: list[Any]) -> list[list[Any]]:
+    """The two halves for the agreement gate: the even and the odd episodes of the run, or, with
+    a single episode (per-episode mode), its even and odd frames in time order."""
+
+    eps = sorted({f.episode for f in frames})
+    if len(eps) > 1:
+        return [[f for f in frames if eps.index(f.episode) % 2 == p] for p in (0, 1)]
+    order = sorted(range(len(frames)), key=lambda k: frames[k].t)
+    rank = {k: i for i, k in enumerate(order)}
+    return [[f for k, f in enumerate(frames) if rank[k] % 2 == p] for p in (0, 1)]
+
+
 def _fit_side(
     frames: list[_Frame], arms: _Arms, side: str, config: RunConfig, start: np.ndarray
 ) -> np.ndarray:
@@ -692,8 +724,7 @@ def fit_run(
         if use_hand:
             ha = [v for v in _scores(use, arms, f"{side}:hand", x, None) if v is not None]
             entry["hand_after_px"] = round(float(np.median(ha)), 2) if ha else None
-        eps = sorted({f.episode for f in use})
-        half = [[f for f in use if eps.index(f.episode) % 2 == p] for p in (0, 1)]
+        half = halves(use)
         if all(len(h) >= 2 for h in half):
             xa, xb = (_fit_side(h, arms, side, config, x) for h in half)
             agree = float(np.nanmedian(np.linalg.norm(
@@ -752,7 +783,7 @@ def write(table_path: Path, root: Path, results: list[dict], config: RunConfig) 
         for side in config.sides:
             arm = r.get("arms", {}).get(side, {})
             ok = arm.get("status") == "applied"
-            for joint, d in zip(config.joint_names(side), arm.get("deg") or [None] * 4, strict=True):
+            for joint, d in zip(config.joint_names(side), arm.get("deg") or [None] * len(config.joints), strict=True):
                 values[f"offset.{joint}"] = round(math.radians(d), 6) if ok and d is not None else None
             if not ok and arm.get("status") != "zero":
                 flags.append(f"{side} arm offsets not applied ({arm.get('status', r['status'])})")
@@ -821,6 +852,7 @@ def produce_stage(context: SetupContext, options: dict[str, Any]) -> None:
     work = context.target / f".run-arm-offsets-{names[0]}"
     masks = work / "masks" if context.masks is None else context.masks / config.camera
     masks.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)  # also with `--masks` elsewhere: the selection goes here
     chosen = select(root, names, config)
     selection = work / "selection.json"
     selection.write_text(json.dumps(chosen))

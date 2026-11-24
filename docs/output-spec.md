@@ -692,7 +692,10 @@ against `schema.json`, as did the r4r features of `meta/info.json` and the sampl
 309 episodes) were replayed against the stored values. **155 of 155 exact**: largest ratio to
 the tolerance 0.25, largest difference 5.4e-7 m (GR00T r1-pro, far from the origin) and 1.1e-7
 rad. No sampled frame needed the 'Compatibility' NaN fill; `tests/test_replay_api.py` covers it.
-The roots had shipped five replayer versions; the copies they carry now are the current one.
+The roots had shipped five replayer versions. Re-ship (`jupiter/hf/reship_replay.py`,
+2026-11-24): 111 roots in 31 metadata-only commits (`replay.py`, `schema.json`, the card's
+'Forward kinematics (r4r)' section; `parent_commit`-guarded, `v3.0` moved where it was on main);
+the 44 roots a production push, a root merge or a trial held were left for after their push.
 
 **Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300

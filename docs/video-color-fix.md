@@ -23,7 +23,7 @@ Swapped, high confidence (fixed here unless deferred):
 
 | repo | roots |
 |---|---|
-| robomind-v2 | ark-426fff1bb6b5 (+ --geometry), ark-mobile-91a835e9e63e, agilex-mobile-9b0e1fbfc5ad, tianyi-mobile-1d68841d0290, tienkung-humanoid-ab2e08a6b9ed; **deferred:** agilex-5b28c0d50bec (after the removal re-cut push), dual-franka-sim-a7e895337643 |
+| robomind-v2 | ark-426fff1bb6b5 (+ --geometry), ark-mobile-91a835e9e63e, agilex-mobile-9b0e1fbfc5ad, tianyi-mobile-1d68841d0290, tienkung-humanoid-ab2e08a6b9ed; dual-franka-sim-a7e895337643 (+ --geometry; run `cf2`, after its re-cut push); **deferred:** agilex-5b28c0d50bec (after the removal re-cut push) |
 | robomind-v1 | agilex-real, franka-top-1280x720 (+ --geometry), ur5e-real, failure-franka-2rgb (+ --geometry), failure-franka-3rgb (+ --geometry), failure-ur-4rgb (+ --geometry), franka-1rgb-real, tienkung-gello-real-384, franka-sim-v10-4cam, franka-sim-v10-4cam-front720 |
 | open-x-embodiment | utaustin-mutex |
 | aist-bimanip | schema-03 (+ --geometry) |
@@ -67,8 +67,11 @@ write videos) stay valid.
 
 ## Open
 
-- **agilex-5b28:** after the removal re-cut push lands, run the colour pass over main. The 864
-  dropped files are gone by then; the 198 cut files are still BGR.
+- **agilex-5b28:** after the removal re-cut push lands (with `colour` ok), run the colour pass over
+  main on the files whose lfs sha256 still equals `pre-r4r`'s (`jupiter/hf/color_fix_listing.py
+  robomind-v2 LISTING.json agilex-5b28c0d50bec`, then `color_fix.py plan` / `launch` /
+  `launch-commit` as a new run). The 864 dropped files are gone by then, and the cut files are RGB
+  (video_rb_swap).
 - **Future re-exports and re-cuts (done 2026-11-24):** these read the BGR `pre-r4r` sources. The
   priors flag `"video_rb_swap": true` (set on every fixed or deferred root above that has a priors
   file) makes `r4r.video_cut` re-encode each video file the export writes with red and blue
@@ -126,3 +129,11 @@ cameras and ur5e-real `camera_top/chunk-000/file-095.mp4`. Their source packets 
 exact timestamps (the muxer rewrites them), so the pts check refused them. These two roots got
 no card note at first. **User decision (2026-11-24): leave them BGR.** The robomind-v1 card section
 now names the two roots as fixed and lists the five exceptions (commit 47abcf8352 -> c89bc22429).
+
+Run `cf2`, dual-franka-sim-a7e895337643, after its re-cut push (main 83414fd135, layout and colour
+ok). 540 RGB files still equal to `pre-r4r` (510 in the root, 30 in --geometry) were re-encoded and
+verified (min PSNR 41.0; 17 encode jobs incl. reverse helpers). The 6 files r4r re-cut were RGB
+already and were skipped. Video commits 83414fd135 -> dd605af3ba, then (after a Hub storage billing
+stop, resumed about 20:50 UTC) dd605af3ba -> 3bda244b4d (4 in all). Card commit 3bda244b4d ->
+768ae58355: the root README, plus the repo card for the twin. The staging (28.4 GB) was deleted, and so
+was cf1's (482.7 GB).

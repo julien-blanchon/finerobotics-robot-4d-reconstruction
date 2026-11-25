@@ -838,6 +838,8 @@ def correct_shard(
     records = read_summary(path)
     if records and all("crosshand" in r for r in records):
         return {}
+    if LAYOUT_KEY not in (pq.read_schema(path).metadata or {}):
+        return {}  # no episode of the shard was reconstructed (no layout): nothing to correct
     segmenter = _segmenter(PRIORS / config.model, threads)
     statics = _own_masks(config)
     table = pq.read_table(path)

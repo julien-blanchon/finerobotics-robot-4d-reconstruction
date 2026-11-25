@@ -405,6 +405,8 @@ def correct_shard(dataset: str, root: Path, path: Path, config: HeadConfig) -> d
     records = read_summary(path)
     if records and all("headtags" in r for r in records):
         return {}
+    if LAYOUT_KEY not in (pq.read_schema(path).metadata or {}):
+        return {}  # no episode of the shard was reconstructed (no layout): nothing to correct
     calibration = Calibration.load(PRIORS / config.calibration)
     priors = load_priors(root)
     layout = json.loads((pq.read_schema(path).metadata or {})[LAYOUT_KEY])

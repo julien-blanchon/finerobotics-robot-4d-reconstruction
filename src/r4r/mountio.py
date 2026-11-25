@@ -1,25 +1,36 @@
-"""File operations on the HF Jobs bucket mount (FUSE) that survive its drops: large assembles
-died mid-read or mid-copy with `OSError: [Errno 107] Transport endpoint is not connected`
-(sharpadex-n1-a1 copying `.parts` -> `data`, gr1-arms-and-waist rl-a1 in pyarrow's
-`read_row_group`, agibot-world g2-cohort-01's assemble; 2026-11-25).
+"""File operations on the HF Jobs mounts (FUSE: the bucket at `/bucket`, the dataset repo at
+`/delivery/<family>`) that survive their drops. Large assembles died mid-read or mid-copy with
+`OSError: [Errno 107] Transport endpoint is not connected` (sharpadex-n1-a1 copying `.parts`
+-> `data`, gr1-arms-and-waist rl-a1 in pyarrow's `read_row_group`, agibot-world g2-cohort-01;
+2026-11-25), and once a mount's endpoint is gone it stays gone for the job's life
+(gr1-arms-and-waist again, 6b070e9b: every retry of `file-484.parquet` failed for 20 min).
 
 - `retry(fn, *args)`: `fn` again after a transient error (`transient`: errno 107, 5, 116, 11,
-  104, or the same text from pyarrow, which loses the errno), with a backoff of 2, 4, 8 ... s;
-  `fn` must open its files itself, so each attempt re-opens them.
-- `copy(source, target)`: a streaming copy (read/write in 8 MiB blocks, never `sendfile`, which
-  the mount drops on large files) to `.<name>.partial` beside the target, then renamed, so a
-  stopped copy never leaves a short file under the final name; retried as a whole."""
+  104, or the same text from pyarrow, which loses the errno), with a short backoff; after
+  `FALLBACK_AFTER` failures (or at once, when that mount already failed: `DEAD`), every
+  argument that is a file on a mount (or a link to one) is replaced by a copy downloaded
+  through the Hub's API (`fetch`: no FUSE), and `fn` runs on it.
+- `copy(source, target)`: a streaming copy (8 MiB blocks, never `sendfile`) to
+  `.<name>.partial` beside the target, then renamed; a source on a dead mount is fetched
+  first, a target on a dead bucket mount is uploaded through the API (`hf buckets cp`).
+
+The mounts come from `R4R_MOUNTS` (`jupiter/hf/r4r_hf.py submit`): `;`-separated
+`<mount point>=<hub path>`, the hub path `buckets/<namespace>/<bucket>` or
+`datasets/<repo>[@<revision>]`. Fetched copies go under `$WORK/mount-fallback/` (job-local
+disk), one per mount path, removed when the job ends."""
 
 from __future__ import annotations
 
 import errno
 import os
+import shutil
+import subprocess
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 T = TypeVar("T")
 TRANSIENT = {errno.ENOTCONN, errno.EIO, errno.ESTALE, errno.EAGAIN, errno.ECONNRESET}
@@ -27,24 +38,123 @@ MESSAGES = ("Transport endpoint is not connected", "Input/output error", "Stale 
             "Resource temporarily unavailable", "Connection reset by peer")  # fmt: skip
 TRIES = int(os.environ.get("R4R_MOUNT_TRIES", "6"))
 BACKOFF = float(os.environ.get("R4R_MOUNT_BACKOFF", "2.0"))
+FALLBACK_AFTER = int(os.environ.get("R4R_MOUNT_FALLBACK_AFTER", "2"))
 BLOCK = 8 * 2**20
+DEAD: set[str] = set()  # mount points that dropped in this process
 
 
 def transient(error: BaseException) -> bool:
-    """Whether `error` is the mount dropping (worth another attempt), not a real failure."""
+    """Whether `error` is a mount dropping, not a real failure."""
 
     if isinstance(error, OSError) and error.errno in TRANSIENT:
         return True
     return isinstance(error, OSError) and any(m in str(error) for m in MESSAGES)
 
 
+def mounts() -> dict[str, str]:
+    raw = os.environ.get("R4R_MOUNTS", "")
+    return dict(p.split("=", 1) for p in raw.split(";") if "=" in p)
+
+
+def _target(path: Path) -> Path:
+    """`path` with its links followed, its own and its folders' (the delivery path a job links
+    to `/delivery/<family>`), by `readlink` only: a dead mount answers no `islink` (False)."""
+
+    path = Path(os.path.normpath(Path(path).absolute()))
+    for _ in range(40):
+        parts = path.parts
+        for k in range(len(parts), 1, -1):
+            prefix = Path(*parts[:k])
+            if os.path.islink(prefix):
+                link = Path(os.readlink(prefix))
+                base = link if link.is_absolute() else prefix.parent / link
+                path = Path(os.path.normpath(base.joinpath(*parts[k:])))
+                break
+        else:
+            return path
+    return path
+
+
+def remote(path: Path) -> tuple[str, str, str] | None:
+    """(mount point, hub path, path inside it) of a file on a mount, else None."""
+
+    real = str(_target(Path(path)))
+    for point, hub in sorted(mounts().items(), key=lambda kv: -len(kv[0])):
+        if real == point or real.startswith(point.rstrip("/") + "/"):
+            return point, hub, real[len(point.rstrip("/")) + 1 :]
+    return None
+
+
+def _work() -> Path:
+    return Path(os.environ.get("WORK", "/tmp")) / "mount-fallback"
+
+
+def _hf(*args: str) -> None:
+    subprocess.run(["hf", *args], check=True, capture_output=True, text=True)
+
+
+def fetch(path: Path) -> Path:
+    """A job-local copy of the mount file `path`, downloaded through the API (cached)."""
+
+    where = remote(path)
+    if where is None:
+        return Path(path)
+    point, hub, inside = where
+    local = _work() / point.strip("/").replace("/", "__") / inside
+    if local.exists():
+        return local
+    local.parent.mkdir(parents=True, exist_ok=True)
+    partial = local.with_name(f".{local.name}.partial")
+    if hub.startswith("buckets/"):
+        _hf("buckets", "cp", f"hf://{hub}/{inside}", str(partial), "-q")
+    else:
+        from huggingface_hub import hf_hub_download
+
+        repo, _, revision = hub.removeprefix("datasets/").partition("@")
+        got = hf_hub_download(repo, inside, repo_type="dataset", revision=revision or None,
+                              local_dir=_work() / "hub" / repo.replace("/", "__"))  # fmt: skip
+        shutil.move(got, partial)
+    os.replace(partial, local)
+    print(f"mount: {point} gone, {inside} fetched through the API", flush=True)
+    return local
+
+
+def upload(source: Path, target: Path) -> bool:
+    """`source` to the bucket file `target` through the API; False when `target` is no bucket
+    mount file."""
+
+    where = remote(target)
+    if where is None or not where[1].startswith("buckets/"):
+        return False
+    _hf("buckets", "cp", str(source), f"hf://{where[1]}/{where[2]}", "-q")
+    return True
+
+
+def _on_dead(value: object) -> bool:
+    where = remote(value) if isinstance(value, Path) else None
+    return where is not None and where[0] in DEAD
+
+
 def retry(fn: Callable[..., T], *args: object, tries: int = TRIES, what: str = "") -> T:
+    """`fn(*args)` (module doc); the `Path` arguments are what `fn` reads."""
+
+    def fetched() -> tuple[object, ...]:
+        return tuple(fetch(a) if isinstance(a, Path) and remote(a) else a for a in args)
+
+    if any(_on_dead(a) for a in args):
+        args = fetched()
     for attempt in range(tries):
         try:
             return fn(*args)
         except OSError as error:
             if not transient(error) or attempt == tries - 1:
                 raise
+            on_mount = [remote(a) for a in args if isinstance(a, Path) and remote(a)]
+            if on_mount and attempt + 1 >= FALLBACK_AFTER:
+                DEAD.update(w[0] for w in on_mount)
+                print(f"mount: {what or fn}: {error}; reading through the API", flush=True)
+                args = fetched()
+                continue
             wait = BACKOFF * 2**attempt
             print(f"mount: {what or getattr(fn, '__name__', fn)}: {error}; again in {wait:.0f} s",
                   flush=True)  # fmt: skip
@@ -52,7 +162,7 @@ def retry(fn: Callable[..., T], *args: object, tries: int = TRIES, what: str = "
     raise AssertionError("unreachable")
 
 
-def _copy_once(source: Path, target: Path) -> None:
+def _stream(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.partial")
     with open(source, "rb") as reader, open(partial, "wb") as writer:
@@ -62,4 +172,26 @@ def _copy_once(source: Path, target: Path) -> None:
 
 
 def copy(source: Path, target: Path, tries: int = TRIES) -> None:
-    retry(_copy_once, source, target, tries=tries, what=f"copy {source.name}")
+    """`source` to `target` (module doc)."""
+
+    source, target = Path(source), Path(target)
+    for attempt in range(tries):
+        try:
+            if _on_dead(source):
+                source = fetch(source)
+            where = remote(target)
+            if where is not None and where[0] in DEAD and upload(source, target):
+                return
+            _stream(source, target)
+            return
+        except OSError as error:
+            if not transient(error) or attempt == tries - 1:
+                raise
+            if attempt + 1 >= FALLBACK_AFTER:
+                for path in (source, target):
+                    where = remote(path)
+                    if where is not None:
+                        DEAD.add(where[0])
+                print(f"mount: copy {source.name}: {error}; through the API", flush=True)
+                continue
+            time.sleep(BACKOFF * 2**attempt)

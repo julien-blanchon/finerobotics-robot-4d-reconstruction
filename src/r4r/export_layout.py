@@ -207,6 +207,29 @@ def _cut_one(args: tuple[str, str, VideoFile, JsonObject, bool]) -> JsonObject:
     return done
 
 
+def rb_swap(root: Path, priors: object, cutting: bool = True) -> bool:
+    """Whether the files an export cuts are swapped red/blue (docs/video-color-fix.md): from
+    the delivery, when its priors say it stores BGR (`video_rb_swap`); from a view of main
+    (`r4r.source_view`), when main's videos are still BGR (`video_rb_main` "bgr"; "rgb": the
+    colour pass recoloured them). A view of a BGR-flagged root whose main state the priors do
+    not give stops the export when it cuts a file."""
+
+    from r4r.source_view import is_view
+
+    if not priors.video_rb_swap:  # type: ignore[attr-defined]
+        return False
+    if not is_view(root):
+        return True
+    state = priors.video_rb_main  # type: ignore[attr-defined]
+    if state not in ("rgb", "bgr") and cutting:
+        raise SystemExit(
+            f"{root}: video_rb_swap root read from main, but its priors do not say whether "
+            "main's videos are recoloured: set `video_rb_main` to \"rgb\" or \"bgr\" "
+            "(docs/video-color-fix.md)"
+        )
+    return state == "bgr"
+
+
 def export_videos(
     root: Path, dest: Path, excluded: set[int], part: str = "0/1", workers: int = 1
 ) -> list[JsonObject]:
@@ -220,11 +243,8 @@ def export_videos(
     todo = [v for v in mine if not (dest / v.part()).exists()]
     print(f"videos part {part}: {len(mine)} touched files, {len(todo)} to cut", flush=True)
     from r4r.data.priors import load_priors
-    from r4r.source_view import is_view
 
-    # BGR delivered sources: every cut re-encoded, swapped back; a view of a published root
-    # reads main's videos, already RGB (`r4r.source_view`)
-    swap = load_priors(root).video_rb_swap and not is_view(root)
+    swap = rb_swap(root, load_priors(root), bool(todo))
     jobs = [(str(root), str(dest), v, info, swap) for v in todo]
     done, failed = [], []
     if workers <= 1 or len(jobs) <= 1:

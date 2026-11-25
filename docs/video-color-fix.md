@@ -81,6 +81,13 @@ write videos) stay valid.
   For the deferred roots (agilex-5b28, dual-franka-sim) the cut files therefore land in RGB: the
   colour pass after their push must recolour only the files whose lfs sha256 is still the
   `pre-r4r` one.
+- **Exports read from main** (`r4r.source_view`, 2026-11-25): a view's videos are main's, so
+  the swap depends on main's orientation, which the priors give as `video_rb_main`: "rgb" (the
+  roots cf1 and cf2 recoloured: cut as they are) or "bgr" (main still the delivery's: cut files
+  swapped back). Unset on a `video_rb_swap` root, such an export stops before cutting. The gap
+  this closes: agilex-5b28's re-export from main (476ad815, 81e9d2f1) assumed main was RGB and
+  pushed 219 BGR files; its colour post-check skipped (no `pre-r4r`). The post-check now takes
+  main before the push as the reference of an export read from main (`main_before`).
 - **The `pre-r4r` branches** keep the swapped videos (rollback state).
 
 ## Log

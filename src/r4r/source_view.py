@@ -19,9 +19,9 @@ priors apply) holding:
   file references stay `main`'s;
 - `data/`: `main`'s data files, made on first read (`data_file`) without r4r's columns and
   with the delivered `episode_index` / `index`;
-- `videos/`: `main`'s video files, linked: already cut to the kept episodes and, on a
-  colour-fixed root, already RGB (so the export's `video_rb_swap` re-encode does not apply,
-  `is_view`);
+- `videos/`: `main`'s video files, linked: already cut to the kept episodes; on a BGR-flagged
+  root (`video_rb_swap`) the export swaps a cut file only while main is still BGR (priors
+  `video_rb_main`, `r4r.export_layout.rb_swap`);
 - `meta/r4r_view.json`: the `main` root it reads.
 
 The removed episodes are absent: `r4r.data.lerobot.excluded_episodes` keeps them excluded (the

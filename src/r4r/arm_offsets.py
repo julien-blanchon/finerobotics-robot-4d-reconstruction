@@ -127,6 +127,11 @@ class OffsetConfig:
     not_applied_invalid: bool = False
     # Write the applied offsets as the camera's per-episode rotation instead (module doc, 5.)
     camera_rotation: bool = False
+    # More cameras fitted together with `camera` (one shared set of offsets, each camera's score
+    # maps weighted by area within the camera and the cameras equally): a head view and the
+    # wrist views that see the other arm, so offsets that only absorb one camera's own error are
+    # penalised by the others (rw-rl-hil). Same classifier for all; not with `camera_rotation`.
+    cameras: tuple[str, ...] = ()
     device: str = "cpu"
 
     @classmethod
@@ -531,6 +536,36 @@ class _Scores:
         return (w * v[:, 0, 0, 0]).sum()
 
 
+class _Joint:
+    """Several cameras' `_Scores` with one set of offsets: the mean of their scores."""
+
+    def __init__(self, parts: list[_Scores]) -> None:
+        self.parts = parts
+        self.slots = parts[0].slots
+
+    def score(self, theta: torch.Tensor) -> torch.Tensor:
+        return torch.stack([p.score(theta) for p in self.parts]).mean()
+
+
+def _joint_scores(
+    views: list[tuple[list[tuple], _Model, torch.Tensor, OffsetConfig]],
+    vbias: dict[str, float | list[float]],
+    keep: Any = None,
+) -> _Scores | _Joint:
+    """One camera's scores, or several cameras' together (`keep`: a row filter, the halves)."""
+
+    parts = []
+    for rows, model, q, config in views:
+        chosen = [r for r in rows if keep is None or keep(r)]
+        try:
+            parts.append(_Scores(chosen, model, q, config, vbias))
+        except ValueError:  # no body of this camera in view (or in this half)
+            continue
+    if not parts:
+        raise ValueError("no body in view")
+    return parts[0] if len(parts) == 1 else _Joint(parts)
+
+
 # Starts tried when L-BFGS from θ = 0 takes no step: θ = 0 sits on the score maps' bilinear grid
 # nodes (the drawn centroid exactly on a cell), where the gradient is one-sided and is not a
 # descent direction, so the strong-Wolfe line search accepts no step (hiw-500: 2,017 of 24,093
@@ -539,11 +574,11 @@ class _Scores:
 JITTER = math.radians(0.25)
 
 
-def _loss(scores: _Scores, theta: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+def _loss(scores: _Scores | _Joint, theta: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
     return -scores.score(theta) * 1000 + 0.5 * ((theta / sigma) ** 2).sum() * 0.05
 
 
-def _lbfgs(scores: _Scores, start: torch.Tensor, sigma: torch.Tensor, steps: int) -> torch.Tensor:
+def _lbfgs(scores: _Scores | _Joint, start: torch.Tensor, sigma: torch.Tensor, steps: int) -> torch.Tensor:
     theta = start.clone().requires_grad_(True)
     opt = torch.optim.LBFGS([theta], lr=1.0, max_iter=steps, line_search_fn="strong_wolfe")
 
@@ -558,7 +593,7 @@ def _lbfgs(scores: _Scores, start: torch.Tensor, sigma: torch.Tensor, steps: int
 
 
 def _optimise(
-    scores: _Scores,
+    scores: _Scores | _Joint,
     config: OffsetConfig,
     start: torch.Tensor | None = None,
     steps: int = 20,
@@ -597,31 +632,38 @@ def fit_episode(root: Path, number: int, config: OffsetConfig) -> dict[str, Any]
 
     began_wall, began_cpu = time.perf_counter(), time.process_time()
     out: dict[str, Any] = {"episode": number}
+    views: list[tuple[list[tuple], _Model, torch.Tensor, OffsetConfig]] = []
     try:
         items, model, q = gather(root, number, config)
+        gathered = [(items, model, q, config)]
+        for camera in config.cameras:
+            other = dataclasses.replace(config, camera=camera, cameras=())
+            gathered.append((*gather(root, number, other), other))
     except Exception as error:  # an episode that cannot be read is recorded, not fatal
         return out | {"status": f"failed: gather {type(error).__name__} {error}"}
-    out["hands"] = len(items)
-    if not items:
+    out["hands"] = sum(len(g[0]) for g in gathered)
+    if not out["hands"]:
         return out | {"status": "no view", "seconds": round(time.perf_counter() - began_wall, 2)}
     name = f"{root.parent.parent.name}/{root.name}"
     vbias = model.parts["vbias"].get(name, model.parts["vbias"].get("*", {}))
     try:
-        rows = score_maps(root, number, items, model, config)
+        for its, mdl, qq, cfg in gathered:
+            if its:
+                views.append((score_maps(root, number, its, mdl, cfg), mdl, qq, cfg))
         theta = _optimise(
-            _Scores(rows, model, q, config, vbias), config, None, config.steps, config.restarts
+            _joint_scores(views, vbias), config, None, config.steps, config.restarts
         )
-        frames = sorted({r[1] for r in rows})
+        frames = sorted({(v[3].camera, r[1]) for v in views for r in v[0]})
         half = {fr: i % 2 for i, fr in enumerate(frames)}
-        halves = [
-            _optimise(
-                _Scores([r for r in rows if half[r[1]] == h], model, q, config, vbias),
-                config,
-                theta,
-                config.warm_steps,
+        halves = []
+        for h in (0, 1):
+            per = [
+                ([r for r in rows if half[(cfg.camera, r[1])] == h], mdl, qq, cfg)
+                for rows, mdl, qq, cfg in views
+            ]
+            halves.append(
+                _optimise(_joint_scores(per, vbias), config, theta, config.warm_steps)
             )
-            for h in (0, 1)
-        ]
     except Exception as error:  # e.g. no arm body in one half: recorded, not applied
         return out | {"status": f"failed: fit {type(error).__name__} {error}"}
     spread = float(np.degrees((halves[0] - halves[1]).abs().max()))

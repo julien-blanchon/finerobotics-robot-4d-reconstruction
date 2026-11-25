@@ -4,54 +4,233 @@ abc-130k/abc-640x480,misplaced_video,removed on the Hub,33
 abc-130k/abc-640x480,not_published_upstream,removed on the Hub,2722
 abc-130k/abc-848x480,misplaced_video,removed on the Hub,96
 abc-130k/abc-848x480,not_published_upstream,removed on the Hub,50
+actionnet/actionnet,joint_jump_candidate,to_review,7653
+agibot-world/g1-cohort-04,duplicate_copy,"flagged (duplicate, kept)",193
+agibot-world/g1-cohort-04,excluded,"excluded in priors, re-export pending",2
+agibot-world/g1-cohort-04,joint_jump_candidate,to_review,1482
+agibot-world/g1-cohort-04,joint_jumps,to_remove,363
+agibot-world/g1-cohort-04,too_short,to_remove,3
+agibot-world/g2-cohort-01,duplicate_copy,"flagged (duplicate, kept)",169
+agibot-world/g2-cohort-01,too_short,to_remove,12
 agibot-world/g2-cohort-02,idle_robot,"excluded in priors, re-export pending",1
+agibot-world/g2-cohort-02,too_short,to_remove,8
+airoa-moma-5k/airoa-moma-5k,idle_robot,to_remove,1
 airoa-moma-5k/airoa-moma-5k,unit_excluded,removed on the Hub,717
+aist-bimanip/schema-01,duplicate_copy,"flagged (duplicate, kept)",107
+aist-bimanip/schema-01,joint_jump_candidate,to_review,1
+armnetbench/so101-single,frozen_video,to_remove,1
+axis/sim-panda-cohort-01,duplicate_copy,"flagged (duplicate, kept)",1518
+axis/sim-panda-cohort-01,idle_robot,"excluded in priors, re-export pending",954
+axis/sim-panda-cohort-01,too_short,to_remove,1445
+axis/sim-sawyer-cohort-02,duplicate_copy,"flagged (duplicate, kept)",8
+axis/sim-sawyer-cohort-02,joint_jump_candidate,to_review,27
+biplay/biplay,duplicate_copy,"flagged (duplicate, kept)",1081
+biplay/biplay,joint_jump_candidate,to_review,1
+bridgedata2/rgb1,too_short,to_remove,3
+bridgedata2/rgb3,duplicate_copy,"flagged (duplicate, kept)",177
+bridgedata2/rgb3,too_short,to_remove,5
+bridgedata2/rgb4,duplicate_copy,"flagged (duplicate, kept)",50
+bridgedata2/rgb4,too_short,to_remove,1
+daimon-infinity/datadex,joint_jump_candidate,to_review,624
+daimon-infinity/datadex,joint_jumps,to_remove,20
+daimon-infinity/ugripper-left,duplicate_copy,"flagged (duplicate, kept)",5426
 daimon-infinity/ugripper-left,idle_robot,"excluded in priors, re-export pending",31
+daimon-infinity/ugripper-right,duplicate_copy,"flagged (duplicate, kept)",6842
 daimon-infinity/ugripper-right,idle_robot,"excluded in priors, re-export pending",16
 deco50/body35,idle_robot,"excluded in priors, re-export pending",1
-droid/droid,camera_no_pose,"excluded in priors, re-export pending",12289
-droid/droid,robot_idle,"excluded in priors, re-export pending",46
+diverseumi-sample100/datasets--0438557132a65018ee9b,missing_signal,to_review,997
+diverseumi-sample100/datasets--44a040875250d773c35b,missing_signal,to_review,1210
+diverseumi-sample100/datasets--5633fbb44602738e5019,missing_signal,to_review,44
+diverseumi-sample100/datasets--c931c541048177419120,missing_signal,to_review,583
+diverseumi-sample100/datasets--dd3a4c77bd101644e260,missing_signal,to_review,679
+droid/droid,camera_no_pose,"excluded in priors, re-export pending",12088
+droid/droid,duplicate_copy,"flagged (duplicate, kept)",96
+droid/droid,idle_robot,"excluded in priors, re-export pending",1580
+droid/droid,robot_idle,"excluded in priors, re-export pending",29
 droid/droid,stale_state,"excluded in priors, re-export pending",2
+droid/droid,too_short,to_remove,267
+fastumi-100k/fastumi-dual-arm,too_short,to_remove,2
 fastumi-100k/fastumi-single-arm,idle_robot,"excluded in priors, re-export pending",2
 fastumi-100k/fastumi-single-arm,tracker_frozen,removed on the Hub,13
+fetchman/fetchman-data,joint_jump_candidate,to_review,5
 fetchman/fetchman-data,joint_jumps,removed on the Hub,5
 fineart/fineart,camera_no_pose,removed on the Hub,170
+fineart/fineart,duplicate_copy,"flagged (duplicate, kept)",518
+fineart/fineart,timestamp_offgrid,to_review,575
 full-folding/full_folding,camera_no_pose,removed on the Hub,188
+full-folding/full_folding,joint_jump_candidate,to_review,124
 full-folding/full_folding,joint_jumps,"excluded in priors, re-export pending",7
 g1-childrens-table/g1_wbt_dex1_building-children-table,export_refused,"excluded in priors, re-export pending",11
+galaxea-open-world/r1-lite,joint_jump_candidate,to_review,7
 galaxea-open-world/r1-lite,joint_jumps,removed on the Hub,8
+grail/unitree-g1,joint_jump_candidate,to_review,1
+grail/unitree-g1-trajectory-only,joint_jump_candidate,to_review,3
+groot-x-embodiment-sim/gr1-arms-and-waist-fourier-hands,joint_jump_candidate,to_review,99
+high-quality-folding/high-quality-folding,camera_no_pose,"excluded in priors, re-export pending",58
+high-quality-folding/high-quality-folding,idle_robot,"excluded in priors, re-export pending",1
+high-quality-folding/high-quality-folding,joint_jump_candidate,to_review,32
+high-quality-folding/high-quality-folding,joint_jumps,"excluded in priors, re-export pending",1
+high-quality-folding/high-quality-folding,robot_out_of_view,"excluded in priors, re-export pending",2
+hiw-500/hiw-500,duplicate_copy,"flagged (duplicate, kept)",20
 hiw-500/hiw-500,idle_robot,"excluded in priors, re-export pending",3
+hiw-500/hiw-500,joint_jump_candidate,to_review,19
 hiw-500/hiw-500,robot_idle,removed on the Hub,1
+hrdexdb/inspire-dftp,duplicate_copy,"flagged (duplicate, kept)",493
+hrdexdb/inspire-f1,duplicate_copy,"flagged (duplicate, kept)",471
+humanoid-everyday/g1,duplicate_copy,"flagged (duplicate, kept)",40
+humanoid-everyday/h1,joint_jump_candidate,to_review,5
 hy-embodied/hy-embodied,camera_no_pose,"excluded in priors, re-export pending",5047
+hy-embodied/hy-embodied,duplicate_copy,"flagged (duplicate, kept)",359
 hy-embodied/hy-embodied,idle_robot,"excluded in priors, re-export pending",1
+interndata-a1-sim/agilex-split-aloha,duplicate_copy,"flagged (duplicate, kept)",8043
+interndata-a1-sim/agilex-split-aloha,joint_jump_candidate,to_review,226
 interndata-a1-sim/agilex-split-aloha,joint_jumps,removed on the Hub,259
+interndata-a1-sim/arx-lift-2,duplicate_copy,"flagged (duplicate, kept)",4265
+interndata-a1-sim/arx-lift-2,joint_jump_candidate,to_review,284
+interndata-a1-sim/arx-lift-2,too_short,to_remove,1
+interndata-a1-sim/franka-5c46641bda,joint_jump_candidate,to_review,18
+interndata-a1-sim/franka-b090d20bcf,duplicate_copy,"flagged (duplicate, kept)",5
+interndata-a1-sim/franka-b090d20bcf,joint_jump_candidate,to_review,558
 interndata-a1-sim/franka-b090d20bcf,joint_jumps,removed on the Hub,65
+interndata-a1-sim/genie-1,joint_jump_candidate,to_review,5
+interndata-m1/agilex-dual-arm,joint_jump_candidate,to_review,56
+interndata-m1/franka-robotiq,joint_jump_candidate,to_review,4
 kai0/task_a--advantage,camera_no_pose,removed on the Hub,488
+kai0/task_a--advantage,joint_jump_candidate,to_review,4
 kai0/task_a--base,camera_no_pose,removed on the Hub,488
+kai0/task_a--base,joint_jump_candidate,to_review,4
 kai0/task_a--dagger,camera_no_pose,removed on the Hub,489
+kai0/task_b--base,duplicate_copy,"flagged (duplicate, kept)",2
+kai0/task_b--base,joint_jump_candidate,to_review,4
+let-base/real-dex-hand-publisher-code-depth,joint_jump_candidate,to_review,340
+let-base/sim-task4,joint_jump_candidate,to_review,8
+lingyu/lingyu-realworld-robotics,duplicate_copy,"flagged (duplicate, kept)",33
+molmoact2-yam/bimanual-yam,duplicate_copy,"flagged (duplicate, kept)",30
 molmoact2-yam/bimanual-yam,idle_robot,"excluded in priors, re-export pending",40
+molmoact2-yam/bimanual-yam,joint_jump_candidate,to_review,1
 molmoact2-yam/bimanual-yam,robot_idle,removed on the Hub,2
+molmobot/rby1-door-opening,joint_jump_candidate,to_review,215
+molmobot/rby1-open,joint_jump_candidate,to_review,129
 molmobot/rby1-open,joint_jumps,removed on the Hub,1
+molmobot/rby1-pick-10,joint_jump_candidate,to_review,203
 molmobot/rby1-pick-10,joint_jumps,removed on the Hub,1
+molmobot/rby1-pick-15.15,joint_jump_candidate,to_review,21
+openneodata/arx5,camera_no_pose,"excluded in priors, re-export pending",439
+openneodata/arx5,third_view_uncalibrated,"excluded in priors, re-export pending",4055
 openneodata/umi-single,idle_robot,"excluded in priors, re-export pending",2
+primebot-challenge/official_data--robot_data--partial_task_batch4_train,duplicate_copy,"flagged (duplicate, kept)",2345
 primebot-challenge/official_data--robot_data--partial_task_batch4_train,robot_idle,removed on the Hub,1
+rdt-ft-data/rdt-ft-data,joint_jump_candidate,to_review,3
 realomni-10kh/realomni-10kh,camera_no_pose,"excluded in priors, re-export pending",1872
+realomni-10kh/realomni-10kh,duplicate_copy,"flagged (duplicate, kept)",98
 realomni-10kh/realomni-10kh,missing_signal,"excluded in priors, re-export pending",7945
+realsource-world/realsource-world,joint_jump_candidate,to_review,793
+robobrain-x0/agilex-2nd--native-numeric,idle_robot,to_remove,100
+robobrain-x0/agilex-2nd--native-numeric,joint_jump_candidate,to_review,17
+robobrain-x0/agxcompany,duplicate_copy,"flagged (duplicate, kept)",3
+robobrain-x0/agxcompany,idle_robot,to_remove,3
+robobrain-x0/agxcompany,joint_jump_candidate,to_review,69
+robobrain-x0/agxcompany,missing_signal,to_review,135
+robobrain-x0/agxcompany2,idle_robot,to_remove,13
+robobrain-x0/agxcompany2,joint_jump_candidate,to_review,92
+robobrain-x0/agxcompany2,missing_signal,to_review,146
+robobrain-x0/r1lite--native-numeric,duplicate_copy,"flagged (duplicate, kept)",152
+robobrain-x0/r1lite--native-numeric,joint_jump_candidate,to_review,2
+robobrain-x0/r1lite--native-numeric,joint_jumps,to_remove,1
+robobrain-x0/r1lite--native-numeric--variant-2aee0a,joint_jump_candidate,to_review,1
+robocoin/lane00-realman-rmc-aida-l,duplicate_copy,"flagged (duplicate, kept)",253
 robocoin/lane02-agilex-cobot-magic,camera_no_pose,"excluded in priors, re-export pending",2665
+robocoin/lane02-agilex-cobot-magic,duplicate_copy,"flagged (duplicate, kept)",810
+robocoin/lane02-agilex-cobot-magic,joint_jump_candidate,to_review,118
 robocoin/lane02-agilex-cobot-magic,joint_jumps,removed on the Hub,1
+robocoin/lane05-agilex-cobot-magic,duplicate_copy,"flagged (duplicate, kept)",10
+robocoin/lane05-agilex-cobot-magic,joint_jump_candidate,to_review,1
+robocoin/lane07-agilex-cobot-magic,joint_jump_candidate,to_review,12
+robocoin/lane08-agilex-cobot-magic,joint_jump_candidate,to_review,6
+robocoin/lane09-airbot-mmk2,duplicate_copy,"flagged (duplicate, kept)",50
+robocoin/lane100-leju-kuavo-4,duplicate_copy,"flagged (duplicate, kept)",5654
+robocoin/lane100-leju-kuavo-4,joint_jump_candidate,to_review,1
+robocoin/lane101-ai2-alphabot-2,duplicate_copy,"flagged (duplicate, kept)",2360
+robocoin/lane103-aloha,duplicate_copy,"flagged (duplicate, kept)",14
 robocoin/lane103-aloha,frozen_video,removed on the Hub,11
+robocoin/lane103-aloha,joint_jump_candidate,to_review,1
+robocoin/lane104-agilex-cobot-magic,duplicate_copy,"flagged (duplicate, kept)",97
 robocoin/lane104-agilex-cobot-magic,excluded,"excluded in priors, re-export pending",1065
-robointer-droid/robointer-droid,camera_no_pose,removed on the Hub,12650
-robointer-droid/robointer-droid,robot_idle,removed on the Hub,43
+robocoin/lane104-agilex-cobot-magic,joint_jump_candidate,to_review,6
+robocoin/lane111-realman-rmc-aida-l,duplicate_copy,"flagged (duplicate, kept)",248
+robocoin/lane14-agilex-cobot-magic,joint_jump_candidate,to_review,4
+robocoin/lane21-agilex-cobot-magic,duplicate_copy,"flagged (duplicate, kept)",683
+robocoin/lane21-agilex-cobot-magic,frozen_video,to_remove,1
+robocoin/lane21-agilex-cobot-magic,joint_jump_candidate,to_review,1
+robocoin/lane23-galaxea-r1-lite,duplicate_copy,"flagged (duplicate, kept)",4
+robointer-droid/robointer-droid,camera_no_pose,removed on the Hub,12445
+robointer-droid/robointer-droid,duplicate_copy,"flagged (duplicate, kept)",96
+robointer-droid/robointer-droid,idle_robot,"excluded in priors, re-export pending",1358
+robointer-droid/robointer-droid,idle_robot,removed on the Hub,222
+robointer-droid/robointer-droid,robot_idle,removed on the Hub,26
 robointer-droid/robointer-droid,stale_state,removed on the Hub,2
+robomind/agilex-real,duplicate_copy,"flagged (duplicate, kept)",1588
+robomind/agilex-real,joint_jump_candidate,to_review,12
+robomind/failure-ur-4rgb,too_short,to_remove,1
+robomind/franka-sim-v10-3cam,joint_jump_candidate,to_review,6
+robomind/franka-sim-v10-4cam,joint_jump_candidate,to_review,12
+robomind/franka-sim-v10-4cam,too_short,to_remove,2
+robomind/franka-top-1280x720,too_short,to_remove,2
+robomind/tienkung-gello-real-288,duplicate_copy,"flagged (duplicate, kept)",191
+robomind/tienkung-gello-real-384,joint_jumps,to_remove,4
+robomind/tienkung-prod1-gello-real,joint_jumps,to_remove,1
+robomind/tienkung-xsens-real-288,joint_jump_candidate,to_review,1
+robomind/tienkung-xsens-real-384,duplicate_copy,"flagged (duplicate, kept)",55
+robomind/tienkung-xsens-real-384,joint_jump_candidate,to_review,15
+robomind/ur5e-real,duplicate_copy,"flagged (duplicate, kept)",7
+robomind/ur5e-real,idle_robot,to_remove,3543
 robomind/ur5e-real,stale_state,dataset dropped (never pushed),1
+robomind/ur5e-real,stale_state,to_remove,19449
+robomind/ur5e-real,too_short,to_remove,1
 robomind2/agilex-5b28c0d50bec,camera_no_pose,removed on the Hub,3827
+robomind2/agilex-5b28c0d50bec,duplicate_copy,"flagged (duplicate, kept)",56
 robomind2/agilex-5b28c0d50bec,idle_robot,"excluded in priors, re-export pending",4
+robomind2/agilex-5b28c0d50bec,joint_jump_candidate,to_review,419
 robomind2/agilex-5b28c0d50bec,stale_state,"excluded in priors, re-export pending",498
+robomind2/agilex-mobile-9b0e1fbfc5ad,joint_jump_candidate,to_review,29
+robomind2/agilex-mobile-9b0e1fbfc5ad,joint_jumps,to_remove,10
+robomind2/agilex-mobile-9b0e1fbfc5ad,missing_signal,to_remove,255
+robomind2/ark-426fff1bb6b5,idle_robot,to_remove,936
+robomind2/ark-426fff1bb6b5,joint_jump_candidate,to_review,44
+robomind2/ark-mobile-91a835e9e63e,idle_robot,to_remove,1304
+robomind2/ark-mobile-91a835e9e63e,joint_jump_candidate,to_review,22
+robomind2/dual-franka-d268610d68b8,duplicate_copy,"flagged (duplicate, kept)",1766
 robomind2/dual-franka-real-all-tasks,camera_no_pose,"excluded in priors, re-export pending",3527
+robomind2/dual-franka-real-all-tasks,duplicate_copy,"flagged (duplicate, kept)",483
+robomind2/dual-franka-real-all-tasks,joint_jump_candidate,to_review,7
+robomind2/dual-franka-real-all-tasks,joint_jumps,to_remove,1
 robomind2/dual-franka-sim-a7e895337643,joint_jumps,"excluded in priors, re-export pending",1
+robomind2/dual-ur5-cbcb019020cd,duplicate_copy,"flagged (duplicate, kept)",1
+robomind2/dual-ur5-cbcb019020cd,joint_jump_candidate,to_review,2
+robomind2/tianyi-mobile-1d68841d0290,duplicate_copy,"flagged (duplicate, kept)",1
+robomind2/tienkung-humanoid-01fdb4938850,joint_jump_candidate,to_review,2
+robomind2/tienkung-humanoid-ab2e08a6b9ed,idle_robot,to_remove,296
+robotwin-unified/robotwin_unified,joint_jump_candidate,to_review,1
+rw-rl-hil/rw-rl-hil,duplicate_copy,"flagged (duplicate, kept)",2
+rw-rl-hil/rw-rl-hil,joint_jump_candidate,to_review,3
+rw-rl/piperx,joint_jump_candidate,to_review,5
+rw-rl/r1lite,stale_state,to_remove,2
+rw-rl/so101,idle_robot,to_remove,4
+rw-rl/so101,stale_state,to_remove,1
+rw-rl/so101,too_short,to_remove,1
+sharpadex/sharpadex,duplicate_copy,"flagged (duplicate, kept)",345
+sharpadex/sharpadex,stale_state,to_remove,3
+soft-yubi-100h/soft-yubi-100h,black_video,to_remove,25
+soft-yubi-100h/soft-yubi-100h,duplicate_copy,"flagged (duplicate, kept)",215
+soft-yubi-100h/soft-yubi-100h,too_short,to_remove,8
 syngrasp-1b/syngrasp-1b,gripper_fault,"excluded in priors, re-export pending",20
 syngrasp-1b/syngrasp-1b,joint_jumps,"excluded in priors, re-export pending",879
-vista-umi-5k/fastumi-pro-40fps,missing_signal,"excluded in priors, export pending",48
-vista-umi-5k/fastumi-pro-20fps,cross_hand_unsolved,"excluded in priors, export pending",79
-vista-umi-5k/fastumi-pro-40fps,cross_hand_unsolved,"excluded in priors, export pending",138
+syngrasp-1b/syngrasp-1b,too_short,to_remove,10
+trex/trex,duplicate_copy,"flagged (duplicate, kept)",28
+vista-umi-5k/fastumi-pro-20fps,cross_hand_unsolved,"excluded in priors, re-export pending",79
+vista-umi-5k/fastumi-pro-40fps,cross_hand_unsolved,"excluded in priors, re-export pending",138
+vista-umi-5k/fastumi-pro-40fps,missing_signal,"excluded in priors, re-export pending",48
+xrobotwin/jaco2-7dof,joint_jump_candidate,to_review,2
+xrobotwin/ur10e,joint_jump_candidate,to_review,3
+xrobotwin/yumi,joint_jump_candidate,to_review,2
+xvla-soft-fold/xvla-soft-fold,joint_jump_candidate,to_review,2

@@ -130,6 +130,24 @@ def upload(source: Path, target: Path) -> bool:
     return True
 
 
+def remote_copy(source: Path, target: Path) -> bool:
+    """`source` to `target`, both files of the same bucket mount, as a copy on the Hub
+    (`hf buckets cp hf://... hf://...`): nothing goes through this machine, where the FUSE
+    mount caches what it reads and writes on the job's disk (gr1-arms-and-waist's assemble,
+    6b0718c3: copying its 326 re-laid files staging -> data filled the 50 GB disk). False
+    when either is no bucket mount file, or the copy fails (copied through the mount then)."""
+
+    a, b = remote(source), remote(target)
+    if a is None or b is None or not a[1].startswith("buckets/") or a[1] != b[1]:
+        return False
+    try:
+        _hf("buckets", "cp", f"hf://{a[1]}/{a[2]}", f"hf://{b[1]}/{b[2]}", "-q")
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f"mount: remote copy {a[2]}: {str(error)[:200]}; through the mount", flush=True)
+        return False
+    return True
+
+
 def _on_dead(value: object) -> bool:
     where = remote(value) if isinstance(value, Path) else None
     return where is not None and where[0] in DEAD

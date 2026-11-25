@@ -78,10 +78,64 @@ def video_keys(names: list[str]) -> list[str]:
     )
 
 
-def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
-    """Every delivered video file holding an `excluded` episode (module doc), by key and file."""
+def _removed_footage(
+    columns: dict[str, list], gone: dict[int, tuple[int, str]], fps: float
+) -> dict[tuple[str, int, int], set[int]]:
+    """In a view of a published root, the video files that still hold footage of episodes an
+    earlier push removed from `meta/episodes` without cutting the videos (pushes before the
+    cut, abc-848x480): by key and file, the removed episodes placed there. A removed run
+    between two kept episodes (delivered numbers) sits between them in one file (a gap), or
+    at the end of the earlier one's file and the start of the later one's (its `from`); a run
+    after the last kept episode at the end of its file; before the first, at its file's start."""
 
-    if not excluded:
+    out: dict[tuple[str, int, int], set[int]] = {}
+    if not gone or not columns.get("episode_index"):
+        return out
+    missing = np.array(sorted(gone), np.int64)
+    lengths = np.array([gone[int(e)][0] for e in missing], np.float64)
+    episodes = np.asarray(columns["episode_index"], np.int64)
+    order = np.argsort(episodes)
+    tolerance = 0.5 / fps
+
+    def between(a: int, b: float) -> tuple[list[int], float]:
+        lo, hi = np.searchsorted(missing, a, "right"), np.searchsorted(missing, b, "left")
+        return missing[lo:hi].tolist(), float(lengths[lo:hi].sum()) / fps
+
+    for key in video_keys(list(columns)):
+        chunk = np.asarray(columns[f"videos/{key}/chunk_index"], np.int64)
+        file = np.asarray(columns[f"videos/{key}/file_index"], np.int64)
+        start = np.asarray(columns[f"videos/{key}/from_timestamp"], np.float64)
+        stop = np.asarray(columns[f"videos/{key}/to_timestamp"], np.float64)
+        ends: dict[tuple[int, int], float] = {}  # each file's furthest kept end so far
+        previous = None
+        for i in order:
+            here = (int(chunk[i]), int(file[i]))
+            runs, seconds = between(-1 if previous is None else int(episodes[previous]),
+                                    int(episodes[i]))  # fmt: skip
+            if start[i] - ends.get(here, 0.0) > tolerance:  # a gap before it in its file
+                out.setdefault((key, *here), set()).update(runs)
+            if previous is not None and runs:
+                there = (int(chunk[previous]), int(file[previous]))
+                if there != here and seconds - start[i] > tolerance:  # the run's earlier part
+                    out.setdefault((key, *there), set()).update(runs)
+            ends[here] = max(ends.get(here, 0.0), float(stop[i]))
+            previous = i
+        tail, _ = between(int(episodes[previous]), np.inf)  # type: ignore[index]
+        if tail:
+            last = (int(chunk[previous]), int(file[previous]))  # type: ignore[index]
+            out.setdefault((key, *last), set()).update(tail)
+    return out
+
+
+def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
+    """Every delivered video file holding an `excluded` episode (module doc), by key and file;
+    in a view, also those holding footage of episodes main's `meta/episodes` no longer lists
+    (`_removed_footage`)."""
+
+    from r4r.source_view import is_view, removed
+
+    gone_before = removed(root) if is_view(root) else {}
+    if not excluded and not gone_before:
         return []
     columns: dict[str, list] = {}
     for path in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
@@ -94,12 +148,16 @@ def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
         for name, values in pq.read_table(path, columns=wanted).to_pydict().items():
             columns.setdefault(name, []).extend(values)
     episodes = np.asarray(columns.get("episode_index", []), np.int64)
-    gone = np.isin(episodes, np.fromiter(excluded, np.int64))
+    gone = np.isin(episodes, np.fromiter(excluded, np.int64, len(excluded)))
+    fps = float(json.loads((root / "meta" / "info.json").read_text())["fps"])
+    earlier = _removed_footage(columns, gone_before, fps)
     out = []
     for key in video_keys(list(columns)):
         chunk = np.asarray(columns[f"videos/{key}/chunk_index"], np.int64)
         file = np.asarray(columns[f"videos/{key}/file_index"], np.int64)
-        for c, f in sorted({(int(chunk[i]), int(file[i])) for i in np.flatnonzero(gone)}):
+        files = {(int(chunk[i]), int(file[i])) for i in np.flatnonzero(gone)}
+        files |= {(c, f) for k, c, f in earlier if k == key}
+        for c, f in sorted(files):
             rows = np.flatnonzero((chunk == c) & (file == f))
             kept = [
                 Segment(
@@ -111,7 +169,8 @@ def touched_videos(root: Path, excluded: set[int]) -> list[VideoFile]:
                 for i in rows
                 if not gone[i]
             ]
-            removed = tuple(int(episodes[i]) for i in rows if gone[i])
+            removed = tuple(sorted({int(episodes[i]) for i in rows if gone[i]}
+                                   | earlier.get((key, c, f), set())))  # fmt: skip
             out.append(VideoFile(key, c, f, tuple(sorted(kept, key=lambda s: s.start)), removed))
     return out
 
@@ -167,12 +226,33 @@ def export_videos(
     # reads main's videos, already RGB (`r4r.source_view`)
     swap = load_priors(root).video_rb_swap and not is_view(root)
     jobs = [(str(root), str(dest), v, info, swap) for v in todo]
+    done, failed = [], []
     if workers <= 1 or len(jobs) <= 1:
-        return [_cut_one(j) for j in jobs]
-    import multiprocessing as mp
+        for job in jobs:
+            try:
+                done.append(_cut_one(job))
+            except Exception as error:  # every file tried: one run names every fault
+                failed.append((job[2], error))
+    else:
+        import multiprocessing as mp
 
-    with ProcessPoolExecutor(min(workers, len(jobs)), mp_context=mp.get_context("spawn")) as pool:
-        return list(pool.map(_cut_one, jobs))
+        context = mp.get_context("spawn")
+        with ProcessPoolExecutor(min(workers, len(jobs)), mp_context=context) as pool:
+            futures = [(job[2], pool.submit(_cut_one, job)) for job in jobs]
+            for video, future in futures:
+                try:
+                    done.append(future.result())
+                except Exception as error:
+                    failed.append((video, error))
+    if failed:
+        lines = [f"{v.relative(info)}: {type(e).__name__}: {e}" for v, e in failed]
+        episodes = sorted({x for _, e in failed for x in getattr(e, "episodes", [])})
+        raise RuntimeError(
+            f"{len(failed)} of {len(jobs)} video files not cut"
+            + (f"; source faults in episodes {episodes}" if episodes else "")
+            + ":\n" + "\n".join(lines)
+        )
+    return done
 
 
 def video_timestamps(
@@ -576,10 +656,15 @@ def stale_paths(delivered: Path, dest: Path, info: JsonObject) -> list[str]:
     """The delivered root's data, video and `meta/episodes` files the export no longer names
     (relative paths): what the Hub copy must delete."""
 
+    from r4r.source_view import is_view
+
     data, videos = referenced(info, episodes_table(dest))
     old_data, old_videos = referenced(
         json.loads((delivered / "meta" / "info.json").read_text()), episodes_table(delivered)
     )
+    if is_view(delivered) and (delivered / "videos").exists():  # main's files no row names
+        # (episodes an earlier push removed from `meta/episodes`, their files left)
+        old_videos |= {str(p.relative_to(delivered)) for p in (delivered / "videos").rglob("*.mp4")}
     meta = {str(p.relative_to(dest)) for p in (dest / "meta" / "episodes").glob("*/*.parquet")}
     old_meta = {
         str(p.relative_to(delivered)) for p in (delivered / "meta" / "episodes").glob("*/*.parquet")

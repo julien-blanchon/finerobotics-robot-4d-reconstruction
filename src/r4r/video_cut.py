@@ -55,6 +55,16 @@ class QualityError(ValueError):
         self.check = check
 
 
+class SourceError(ValueError):
+    """Kept frames of a source file the decoder cannot give (a packet it refuses:
+    `InvalidDataError` from `avcodec_send_packet`, vista fastumi-pro-40fps); `episodes`: the
+    kept episodes they belong to, to exclude as a source fault."""
+
+    def __init__(self, message: str, episodes: list[int] | None = None) -> None:
+        super().__init__(message)
+        self.episodes = episodes or []
+
+
 @dataclass(frozen=True)
 class Segment:
     """A kept episode's part of a source video file (seconds, `meta/episodes` columns)."""
@@ -204,14 +214,38 @@ def _settings(
 
 
 def decoded(path: Path) -> Iterator[object]:
-    """The frames of `path` in presentation order."""
+    """The frames of `path` in presentation order; a packet the decoder refuses is skipped (its
+    frame missing: `indexed` gives each frame its index from its time, not its rank)."""
 
     import av
 
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
-        yield from container.decode(stream)
+        for packet in container.demux(stream):
+            try:
+                frames = packet.decode()
+            except av.error.InvalidDataError:
+                continue
+            yield from frames
+
+
+def indexed(path: Path, times: np.ndarray) -> Iterator[tuple[int, object]]:
+    """Each decodable frame of `path` with its presentation index (`times`: `frame_times`'s,
+    sorted): the source time nearest the frame's, so a skipped packet shifts nothing."""
+
+    rank = -1
+    for frame in decoded(path):
+        rank += 1
+        t = getattr(frame, "time", None)
+        if t is None or not len(times):
+            yield rank, frame
+            continue
+        i = int(np.searchsorted(times, t))
+        if i > 0 and (i == len(times) or t - times[i - 1] < times[i] - t):
+            i -= 1
+        rank = i
+        yield i, frame
 
 
 def _reencode(
@@ -226,7 +260,7 @@ def _reencode(
 ) -> dict[str, str]:
     import av
 
-    _, decode_pts, keys, base = frame_times(source)
+    times, decode_pts, keys, base = frame_times(source)
     starts = {a for a, _ in ranges}
     rate = Fraction(fps).limit_denominator(1001)
     with av.open(str(source)) as probe:
@@ -241,14 +275,15 @@ def _reencode(
         video = out.add_stream(encoder, rate=rate, options=options)
         video.width, video.height, video.pix_fmt = width, height, pix_fmt
         video.time_base = 1 / rate
-        k, written = 0, 0
-        for index, frame in enumerate(decoded(source)):
+        k, written, seen = 0, 0, set()
+        for index, frame in indexed(source, times):
             while k < len(ranges) and index >= ranges[k][1]:
                 k += 1
             if k == len(ranges):
                 break
-            if index < ranges[k][0]:
+            if index < ranges[k][0] or index in seen:
                 continue
+            seen.add(index)
             if swap:  # red and blue back in place (docs/video-color-fix.md)
                 rgb = frame.to_ndarray(format="rgb24")[..., ::-1]  # type: ignore[attr-defined]
                 frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb), format="rgb24")
@@ -262,6 +297,9 @@ def _reencode(
             written += 1
         for packet in video.encode():
             out.mux(packet)
+    missing = [i for a, b in ranges for i in range(a, b) if i not in seen]
+    if missing:
+        raise SourceError(f"{source.name}: {len(missing)} kept frames undecodable", missing)
     return {"encoder": encoder, "pix_fmt": pix_fmt} | options | (
         {"at_budget": at_budget} if at_budget else {}
     )
@@ -289,7 +327,8 @@ def _samples(
     samples: dict[int, tuple[int, np.ndarray]] = {}
     corrupt = [0] * len(ranges)
     k = 0
-    for index, frame in enumerate(decoded(source)):
+    times, *_ = frame_times(source)
+    for index, frame in indexed(source, times):
         while k < len(ranges) and index >= ranges[k][1]:
             k += 1
         if k == len(ranges):
@@ -371,7 +410,18 @@ def cut(
     else:
         method = "reencode+rb_swap" if swap else "reencode"
         for attempt in range(REENCODE_ATTEMPTS):
-            settings = _reencode(source, partial, ranges, fps, info, attempt, swap, budget)
+            try:
+                settings = _reencode(source, partial, ranges, fps, info, attempt, swap, budget)
+            except SourceError as error:  # the kept frames' episodes, named
+                frames = error.episodes  # presentation indices here
+                episodes = sorted({s.episode for s, (a, b) in zip(segments, ranges, strict=True)
+                                   for i in frames if a <= i < b})  # fmt: skip
+                partial.unlink(missing_ok=True)
+                raise SourceError(
+                    f"{source}: {len(frames)} kept frames undecodable (source frames "
+                    f"{frames[0]}-{frames[-1]}), episodes {episodes}: a source fault, exclude them",
+                    episodes,
+                ) from error
             try:
                 check = verify(source, partial, ranges, fps, exact=False, swap=swap)
                 break

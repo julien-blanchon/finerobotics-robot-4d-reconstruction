@@ -67,11 +67,8 @@ write videos) stay valid.
 
 ## Open
 
-- **agilex-5b28:** after the removal re-cut push lands (with `colour` ok), run the colour pass over
-  main on the files whose lfs sha256 still equals `pre-r4r`'s (`jupiter/hf/color_fix_listing.py
-  robomind-v2 LISTING.json agilex-5b28c0d50bec`, then `color_fix.py plan` / `launch` /
-  `launch-commit` as a new run). The 864 dropped files are gone by then, and the cut files are RGB
-  (video_rb_swap).
+- **agilex-5b28:** done 2026-11-25 (runs `cf3`, `cf3b`; see Log). `video_rb_main: "rgb"` is set in
+  its priors.
 - **Future re-exports and re-cuts (done 2026-11-24):** these read the BGR `pre-r4r` sources. The
   priors flag `"video_rb_swap": true` (set on every fixed or deferred root above that has a priors
   file) makes `r4r.video_cut` re-encode each video file the export writes with red and blue
@@ -144,3 +141,20 @@ already and were skipped. Video commits 83414fd135 -> dd605af3ba, then (after a 
 stop, resumed about 20:50 UTC) dd605af3ba -> 3bda244b4d (4 in all). Card commit 3bda244b4d ->
 768ae58355: the root README, plus the repo card for the twin. The staging (28.4 GB) was deleted, and so
 was cf1's (482.7 GB).
+
+Runs `cf3` + `cf3b`, agilex-5b28c0d50bec, 2026-11-25, on its final re-export (main 476ad815df). That
+export came from main, which was still BGR, so it did not apply video_rb_swap: its `info.json` has no
+`r4r.video_rb_swap`, and a cut file (camera_front chunk-001/file-152) matched `pre-r4r`'s orientation
+directly (chroma PSNR u 47 / v 50 unswapped vs 36 / 37 swapped). The cause and fix are in a6aecbee's
+`video_rb_main` priors field (main 927cdfeb). So all 4,467 RGB files were recoloured:
+- `cf3`: the 4,248 still equal to `pre-r4r`, 231.9 GB -> 251.8 GB.
+- `cf3b`: the 219 r4r wrote, 7.0 -> 7.4 GB.
+
+All verified (same pts and count; min PSNR 38.7). The staged outputs' sizes were checked against the
+verify lines after the helpers were cancelled. Commits:
+- cf3b: 476ad815df -> 3dfe7c27b7 (1), card -> dfb2684e2e.
+- cf3: dfb2684e2e -> 812e5a9c7a (30), card -> 96bb5c7248 (root README).
+
+After the fix, the same cut file's chroma matches `pre-r4r` swapped (u 49 / v 46 vs 36 / 38
+unswapped). Staging deleted (259 GB). `priors/robomind2/agilex-5b28c0d50bec.json`:
+`"video_rb_main": "rgb"`.

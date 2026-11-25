@@ -96,6 +96,19 @@ def shards(episodes: Sequence[int], size: int, worker: int = 0, workers: int = 1
     return [k for k in range(count) if k % workers == worker]
 
 
+def shard_members(root: Path, selection: Sequence[int], shard: int, size: int) -> list[int]:
+    """The episodes shard `shard` of `selection` (runs of `size`) produces: in a view of a
+    published root (`r4r.source_view`) without those its export removed, which keep their
+    places in the selection (`r4r.produce`), so a shard holds the same episodes whether the
+    run reads the delivery or main (realomni-r2038-gf-p1, 2026-11-25: a retry read the view,
+    its selection 1,872 shorter, every retried shard shifted)."""
+
+    from r4r.data.lerobot import _removed_already
+
+    gone = _removed_already(root)
+    return [e for e in selection[shard * size : (shard + 1) * size] if e not in gone]
+
+
 def shard_path(target: Path, shard: int) -> Path:
     return target / f"shard-{shard:06d}.parquet"
 

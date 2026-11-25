@@ -193,6 +193,16 @@ def build(main: Path, view: Path) -> Path:
     return view
 
 
+def drop_made(root: Path, relative: str) -> None:
+    """In a view, the data file `data_file` made deleted (an export done with it: a `post`
+    job's disk then holds the files in progress, not every file of its part); made again if
+    read again. Elsewhere nothing (the delivery and `main` are never touched)."""
+
+    path = root / relative
+    if is_view(root) and path.is_file() and not path.is_symlink():
+        path.unlink(missing_ok=True)
+
+
 def data_file(root: Path, relative: str) -> Path:
     """`root / relative`; in a view, `main`'s data file made in the delivered form on first
     read (r4r's columns dropped, `episode_index` / `index` delivered), safe under concurrent

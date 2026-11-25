@@ -440,6 +440,14 @@ def target(piece: Piece, info: JsonObject) -> str:
     return str(info["data_path"]).format(chunk_index=piece.chunk, file_index=piece.file)
 
 
+def _link_target(path: Path) -> Path:
+    """Where `path`'s links lead, read with `readlink` only (never a stat on the mount)."""
+
+    from r4r.mountio import _target
+
+    return _target(path)
+
+
 def _write_piece(source: Path, out: Path, start: int, stop: int) -> None:
     """Row groups [start, stop) of `source` into `out` (via `.<name>.partial`), the source
     opened again on every attempt (`r4r.mountio.retry`)."""
@@ -498,8 +506,12 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         # resumed: a file an earlier attempt wrote and staged (`RELAID`, streamed to the bucket
         # by `jupiter/hf/job.py`) holding this piece's episodes is taken as it is
         staged = dest / PARTS / RELAID / target(p, info)
-        if staged.exists() and _holds(staged) == list(range(p.first, p.last + 1)):
-            out.symlink_to(staged.resolve())
+        try:
+            ready = staged.exists() and _holds(staged) == list(range(p.first, p.last + 1))
+        except OSError:  # the bucket mount gone: written again
+            ready = False
+        if ready:
+            out.symlink_to(_link_target(staged))
             continue
         if p.whole:  # a finished file has its name only (`r4r.mountio.copy`, no sendfile)
             copy(source, out)
@@ -608,11 +620,11 @@ def _holds(path: Path) -> list[int]:
     try:
         return list(dict.fromkeys(_row_groups(path)[1]))  # retried on mount drops
     except ValueError:  # row groups mixing episodes (a delivered or LeRobot-written file)
-        def column() -> list[int]:
-            values = pq.read_table(path, columns=["episode_index"])["episode_index"]
+        def column(source: Path) -> list[int]:
+            values = pq.read_table(source, columns=["episode_index"])["episode_index"]
             return values.to_numpy().tolist()
 
-        return list(dict.fromkeys(retry(column, what=f"episodes {path.name}")))
+        return list(dict.fromkeys(retry(column, Path(path), what=f"episodes {path.name}")))
     except Exception as error:  # truncated or not a parquet file
         if isinstance(error, OSError) and transient(error):
             raise  # the mount gone for good: not a verdict on the file

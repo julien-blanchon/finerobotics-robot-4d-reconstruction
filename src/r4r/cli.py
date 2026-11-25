@@ -1355,7 +1355,8 @@ class Reconstruct:
         import time
 
         from r4r.data.lerobot import episode_count
-        from r4r.reconstruction import limit_threads, shard_path, shards, write_shard
+        from r4r.reconstruction import (limit_threads, shard_members, shard_path, shards,
+                                        write_shard)  # fmt: skip
 
         root = dataset_root(self.dataset)
         if self.plan:
@@ -1380,7 +1381,7 @@ class Reconstruct:
                 continue
             start = time.perf_counter()
             tables, summary, layout = [], [], None
-            for number in selection[k * size : (k + 1) * size]:
+            for number in shard_members(root, selection, k, size):
                 began = time.perf_counter()
                 try:
                     table, record, layout = retry_transient(lambda: self._episode(number))

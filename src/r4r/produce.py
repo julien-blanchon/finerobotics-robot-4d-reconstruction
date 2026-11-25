@@ -402,6 +402,11 @@ class Produce:
     # for its sync-flagged episodes (`windows_shard`); nothing else runs. `--finalize only`
     # afterwards regathers `checks.parquet` and the flags for the export
     windows_only: bool = False
+    # The run's selection as launched, `TOTAL:SIZE`: the root's episode count and the
+    # selection's length (`selection_pin`); refused when the root read now gives others, so a
+    # shard always holds the episodes it held at launch (realomni-r2038-gf-p1, 2026-11-25: a
+    # retry read a view whose selection was 1,872 shorter and shifted every retried shard)
+    pin: str = ""
 
     def run(self) -> None:
         from r4r.cli import dataset_root
@@ -421,7 +426,10 @@ class Produce:
         if self.windows_only:
             self._windows_only(root, name, steps, worker, workers)
             return
-        parts = output_parts(root, self._selection(root), self.out)
+        selection = self._selection(root)
+        if self.pin:
+            check_pin(self.pin, selection_pin(root, selection))
+        parts = output_parts(root, selection, self.out)
         if self.finalize == "only":
             pass
         elif self.workers > 1:
@@ -451,13 +459,19 @@ class Produce:
                     appended += windows_shard(self.dataset, root, path, steps.sync_windows)
         print(f"{name}: windows-only part {worker}/{workers}: {appended} rows appended")
 
+    def selection(self, root: Path) -> list[int]:
+        return self._selection(root)
+
     def _selection(self, root: Path) -> list[int]:
         """The episodes asked for (default: all), without those the priors exclude
         (`r4r.data.lerobot.produce_excluded`: kept when the exclusion is `export_only`)."""
 
-        from r4r.data.lerobot import episode_count, produce_excluded
+        from r4r.data.lerobot import _removed_already, episode_count, produce_excluded
 
-        excluded = produce_excluded(root)
+        # the episodes a published root's export removed keep their places (a view has no rows
+        # for them: `r4r.reconstruction.shard_members` leaves them out of their shards), so the
+        # shards are the delivery's
+        excluded = set(produce_excluded(root)) - set(_removed_already(root))
         chosen = list(self.episodes) or list(range(episode_count(root)))
         kept = [e for e in chosen if e not in excluded]
         if len(kept) < len(chosen):
@@ -485,6 +499,8 @@ class Produce:
                 args += ["--skip", *self.skip]
             if self.by_shard:
                 args.append("--by-shard")
+            if self.pin:
+                args += ["--pin", self.pin]
             if self.setup_only:
                 args.append("--setup-only")
             if self.masks is not None:
@@ -511,7 +527,7 @@ class Produce:
         """This process's shards of one output part (`output_parts`): every step, step by step
         over all of them, or shard by shard (`by_shard`)."""
 
-        from r4r.reconstruction import shards
+        from r4r.reconstruction import shard_members, shards
 
         _limit_threads(self.threads)
         target = _target(out, root)
@@ -539,12 +555,12 @@ class Produce:
         fetch = Prefetcher(root)
         for i, k in enumerate(todo):
             began, fetched = time.perf_counter(), fetch.bytes
-            fetch.start(k, selection[k * size : (k + 1) * size])
+            fetch.start(k, shard_members(root, selection, k, size))
             fetch.wait(k)
             waited = time.perf_counter() - began
             if i + 1 < len(todo):  # the next shard's files while this one runs
                 nxt = todo[i + 1]
-                fetch.start(nxt, selection[nxt * size : (nxt + 1) * size])
+                fetch.start(nxt, shard_members(root, selection, nxt, size))
             extra = {
                 "prefetch_wait_s": round(waited, 2),
                 "prefetch_mb": round((fetch.bytes - fetched) / 2**20, 1),
@@ -679,13 +695,16 @@ class Produce:
     ) -> None:
         """The config's setup stages for this worker's shards (`run_setup`)."""
 
+        from r4r.data.lerobot import _removed_already
+        from r4r.reconstruction import shard_members
+
         size = self.shard_size
         context = SetupContext(
             self.dataset,
             root,
             target,
-            tuple(e for k in mine for e in selection[k * size : (k + 1) * size]),
-            tuple(selection),
+            tuple(e for k in mine for e in shard_members(root, selection, k, size)),
+            tuple(e for e in selection if e not in _removed_already(root)),
             self.device,
             self.threads,
             lambda args: self._gpu(args, clock),
@@ -901,6 +920,25 @@ EPISODE_SECONDS = re.compile(r"^episode \d+: .*\((\d+(?:\.\d+)?) s\)$")
 
 def _target(out: Path, root: Path) -> Path:
     return out / root.parent.parent.name / root.name
+
+
+def selection_pin(root: Path, selection: list[int]) -> str:
+    """`TOTAL:SIZE` of a produce selection (`Produce.pin`)."""
+
+    from r4r.data.lerobot import episode_count
+
+    return f"{episode_count(root)}:{len(selection)}"
+
+
+def check_pin(pinned: str, found: str) -> None:
+    """Stop when the root read now does not give the run's selection as launched."""
+
+    if pinned != found:
+        raise SystemExit(
+            f"selection {found} (episodes:selected) differs from the run's {pinned}: the root "
+            "read is not the one the run was launched on (a view of main with other episodes "
+            "than the delivery?); its shards would hold other episodes. Not produced."
+        )
 
 
 def output_parts(root: Path, selection: list[int], out: Path) -> list[tuple[Path, list[int]]]:
@@ -1206,7 +1244,11 @@ def finalize(
     from r4r.data.lerobot import _root
     from r4r.reconstruction import shard_path, shards
 
+    from r4r.data.lerobot import _removed_already
+
     expected = [shard_path(target, k) for k in shards(selection, size)]
+    gone = _removed_already(root)  # placeholders of the shards (`shard_members`): no records
+    selection = [e for e in selection if e not in gone]
     missing = _missing_files(target, expected)
     if missing and not partial:
         # an error, so a `post` job stops here instead of exporting without the checks

@@ -9,7 +9,9 @@ priors apply) holding:
 - `meta/`: `main`'s files with the delivered versions of those the export changed laid over
   them (`meta/r4r_source/`, which every export publishes: `info.json`, `stats.json`,
   `robot.json`, a delivered `robot/` file it replaced), so the features, their `info`, the
-  totals and the robot description are the delivery's;
+  totals and the robot description are the delivery's; a root delivered without
+  `robot.json` (openneodata/umi-single) gets none: the export's `robot.json` and `robot/`
+  (format `r4r/...`, `added_robot`) are left out;
 - `meta/episodes/`: `main`'s rows without r4r's columns (`r4r/*`, the `stats/*` of r4r's
   features), each episode back at its delivered number (`r4r/source_episode_index`) and its
   frames at their delivered global `index` (`dataset_from_index` / `dataset_to_index` moved
@@ -134,6 +136,17 @@ def _episode_rows(table: pa.Table, features: set[str], numbers: _Numbers) -> pa.
     return out
 
 
+def added_robot(main: Path) -> bool:
+    """Whether `main`'s `meta/robot.json` and `meta/robot/` are the export's only: the file is
+    r4r's (format `r4r/...`, a delivered one has its own form) and no delivered version of it
+    is under `meta/r4r_source/` (every export keeps the delivered file it replaced there)."""
+
+    path = main / "meta" / "robot.json"
+    if not path.exists() or (main / SOURCE / "robot.json").exists():
+        return False
+    return str(json.loads(path.read_text()).get("format", "")).startswith("r4r/")
+
+
 def build(main: Path, view: Path) -> Path:
     """The view (module doc) of the published root `main` at `view` (its `meta/` written, its
     data files made on first read); returns `view`."""
@@ -151,10 +164,13 @@ def build(main: Path, view: Path) -> Path:
         raise SystemExit(f"{main}: removed episodes without {REMOVED}: re-assemble it first")
     numbers = _Numbers(gone)
     features = set(info["features"])
+    added = added_robot(main)
     for path in sorted(p for p in (main / "meta").rglob("*") if p.is_file()):
         relative = path.relative_to(main / "meta")
         if relative.parts[0] in ("episodes", "r4r_source"):
             continue
+        if added and relative.parts[0] in ("robot.json", "robot"):
+            continue  # not delivered (module doc)
         out = view / "meta" / relative
         out.parent.mkdir(parents=True, exist_ok=True)
         if not out.exists():

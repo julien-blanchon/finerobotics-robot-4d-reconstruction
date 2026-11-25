@@ -652,6 +652,43 @@ def deletable(relative: str) -> bool:
     return any(p.match(relative) for p in _DELETABLE)
 
 
+def push_layout(
+    info: JsonObject, episodes: pa.Table, final: dict[str, int]
+) -> tuple[list[str], list[str]]:
+    """The layout a push would leave on the Hub, checked before it commits (`jupiter/hf/push.py`;
+    the post-check's `layout` block, from `meta/episodes` and file sizes only): `final` maps the
+    root's data, video and `meta/episodes` files after the push to their bytes. Returns the
+    files no row names (orphans: the push deletes those it may, `deletable`) and the problems
+    that must stop it: a named file missing, a file of several episodes over LeRobot's limit,
+    a video file whose episodes leave a gap (footage of no episode: hiw-500, droid,
+    robointer-droid and robomind2 5b28 were pushed so on 2026-11-25)."""
+
+    data, videos = referenced(info, episodes)
+    meta = {p for p in final if p.startswith("meta/episodes/")}
+    orphans = sorted(p for p in final if p not in data | videos | meta)
+    problems = [f"missing {p}" for p in sorted((data | videos) - set(final))]
+    count: dict[str, int] = {}
+    for c, f in zip(episodes["data/chunk_index"].to_pylist(),
+                    episodes["data/file_index"].to_pylist(), strict=True):  # fmt: skip
+        name = str(info["data_path"]).format(chunk_index=int(c), file_index=int(f))
+        count[name] = count.get(name, 0) + 1
+    for key in video_keys(episodes.column_names):
+        for c, f in zip(episodes[f"videos/{key}/chunk_index"].to_pylist(),
+                        episodes[f"videos/{key}/file_index"].to_pylist(), strict=True):  # fmt: skip
+            name = str(info["video_path"]).format(video_key=key, chunk_index=int(c),
+                                                  file_index=int(f))  # fmt: skip
+            count[name] = count.get(name, 0) + 1
+    limits = {"data": float(info.get("data_files_size_in_mb") or 100) * 2**20,
+              "videos": float(info.get("video_files_size_in_mb") or 200) * 2**20}  # fmt: skip
+    for name in sorted(data | videos):
+        limit = limits[name.split("/")[0]]
+        if final.get(name, 0) > limit and count.get(name, 0) > 1:  # one episode: the delivery's
+            problems.append(f"{name}: {final[name]} bytes over the limit")
+    gaps = tiling_gaps(info, episodes)
+    problems += [f"{p}: {why}" for p, why in sorted(gaps.items()) if why.startswith("episode at")]
+    return orphans, problems
+
+
 def stale_paths(delivered: Path, dest: Path, info: JsonObject) -> list[str]:
     """The delivered root's data, video and `meta/episodes` files the export no longer names
     (relative paths): what the Hub copy must delete."""

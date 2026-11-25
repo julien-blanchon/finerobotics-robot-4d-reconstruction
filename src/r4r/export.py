@@ -864,9 +864,14 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
 
     from r4r.source_view import is_view
 
+    from r4r.export_layout import rb_swap
+
+    priors = load_priors(root)
     if is_view(root):  # read from the published root on main (`r4r.source_view`)
         provenance["source"] = "main"
-    elif load_priors(root).video_rb_swap:  # docs/video-color-fix.md: cut files swapped back
+        if priors.video_rb_swap:  # main's orientation as the cut found it
+            provenance["video_rb_main"] = priors.video_rb_main
+    if rb_swap(root, priors, cutting=any(not v["dropped"] for v in cut_parts)):  # colour fix doc
         provenance["video_rb_swap"] = True
     info |= {"features": features, "r4r": provenance}
     (dest / "meta" / "info.json").write_text(json.dumps(info, indent=2) + "\n")

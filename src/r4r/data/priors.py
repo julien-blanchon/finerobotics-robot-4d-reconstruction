@@ -647,6 +647,12 @@ class DatasetPriors:
     # file cut, `r4r.video_cut`) is re-encoded with red and blue swapped back, never copied, so a
     # re-export never brings the swapped colours back over the recoloured files on main
     video_rb_swap: bool = False
+    # With `video_rb_swap`, the orientation of the videos on the Hub's `main`, which an export
+    # read from main (`r4r.source_view`) cuts: "rgb" (recoloured by the colour pass: cut as
+    # they are), "bgr" (still the delivery's: cut files swapped back, as from the delivery);
+    # None: unknown, and such an export stops (agilex-5b28, 2026-11-25: main never recoloured,
+    # the view export assumed it was and pushed BGR cut files)
+    video_rb_main: str | None = None
     # The delivered data `timestamp` column is a bad label on some episodes (primebot batch4:
     # 1,659 episodes off the frame grid by up to 3.1 s while rows, frames and video stay 1:1):
     # every reader takes `timestamp` = `frame_index` / fps, and the export publishes it so
@@ -1122,6 +1128,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         finger_reading=raw.get("finger_reading"),
         exclude=_exclude(raw.get("exclude"), str(path)),
         video_rb_swap=bool(raw.get("video_rb_swap", False)),
+        video_rb_main=raw.get("video_rb_main"),
         timestamps_from_frame_index=bool(raw.get("timestamps_from_frame_index", False)),
         ik=raw.get("ik", {}),
         ee_record=raw.get("ee_record", {}),

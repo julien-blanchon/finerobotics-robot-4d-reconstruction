@@ -99,7 +99,7 @@ def _root(root: Path) -> _Root:
         side=priors.side_directory,
         starts=priors.video_starts_path,
         recovery=priors.gripper_recovery_config,
-        reading=priors.finger_reading_config,
+        reading=priors.finger_reading_configs,
         grid_timestamps=priors.timestamps_from_frame_index,
     )
     return _Root(tables, robot, priors)

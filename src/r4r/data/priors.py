@@ -630,8 +630,9 @@ class DatasetPriors:
     # fields; None: off), adding the features `r4r/gripper.state` and `r4r/gripper.action`
     gripper_recovery: JsonObject | None = None
     # A gripper's finger angle per frame from its motor reading and wrist-view readings
-    # (`r4r.finger_reading`: raw fields; None: off), adding the feature `r4r/finger.angle`
-    finger_reading: JsonObject | None = None
+    # (`r4r.finger_reading`: raw fields, one object or a list, one per gripper; None: off),
+    # adding the feature `r4r/finger.angle` (or each entry's `name`)
+    finger_reading: JsonObject | list | None = None
     # Episodes left out of produce and of the export (`r4r.data.lerobot.excluded_episodes`):
     # `{"column": <meta/episodes column>, "values": [...], "notes": why}`, every episode whose
     # delivered value of the column is one of `values` (airoa-moma-5k: an HSR unit whose head
@@ -677,12 +678,13 @@ class DatasetPriors:
         return parse(self.gripper_recovery, PRIORS, "priors gripper_recovery")
 
     @property
-    def finger_reading_config(self) -> FingerReading | None:
-        """`finger_reading` parsed (`r4r.finger_reading.parse`; `readings` under `priors/`)."""
+    def finger_reading_configs(self) -> tuple[FingerReading, ...]:
+        """`finger_reading` parsed (`r4r.finger_reading.parse_all`; `readings` under
+        `priors/`), one per gripper."""
 
-        from r4r.finger_reading import parse
+        from r4r.finger_reading import parse_all
 
-        return parse(self.finger_reading, PRIORS, "priors finger_reading")
+        return parse_all(self.finger_reading, PRIORS, "priors finger_reading")
 
     @property
     def video_starts_path(self) -> Path | None:

@@ -35,6 +35,22 @@ keeps the curve unless the frame clearly disagrees).
     python -m r4r.finger_reading read DATASET OUT.parquet --episodes 0 5 9 [--workers 4]
     python -m r4r.finger_reading read DATASET PARTS/part-3.parquet --part 3/60 [--workers 8]
     python -m r4r.finger_reading join PARTS/ priors/<family>/<name>_finger_readings.parquet
+    (`--name NAME`: which entry of a list, by its feature name)
+
+**Several grippers, saturated readings (`method: "tips"`).** `finger_reading` may be a list, one
+entry per gripper, each with its own feature `name` (default `r4r/finger.angle`) and readings
+file. With `rail` (a reading value) and `method: "tips"`, only the frames where the reading sits
+at `rail` (within `rail_tol`) are read, as runs (a saturated encoder: rw-rl G2A grippers read
+their open limit whatever the real opening): a few frames per run (`frames`, never the run's or
+the episode's first or last 2) have each finger's tip found in the wrist view by normalised
+cross-correlation with reference patches (`references`, an `.npz` under `priors/`: per finger
+`<finger>_patches` [N, H, W] uint8 grayscale around clicked tips, the tip at row `above`,
+column W/2, and `<finger>_box` [u0, u1, v0, v1] the search window, pixels of the video). The
+tip's pixel gives the angle: the joint's sweep moves the description's fingertip of that finger
+(the priors' `ee` fingertips named `<finger>`) along a track in the wrist view (FK, the priors'
+camera); the angle whose tip lies nearest. The run's reading is the median of its frames whose
+correlation is at least `min_ncc` (at least 2), applied to every frame of the run; a run without
+it keeps the curve.
 
 `--part i/n`: the i-th of n contiguous blocks of the root's episodes (without those the priors
 exclude); `join`: the parts into the one sorted file the priors' `readings` names.
@@ -63,10 +79,11 @@ if TYPE_CHECKING:
 ANGLE = "r4r/finger.angle"
 FEATURES = (ANGLE,)
 KEYS = frozenset({"joint", "feature", "index", "command", "knots", "squeeze", "clip", "camera",
-                  "readings", "readings_sha256",
-                  "measure", "notes"})  # fmt: skip
+                  "readings", "readings_sha256", "measure", "notes",
+                  "name", "rail", "rail_tol", "method"})  # fmt: skip
 MEASURE_KEYS = frozenset({"lo", "hi", "step", "dark", "saturation", "min_iou", "min_peak", "margin",
-                          "window", "window_min", "field_px"})  # fmt: skip
+                          "window", "window_min", "field_px",
+                          "references", "frames", "min_ncc"})  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +101,11 @@ class Measure:
     # Pixels farther than this from the principal point (video pixels) are left out: a fisheye's
     # dark rim reads as fingers (None: every pixel)
     field_px: float | None = None
+    # `method: "tips"` (module doc): reference patches (under `priors/`), frames read per run,
+    # the correlation a frame's tip needs
+    references: str | None = None
+    frames: int = 5
+    min_ncc: float = 0.6
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,14 +120,35 @@ class FingerReading:
     camera: str
     readings: Path | None
     measure: Measure
+    name: str = ANGLE  # the feature
+    rail: float | None = None  # read only where the reading sits here (a saturated encoder)
+    rail_tol: float = 0.005
+    method: str = "silhouette"  # or "tips" (module doc)
 
     @property
     def inputs(self) -> list[str]:
+        if self.method == "tips":
+            return [self.feature]
         return list(dict.fromkeys([self.feature, self.command[0]]))
 
 
+def parse_all(raw: JsonObject | list | None, base: Path, where: str) -> tuple[FingerReading, ...]:
+    """The priors' `finger_reading`: one object or a list of them (module doc), feature names
+    distinct."""
+
+    if not raw:
+        return ()
+    items = raw if isinstance(raw, list) else [raw]
+    out = tuple(
+        c for i, r in enumerate(items) if (c := parse(r, base, f"{where}[{i}]")) is not None
+    )
+    if len({c.name for c in out}) != len(out):
+        raise ValueError(f"{where}: finger_reading entries need distinct names")
+    return out
+
+
 def parse(raw: JsonObject | None, base: Path, where: str) -> FingerReading | None:
-    """The priors' `finger_reading` (module doc); `readings` relative to `base` (`priors/`); the
+    """One `finger_reading` entry (module doc); `readings` relative to `base` (`priors/`); the
     reading's `feature` defaults to `observation.state`."""
 
     if not raw:
@@ -127,7 +170,10 @@ def parse(raw: JsonObject | None, base: Path, where: str) -> FingerReading | Non
         joint=str(raw["joint"]),
         feature=str(raw.get("feature", "observation.state")),
         index=int(raw["index"]),
-        command=(str(raw["command"]["feature"]), int(raw["command"]["index"])),
+        # no command with `method: "tips"`: the reading stands for it
+        command=(str(raw["command"]["feature"]), int(raw["command"]["index"]))
+        if "command" in raw
+        else (str(raw.get("feature", "observation.state")), int(raw["index"])),
         knots=knots,
         squeeze=None
         if not squeeze
@@ -136,7 +182,17 @@ def parse(raw: JsonObject | None, base: Path, where: str) -> FingerReading | Non
         camera=str(raw.get("camera", "hand")),
         readings=None if readings is None else base / readings,
         measure=Measure(**measure),
+        name=str(raw.get("name", ANGLE)),
+        rail=None if raw.get("rail") is None else float(raw["rail"]),
+        rail_tol=float(raw.get("rail_tol", 0.005)),
+        method=_method(raw.get("method", "silhouette"), where),
     )
+
+
+def _method(value: object, where: str) -> str:
+    if value not in ("silhouette", "tips"):
+        raise ValueError(f"{where}: finger_reading method {value!r} (silhouette or tips)")
+    return str(value)
 
 
 @functools.cache
@@ -149,7 +205,9 @@ def _check_readings(path: Path, expected: str, where: str) -> None:
     side tables) must exist with exactly this hash, so produce and export read the same frames."""
 
     if not path.is_file():
-        raise FileNotFoundError(f"{where}: readings {path} missing (readings_sha256 {expected[:12]})")
+        raise FileNotFoundError(
+            f"{where}: readings {path} missing (readings_sha256 {expected[:12]})"
+        )
     if (got := _sha256(path)) != expected:
         raise ValueError(f"{where}: readings {path} sha256 {got[:12]} != {expected[:12]}")
 
@@ -157,14 +215,21 @@ def _check_readings(path: Path, expected: str, where: str) -> None:
 def features(config: FingerReading) -> JsonObject:
     """`info.json`-style declaration of the feature."""
 
-    info = {
-        "source": "r4r: the drawn finger angle per frame (r4r.finger_reading): the motor reading "
-        "through the fitted curve (past-contact squeeze included), replaced on the frames "
-        "where the wrist view reads the fingers elsewhere",
-        "unit": "rad",
-        "joint": config.joint,
-    }
-    return {ANGLE: {"dtype": "float32", "shape": [1], "names": [config.joint], "info": info}}
+    if config.method == "tips":
+        source = (
+            f"r4r: the drawn finger angle per frame (r4r.finger_reading): the reading "
+            f"{config.feature}[{config.index}] through the fitted curve; where it sits at its "
+            f"rail ({config.rail}, a saturated encoder) the angle read from the fingertips in "
+            f"the {config.camera} view, per run; the delivered column is unchanged"
+        )
+    else:
+        source = (
+            "r4r: the drawn finger angle per frame (r4r.finger_reading): the motor reading "
+            "through the fitted curve (past-contact squeeze included), replaced on the frames "
+            "where the wrist view reads the fingers elsewhere"
+        )
+    info = {"source": source, "unit": "rad", "joint": config.joint}
+    return {config.name: {"dtype": "float32", "shape": [1], "names": [config.joint], "info": info}}
 
 
 def curve(reading: np.ndarray, command: np.ndarray, config: FingerReading) -> np.ndarray:
@@ -270,7 +335,8 @@ def _masks(root: Path, config: FingerReading) -> np.ndarray:
     focal = float(prior.focal)
     cx, cy = prior.principal or ((width - 1) / 2, (height - 1) / 2)
     k = torch.tensor([[focal, 0, cx], [0, focal * prior.aspect, cy], [0, 0, 1.0]])
-    dist = torch.tensor(list(prior.distortion or (0.0, 0.0, 0.0, 0.0)), dtype=torch.float64)
+    # radial k1..k4 (a priors lens may give fewer: the rest are 0)
+    dist = torch.tensor((list(prior.distortion or ()) + [0.0] * 4)[:4], dtype=torch.float64)
     fisheye = torch.tensor(prior.lens == "fisheye")
     limit = _monotonic(dist.numpy()) if bool(fisheye) else math.inf
     out = np.zeros((len(grid), height // 2, width // 2), bool)
@@ -363,6 +429,8 @@ def _inputs(got: dict, config: FingerReading) -> tuple[np.ndarray, np.ndarray]:
 
     reading = np.asarray(got[config.feature], np.float64)
     reading = reading.reshape(len(reading), -1)[:, config.index]
+    if config.method == "tips":  # no command: the reading itself
+        return reading, reading
     command = np.asarray(got[config.command[0]], np.float64)
     command = command.reshape(len(command), -1)[:, config.command[1]]
     return reading, command
@@ -372,7 +440,7 @@ def columns(got: dict, read: tuple[Sequence[int], Sequence[float]], config: Fing
     """The feature of one episode from its `rows` (the inputs) and its read frames."""
 
     reading, command = _inputs(got, config)
-    return {ANGLE: angles(reading, command, read, config)}
+    return {config.name: angles(reading, command, read, config)}
 
 
 def measure_episode(root: Path, number: int, config: FingerReading) -> JsonObject:
@@ -380,6 +448,8 @@ def measure_episode(root: Path, number: int, config: FingerReading) -> JsonObjec
 
     from r4r.data.lerobot import _root, load_episode
 
+    if config.method == "tips":
+        return measure_rails(root, number, config)
     got = _root(root).tables.rows(number, config.inputs)
     reading, command = _inputs(got, config)
     prior = curve(reading, command, config)
@@ -396,6 +466,176 @@ def measure_episode(root: Path, number: int, config: FingerReading) -> JsonObjec
     return {"episode_index": number, "frames": frames.tolist(),
             "angle": [round(float(v), 4) for v in smooth[frames]],
             "length": len(prior)}  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------
+# Saturated readings: fingertips by template (`method: "tips"`)
+
+
+def rail_runs(reading: np.ndarray, config: FingerReading) -> list[tuple[int, int]]:
+    """`[start, stop)` row runs where the reading sits at its rail (within `rail_tol`)."""
+
+    assert config.rail is not None
+    at = np.abs(np.asarray(reading, np.float64) - config.rail) <= config.rail_tol
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], at.astype(np.int8), [0]])))
+    return [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2], strict=True)]
+
+
+def run_frames(start: int, stop: int, length: int, count: int) -> list[int]:
+    """At most `count` rows spread over a run, never its or the episode's first or last 2."""
+
+    lo, hi = max(start + 2, 2), min(stop - 2, length - 2)
+    if hi <= lo:
+        return []
+    return sorted({int(v) for v in np.linspace(lo, hi - 1, min(count, hi - lo))})
+
+
+@cache
+def _references(path: Path) -> dict[str, tuple[np.ndarray, np.ndarray, int]]:
+    """Per finger: normalised reference patches [N, H, W], search box (u0, u1, v0, v1) and the
+    tip's row in a patch."""
+
+    data = np.load(path)
+    above = int(data["above"])
+    out = {}
+    for key in data.files:
+        if key.endswith("_patches"):
+            finger = key.removesuffix("_patches")
+            patches = data[key].astype(np.float32)
+            mean = patches.mean((1, 2), keepdims=True)
+            std = patches.std((1, 2), keepdims=True) + 1e-3
+            out[finger] = ((patches - mean) / std, data[f"{finger}_box"].astype(int), above)
+    return out
+
+
+def find_tip(
+    gray: np.ndarray, patches: np.ndarray, box: np.ndarray, above: int
+) -> tuple[float, float, float]:
+    """The best tip pixel (u, v) in `box` of a blurred grayscale frame and its correlation: the
+    mean of the 5 best reference correlations."""
+
+    import cv2
+
+    _, h, w = patches.shape
+    u0, u1, v0, v1 = (int(b) for b in box)
+    x0, y0 = max(u0 - w // 2, 0), max(v0 - above, 0)
+    region = gray[y0 : v1 - above + h, x0 : u1 + w - w // 2].astype(np.float32)
+    if region.shape[0] < h or region.shape[1] < w:
+        return math.nan, math.nan, -1.0
+    scores = np.stack([cv2.matchTemplate(region, p, cv2.TM_CCOEFF_NORMED) for p in patches])
+    top = np.sort(scores, 0)[-min(5, len(patches)) :].mean(0)
+    y, x = np.unravel_index(int(np.argmax(top)), top.shape)
+    return float(x0 + x + w // 2), float(y0 + y + above), float(top[y, x])
+
+
+@cache
+def tip_tracks(root: Path, config: FingerReading) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """The sweep's angles and, per fingertip of the joint's end effector (the priors' `ee`
+    fingertips), its pixel in the wrist view at each angle `[K, 2]` (FK with every other joint
+    at 0: the camera and the fingers ride on the same gripper)."""
+
+    import torch
+
+    from r4r import effectors
+    from r4r.data.lerobot import load_episode
+    from r4r.data.priors import load_priors
+    from r4r.geometry.camera import project
+    from r4r.rago.kinematics import apply_couplings, forward_kinematics
+    from r4r.rago.robot import CameraMount, body_mounts, load_robot
+
+    priors = load_priors(root)
+    episode = load_episode(root, 0, stride=1, decode=())
+    stream = next(s for s in episode.cameras if s.name == config.camera)
+    mounts = tuple(
+        CameraMount.from_prior(s.name, s.prior, s.mount, s.moving) for s in episode.cameras
+    )
+    robot = load_robot(Path(episode.robot), cameras=mounts, bodies=body_mounts(priors))
+    robot = robot.to("cpu", torch.float64)
+    grid = sweep(config)
+    q = torch.zeros(len(grid), robot.nq, dtype=torch.float64)
+    q[:, robot.joint_qpos[robot.joint_names.index(config.joint)]] = torch.from_numpy(grid)
+    world = forward_kinematics(robot, apply_couplings(robot, q))
+    moved = [e for e in effectors.effectors(robot, priors) if e.fingertip_names]
+    effector = next(
+        e
+        for e in moved
+        if (effectors.fingertips(e, world)[-1] - effectors.fingertips(e, world)[0]).abs().max()
+        > 1e-6
+    )
+    tips = effectors.fingertips(effector, world)  # [K, F, 3]
+    c = robot.camera(config.camera)
+    camera_world = world[:, robot.camera_body[c]] @ robot.body_from_camera[c]
+    local = torch.linalg.solve(
+        camera_world, torch.cat([tips, torch.ones_like(tips[..., :1])], -1).mT
+    ).mT
+    prior = stream.prior
+    height, width = stream.size
+    focal = float(prior.focal)
+    cx, cy = prior.principal or ((width - 1) / 2, (height - 1) / 2)
+    k = torch.tensor(
+        [[focal, 0, cx], [0, focal * prior.aspect, cy], [0, 0, 1.0]], dtype=torch.float64
+    )
+    dist = torch.tensor((list(prior.distortion or ()) + [0.0] * 4)[:4], dtype=torch.float64)
+    fisheye = torch.tensor(prior.lens == "fisheye")
+    tracks = {}
+    for i, name in enumerate(effector.fingertip_names):
+        px = project(
+            k.expand(len(grid), 3, 3),
+            local[:, i : i + 1, :3],
+            dist.expand(len(grid), 4),
+            fisheye.expand(len(grid)),
+        )
+        tracks[name] = px[:, 0].numpy()
+    return grid, tracks
+
+
+def read_tip_angle(gray: np.ndarray, root: Path, config: FingerReading) -> tuple[float, float]:
+    """A frame's angle from its best-correlated fingertip (module doc) and that correlation."""
+
+    assert config.measure.references is not None
+    from r4r.data.priors import PRIORS
+
+    grid, tracks = tip_tracks(root, config)
+    best = (math.nan, -1.0)
+    for finger, (patches, box, above) in _references(PRIORS / config.measure.references).items():
+        u, v, score = find_tip(gray, patches, box, above)
+        if score > best[1] and finger in tracks:
+            track = tracks[finger]
+            angle = float(grid[int(np.argmin(np.hypot(track[:, 0] - u, track[:, 1] - v)))])
+            best = (angle, score)
+    return best
+
+
+def measure_rails(root: Path, number: int, config: FingerReading) -> JsonObject:
+    """One episode's rail runs read from the fingertips (module doc): every row of a read run
+    with the run's angle."""
+
+    import cv2
+
+    from r4r.data.lerobot import _root, keyframes
+
+    got = _root(root).tables.rows(number, config.inputs)
+    reading, _ = _inputs(got, config)
+    length = len(reading)
+    runs = [
+        (a, b, run_frames(a, b, length, config.measure.frames))
+        for a, b in rail_runs(reading, config)
+    ]
+    wanted = sorted({f for *_, rows in runs for f in rows})
+    images = keyframes(root, number, wanted, [config.camera])[config.camera] if wanted else []
+    angle = {}
+    for row, image in zip(wanted, images, strict=True):
+        gray = cv2.cvtColor(image.permute(1, 2, 0).numpy(), cv2.COLOR_RGB2GRAY)
+        value, score = read_tip_angle(cv2.GaussianBlur(gray, (3, 3), 0), root, config)
+        if score >= config.measure.min_ncc:
+            angle[row] = value
+    frames, values = [], []
+    for a, b, rows in runs:
+        read = [angle[r] for r in rows if r in angle]
+        if len(read) >= 2:
+            frames += list(range(a, b))
+            values += [round(float(np.median(read)), 4)] * (b - a)
+    return {"episode_index": number, "frames": frames, "angle": values, "length": length}
 
 
 def write_readings(rows: list[JsonObject], out: Path) -> None:
@@ -415,14 +655,15 @@ def write_readings(rows: list[JsonObject], out: Path) -> None:
     pq.write_table(table, out, compression="zstd")
 
 
-def _one(item: tuple[str, int]) -> JsonObject:
+def _one(item: tuple[str, int, str | None]) -> JsonObject:
     from r4r.cli import dataset_root
     from r4r.data.lerobot import _root
 
-    dataset, number = item
+    dataset, number, name = item
     root = dataset_root(dataset)
-    config = _root(root).priors.finger_reading_config
-    assert config is not None, f"{dataset}: no finger_reading in the priors"
+    configs = _root(root).priors.finger_reading_configs
+    config = next((c for c in configs if name is None or c.name == name), None)
+    assert config is not None, f"{dataset}: no finger_reading {name or ''} in the priors"
     return measure_episode(root, number, config)
 
 
@@ -465,6 +706,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--episodes", type=int, nargs="+")
     s.add_argument("--part", help="i/n: the i-th of n blocks of the root's episodes")
     s.add_argument("--workers", type=int, default=1)
+    s.add_argument("--name", help="the entry of a finger_reading list (its feature name)")
     j = sub.add_parser("join", help="the parts in one sorted file")
     j.add_argument("parts", type=Path)
     j.add_argument("out", type=Path)
@@ -477,7 +719,7 @@ def main(argv: list[str] | None = None) -> None:
     if (args.episodes is None) == (args.part is None):
         parser.error("give --episodes or --part")
     numbers = args.episodes or part_episodes(dataset_root(args.dataset), args.part)
-    items = [(args.dataset, e) for e in numbers]
+    items = [(args.dataset, e, args.name) for e in numbers]
     rows = []
     if args.workers > 1:
         from multiprocessing import get_context

@@ -95,7 +95,7 @@ from r4r.merge import (
 )
 from r4r.output import LAYOUT_KEY
 from r4r.data.lerobot import _root
-from r4r.source_view import data_file, source_files
+from r4r.source_view import data_file, drop_made, source_files
 from r4r.reconstruction import EPISODES_KEY
 
 if TYPE_CHECKING:
@@ -545,6 +545,7 @@ def export_file(
         return export_file(state, chunk, file, meta, dest, (refuse or {}) | reasons)
     partial.rename(out)
     (parts / f".{name}.parquet.partial").rename(parts / f"{name}.parquet")
+    drop_made(root, relative)  # a view's delivered copy: the job's disk holds one at a time
     summary = counts | {
         "file": relative,
         "check_m": worst[0],

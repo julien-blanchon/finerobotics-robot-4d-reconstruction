@@ -470,8 +470,17 @@ def root_rails(root: Path, columns: dict[str, int], feature: str) -> dict[str, t
     if not files or lo_name not in pq.read_schema(files[0]).names:
         return {}
     table = pa.concat_tables([pq.read_table(f, columns=[lo_name, hi_name]) for f in files])
-    lo = np.asarray(table[lo_name].to_pylist(), dtype=np.float64)
-    hi = np.asarray(table[hi_name].to_pylist(), dtype=np.float64)
+    # rows of another width or null (an r4r export's failed episodes: primebot batch4 read from
+    # main, 2026-11-25) are left out of the rails
+    pairs = [(a, b) for a, b in zip(table[lo_name].to_pylist(), table[hi_name].to_pylist(), strict=True)
+             if a is not None and b is not None]  # fmt: skip
+    width = max((len(a) for a, _ in pairs if hasattr(a, "__len__")), default=0)
+    pairs = [(a, b) for a, b in pairs
+             if hasattr(a, "__len__") and len(a) == width and len(b) == width]  # fmt: skip
+    if not pairs:
+        return {}
+    lo = np.asarray([a for a, _ in pairs], dtype=np.float64)
+    hi = np.asarray([b for _, b in pairs], dtype=np.float64)
     out = {}
     for arm, c in columns.items():
         if lo.ndim == 2 and c < lo.shape[1]:

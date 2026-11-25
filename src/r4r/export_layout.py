@@ -337,8 +337,15 @@ class Piece:
 
 
 def _row_groups(path: Path) -> tuple[list[int], list[int]]:
-    """Per row group of an exported data file (one per episode): compressed bytes, episode."""
+    """Per row group of an exported data file (one per episode): compressed bytes, episode
+    (read again when the bucket mount drops, `r4r.mountio`)."""
 
+    from r4r.mountio import retry
+
+    return retry(_row_groups_once, path, what=f"footer {path.name}")
+
+
+def _row_groups_once(path: Path) -> tuple[list[int], list[int]]:
     metadata = pq.read_metadata(path)
     sizes = [
         sum(g.column(j).total_compressed_size for j in range(g.num_columns))
@@ -367,10 +374,14 @@ def _episode_units(base: Path) -> dict[int, tuple[str, int, int]]:
     units: dict[int, tuple[str, int, int]] = {}
     found = sorted((base / "data").glob("*/*.parquet"))
     found += sorted((base / PARTS / RELAID / "data").glob("*/*.parquet"))
+    from r4r.mountio import transient
+
     for path in found:
         try:
-            sizes, episodes = _row_groups(path)
-        except Exception:
+            sizes, episodes = _row_groups(path)  # retried on mount drops
+        except Exception as error:
+            if isinstance(error, OSError) and transient(error):
+                raise  # the mount gone: never lay out without the file
             continue
         scale = path.stat().st_size / max(sum(sizes), 1)
         name = str(path.relative_to(base))
@@ -429,12 +440,27 @@ def target(piece: Piece, info: JsonObject) -> str:
     return str(info["data_path"]).format(chunk_index=piece.chunk, file_index=piece.file)
 
 
+def _write_piece(source: Path, out: Path, start: int, stop: int) -> None:
+    """Row groups [start, stop) of `source` into `out` (via `.<name>.partial`), the source
+    opened again on every attempt (`r4r.mountio.retry`)."""
+
+    reader = pq.ParquetFile(source)
+    partial = out.with_name(f".{out.name}.partial")
+    with pq.ParquetWriter(partial, reader.schema_arrow) as writer:
+        for k in range(start, stop):
+            group = reader.read_row_group(k)
+            writer.write_table(group, row_group_size=max(group.num_rows, 1))
+    partial.replace(out)
+
+
 def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
     """`dest/data/` in the final layout (`data_layout`), recorded in `.parts/data-layout.json`
     (a second call reads it back while its files are all there and within the limit, else lays
     out again from what is there); the files read are moved to `.parts/exported/` while the
     new ones are written, then removed. A root whose layout is the delivered one is left as it
     is."""
+
+    from r4r.mountio import copy, retry
 
     record = dest / PARTS / LAYOUT
     if record.exists():
@@ -469,17 +495,16 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         if p.whole and target(p, info) == p.source and source.is_symlink():
             out.symlink_to(source.resolve())  # the same file at the same path (a linked export)
             continue
-        partial = out.with_name(f".{out.name}.partial")  # a finished file has its name only
-        if p.whole:  # (`jupiter/hf/job.py` streams finished files to the bucket)
-            shutil.copyfile(source, partial)
-            partial.replace(out)
+        # resumed: a file an earlier attempt wrote and staged (`RELAID`, streamed to the bucket
+        # by `jupiter/hf/job.py`) holding this piece's episodes is taken as it is
+        staged = dest / PARTS / RELAID / target(p, info)
+        if staged.exists() and _holds(staged) == list(range(p.first, p.last + 1)):
+            out.symlink_to(staged.resolve())
             continue
-        reader = pq.ParquetFile(source)
-        with pq.ParquetWriter(partial, reader.schema_arrow) as writer:
-            for k in range(p.start, p.stop):
-                group = reader.read_row_group(k)
-                writer.write_table(group, row_group_size=max(group.num_rows, 1))
-        partial.replace(out)
+        if p.whole:  # a finished file has its name only (`r4r.mountio.copy`, no sendfile)
+            copy(source, out)
+            continue
+        retry(_write_piece, source, out, p.start, p.stop, what=f"piece {out.name}")
     record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
     shutil.rmtree(old)
     return pieces
@@ -578,12 +603,19 @@ def tiling_gaps(info: JsonObject, episodes: pa.Table) -> dict[str, str]:
 def _holds(path: Path) -> list[int]:
     """The episodes a data file holds, in order (its row groups' footers; [] if unreadable)."""
 
+    from r4r.mountio import retry, transient
+
     try:
-        return list(dict.fromkeys(_row_groups(path)[1]))
+        return list(dict.fromkeys(_row_groups(path)[1]))  # retried on mount drops
     except ValueError:  # row groups mixing episodes (a delivered or LeRobot-written file)
-        column = pq.read_table(path, columns=["episode_index"])["episode_index"].to_numpy()
-        return list(dict.fromkeys(column.tolist()))
-    except Exception:  # truncated or not a parquet file
+        def column() -> list[int]:
+            values = pq.read_table(path, columns=["episode_index"])["episode_index"]
+            return values.to_numpy().tolist()
+
+        return list(dict.fromkeys(retry(column, what=f"episodes {path.name}")))
+    except Exception as error:  # truncated or not a parquet file
+        if isinstance(error, OSError) and transient(error):
+            raise  # the mount gone for good: not a verdict on the file
         return []
 
 

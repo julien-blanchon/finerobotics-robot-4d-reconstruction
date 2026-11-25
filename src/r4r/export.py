@@ -119,6 +119,12 @@ def context(root: Path, reconstruction: Path) -> JsonObject:
     """Each part's layout, record keys and counts, and the episode -> shard index (module doc),
     written beside the shards."""
 
+    from r4r.data.lerobot import excluded_episodes
+
+    # an excluded episode's record (produced before an earlier push removed it: the view of
+    # main has no row for it) never names the description's episode (g1 children-table: the
+    # first reconstructed episode 0 was gone, `load_episode` failed)
+    excluded = set(excluded_episodes(root))
     parts, index_rows = [], {"episode": [], "group": [], "shard": []}
     for part_group, shards in _parts(root, reconstruction):
         layout, records, where = None, {}, {}
@@ -144,17 +150,18 @@ def context(root: Path, reconstruction: Path) -> JsonObject:
                 index_rows["episode"].append(episode)
                 index_rows["group"].append(group or "")
                 index_rows["shard"].append(where[episode])
-            good = [e for e, r in mine.items() if "error" not in r]
-            if good and not any("replay" in r for r in mine.values()):
+            usable = {e: r for e, r in mine.items() if e not in excluded}
+            good = [e for e, r in usable.items() if "error" not in r]
+            if good and not any("replay" in r for r in usable.values()):
                 raise ValueError(f"{group}: shards without replay records (reconstruct again)")
             parts.append(
                 {
                     "group": group,
                     "directory": str(shards[0].parent.relative_to(reconstruction)),
                     "layout": own_layout,
-                    "keys": record_keys(mine) if good else None,
+                    "keys": record_keys(usable) if good else None,
                     "episodes": len(mine),
-                    "failed": len(mine) - len(good),
+                    "failed": sum("error" in r for r in mine.values()),
                 }
             )
     out = {"dataset": f"{root.parent.parent.name}/{root.name}", "parts": parts}

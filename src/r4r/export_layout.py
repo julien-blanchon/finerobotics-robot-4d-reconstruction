@@ -469,11 +469,12 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         if p.whole and target(p, info) == p.source and source.is_symlink():
             out.symlink_to(source.resolve())  # the same file at the same path (a linked export)
             continue
-        if p.whole:
-            shutil.copyfile(source, out)
+        partial = out.with_name(f".{out.name}.partial")  # a finished file has its name only
+        if p.whole:  # (`jupiter/hf/job.py` streams finished files to the bucket)
+            shutil.copyfile(source, partial)
+            partial.replace(out)
             continue
         reader = pq.ParquetFile(source)
-        partial = out.with_name(f".{out.name}.partial")
         with pq.ParquetWriter(partial, reader.schema_arrow) as writer:
             for k in range(p.start, p.stop):
                 group = reader.read_row_group(k)

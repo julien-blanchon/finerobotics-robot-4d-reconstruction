@@ -696,6 +696,11 @@ The roots had shipped five replayer versions. Re-ship (`jupiter/hf/reship_replay
 2026-11-24): 111 roots in 31 metadata-only commits (`replay.py`, `schema.json`, the card's
 'Forward kinematics (r4r)' section; `parent_commit`-guarded, `v3.0` moved where it was on main);
 the 44 roots a production push, a root merge or a trial held were left for after their push.
+Second round (2026-11-25, 127 roots with a replayer): 37 roots in 21 commits (8 also needed
+`replay.py` and `schema.json`; the rest only the card section), 71 already current, each
+changed root then passed the shipped `replay.py check` on the Hub (2 episodes, largest ratio
+0.11). The 19 roots of repos with a push in flight (realomni, GR00T, agibot-world, airoa-moma-5k,
+openneodata, sharpadex, dreamdojo-gr1) and the trial were left; 4 of them still differ.
 
 **Size.** r4r adds 170-360 bytes per frame to the data parquet (15-135 % of the delivered data
 parquet, which is small next to the videos), ~4.6 kB per episode to `meta/episodes` (300

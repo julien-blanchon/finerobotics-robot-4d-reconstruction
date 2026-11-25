@@ -92,6 +92,10 @@ class OffsetConfig:
     body_numbers: tuple[int | str, ...] = (4, 5, 6, 7)
     joints: str = "zarm_{side}{n}_joint"
     joint_numbers: tuple[int | str, ...] = (1, 2)
+    # Per side (in `sides` order), filled into `joints` as `p`: a side-dependent part of the
+    # joint names (AgiBot G2's idx21_arm_l_joint1 / idx61_arm_r_joint1 from
+    # "idx{p}{n}_arm_{side}_joint{n}" and ("2", "6"))
+    joint_prefix: tuple[str, ...] = ()
     frames: int = 12
     crop: int = 192
     size: int = 448
@@ -139,7 +143,12 @@ class OffsetConfig:
         return cls(**values)
 
     def joint_names(self) -> list[str]:
-        return [self.joints.format(side=s, n=n) for s in self.sides for n in self.joint_numbers]
+        prefix = self.joint_prefix or ("",) * len(self.sides)
+        return [
+            self.joints.format(side=s, n=n, p=p)
+            for s, p in zip(self.sides, prefix, strict=True)
+            for n in self.joint_numbers
+        ]
 
 
 @dataclass(slots=True)
@@ -185,6 +194,8 @@ def _episode(root: Path, number: int, config: OffsetConfig) -> tuple[Any, Any, t
 
 
 def _model(root: Path, ep: Any, config: OffsetConfig) -> _Model:
+    """The fit-time robot, surfaces and classifier; with `config.classifier` empty (training a
+    classifier, `r4r.train_parts`) every body's surfaces and no classifier."""
     import mujoco
 
     from r4r.data.priors import PRIORS
@@ -205,10 +216,14 @@ def _model(root: Path, ep: Any, config: OffsetConfig) -> _Model:
         mujoco.mj_id2name(compiled, mujoco.mjtObj.mjOBJ_BODY, b) or ""
         for b in range(compiled.nbody)
     ]
-    parts = torch.load(PRIORS / config.classifier, weights_only=False)
-    if names != parts["names"]:
-        raise ValueError(f"{config.classifier}: trained on other bodies than {path.name}")
-    keep = set(parts["surface_bodies"])
+    if config.classifier:
+        parts = torch.load(PRIORS / config.classifier, weights_only=False)
+        if names != parts["names"]:
+            raise ValueError(f"{config.classifier}: trained on other bodies than {path.name}")
+        keep = set(parts["surface_bodies"])
+    else:
+        parts = {"names": names}
+        keep = set(range(len(names)))
     found = [
         (int(b), v.astype(np.float32), f.astype(np.int32))
         for b, v, f in surfaces(compiled)

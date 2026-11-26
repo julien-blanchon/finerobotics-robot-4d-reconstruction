@@ -182,11 +182,10 @@ robomind/tienkung-prod1-gello-real,joint_jumps,to_remove,1
 robomind/tienkung-xsens-real-288,joint_jump_candidate,to_review,1
 robomind/tienkung-xsens-real-384,duplicate_copy,"flagged (duplicate, kept)",55
 robomind/tienkung-xsens-real-384,joint_jump_candidate,to_review,15
-robomind/ur5e-real,duplicate_copy,"flagged (duplicate, kept)",7
-robomind/ur5e-real,idle_robot,to_remove,3543
-robomind/ur5e-real,stale_state,dataset dropped (never pushed),1
-robomind/ur5e-real,stale_state,to_remove,19449
-robomind/ur5e-real,too_short,to_remove,1
+robomind/ur5e-real,duplicate_copy,dataset removed from the Hub,7
+robomind/ur5e-real,idle_robot,dataset removed from the Hub,3543
+robomind/ur5e-real,stale_state,dataset removed from the Hub,19450
+robomind/ur5e-real,too_short,dataset removed from the Hub,1
 robomind2/agilex-5b28c0d50bec,camera_no_pose,removed on the Hub,3827
 robomind2/agilex-5b28c0d50bec,duplicate_copy,"flagged (duplicate, kept)",56
 robomind2/agilex-5b28c0d50bec,idle_robot,"excluded in priors, re-export pending",4
@@ -209,7 +208,7 @@ robomind2/dual-ur5-cbcb019020cd,duplicate_copy,"flagged (duplicate, kept)",1
 robomind2/dual-ur5-cbcb019020cd,joint_jump_candidate,to_review,2
 robomind2/tianyi-mobile-1d68841d0290,duplicate_copy,"flagged (duplicate, kept)",1
 robomind2/tienkung-humanoid-01fdb4938850,joint_jump_candidate,to_review,2
-robomind2/tienkung-humanoid-ab2e08a6b9ed,idle_robot,to_remove,296
+robomind2/tienkung-humanoid-ab2e08a6b9ed,idle_robot,removed on the Hub,296
 robotwin-unified/robotwin_unified,joint_jump_candidate,to_review,1
 rw-rl-hil/rw-rl-hil,duplicate_copy,"flagged (duplicate, kept)",2
 rw-rl-hil/rw-rl-hil,joint_jump_candidate,to_review,3

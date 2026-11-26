@@ -223,6 +223,18 @@ the published dataset, not only marked invalid, and every removal is logged with
   `no fit`, sync flags from an idle arm's wrist view, the hiw-500 head check.
 - **Removal** is the priors' `exclude` with `export_only` (the produce shard map is kept, a
   post-only re-export applies it) and its `reasons` `{class: [episodes]}`.
+- **Removal in place on main** (no produce, no export; any published root, with or without
+  r4r's columns): `python -m r4r.remove_episodes REPO PATH LIST --work DIR [--numbering
+  source] [--workers N] --commit` (`src/r4r/remove_episodes.py`, its module doc): data rewritten
+  and renumbered, video files cut (`r4r.video_cut`), `meta/episodes`, `info.json` and
+  `stats.json` rebuilt, `r4r/source_episode_index` added or kept, the removed list appended
+  (with `published_episode_index`, `evidence`, `removed_at`, `revision_before`), the SigLIP2
+  sidecars remapped, the repo card's row, totals and "Removed episodes" table and
+  `manifest.json` updated, the push layout gate, one guarded commit (+ the sidecars'
+  `source_revision`), `v3.0` moved. Python Hub API only, one file at a time per worker: it
+  runs as is in an HF job (`r4r_hf.py exec`). Tested on a fake Hub
+  (`tests/test_remove_episodes.py`, LeRobot loads the result). Used 2026-11-26 for the idle
+  episodes of robomind2 tienkung-humanoid-ab2e08a6b9ed and ark-mobile-91a835e9e63e.
 - **Published**: `meta/r4r_removed_episodes.parquet` (`source_episode_index`, `length`,
   `fault_class`, `description`, `rule_notes`), `meta/info.json` `r4r.removed` (counts and hours
   per class) and the card section "Removed episodes (r4r)" (`r4r.removed`; the push keeps the

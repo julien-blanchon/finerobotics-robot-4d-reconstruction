@@ -12,7 +12,7 @@
   through the Hub's API (`fetch`: no FUSE), and `fn` runs on it.
 - `copy(source, target)`: a streaming copy (8 MiB blocks, never `sendfile`) to
   `.<name>.partial` beside the target, then renamed; a source on a dead mount is fetched
-  first, a target on a dead bucket mount is uploaded through the API (`hf buckets cp`).
+  first, a target on a dead bucket mount is uploaded through the API (`HfApi.batch_bucket_files`).
 
 The mounts come from `R4R_MOUNTS` (`jupiter/hf/r4r_hf.py submit`): `;`-separated
 `<mount point>=<hub path>`, the hub path `buckets/<namespace>/<bucket>` or
@@ -25,7 +25,6 @@ import contextlib
 import errno
 import os
 import shutil
-import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -91,8 +90,20 @@ def _work() -> Path:
     return Path(os.environ.get("WORK", "/tmp")) / "mount-fallback"
 
 
-def _hf(*args: str) -> None:
-    subprocess.run(["hf", *args], check=True, capture_output=True, text=True)
+def _api():  # noqa: ANN202
+    """The Hub's Python API. Job code never runs the `hf` CLI: the job image has no `hf` on
+    its PATH (realomni-r2038-gf4-x1, 2026-11-26: every part failed `FileNotFoundError: 'hf'`
+    at its shared integrity scan, after 1.3 h of finalize)."""
+
+    from huggingface_hub import HfApi
+
+    return HfApi()
+
+
+def _bucket(hub: str) -> str:
+    """`buckets/<namespace>/<name>` -> `<namespace>/<name>`."""
+
+    return hub.removeprefix("buckets/")
 
 
 def _download(hub: str, inside: str, partial: Path) -> None:
@@ -100,7 +111,7 @@ def _download(hub: str, inside: str, partial: Path) -> None:
 
     partial.parent.mkdir(parents=True, exist_ok=True)
     if hub.startswith("buckets/"):
-        _hf("buckets", "cp", f"hf://{hub}/{inside}", str(partial), "-q")
+        _api().download_bucket_files(_bucket(hub), [(inside, partial)], raise_on_missing_files=True)
         return
     from huggingface_hub import hf_hub_download
 
@@ -150,7 +161,7 @@ def read_copy(path: Path, tries: int = TRIES) -> Iterator[Path]:
             try:
                 _download(hub, inside, local)
                 break
-            except (subprocess.CalledProcessError, OSError) as error:
+            except Exception as error:  # noqa: BLE001  # the Hub's errors are no OSError
                 if attempt == tries - 1:
                     raise
                 print(f"mount: download {inside}: {str(error)[:200]}; again", flush=True)
@@ -158,6 +169,36 @@ def read_copy(path: Path, tries: int = TRIES) -> Iterator[Path]:
         yield local
     finally:
         shutil.rmtree(local.parent, ignore_errors=True)
+
+
+def hub_path(path: Path) -> str | None:
+    """The `HfFileSystem` path of a mount file (`buckets/<ns>/<b>/<inside>`,
+    `datasets/<repo>[@<revision>]/<inside>`), else None."""
+
+    where = remote(path)
+    return None if where is None else f"{where[1]}/{where[2]}"
+
+
+@contextlib.contextmanager
+def open_read(path: Path, block: int = 2**20) -> Iterator[object]:
+    """`path` open for reading; a mount file through the API's range reads (`HfFileSystem`:
+    what is read is fetched, nothing kept on the disk), not the FUSE mount, which keeps what
+    it reads on the pod's disk (groot r1-pro n2b-a1, 2026-11-25: its re-layout read 165 GB
+    of data files and their 3,032 staged copies' footers through `/bucket`, evicted at 50 GB)."""
+
+    hub = hub_path(path)
+    if hub is None:
+        with open(path, "rb") as handle:
+            yield handle
+        return
+    with _hub_open(hub, block) as handle:
+        yield handle
+
+
+def _hub_open(hub: str, block: int):  # noqa: ANN202
+    from huggingface_hub import HfFileSystem
+
+    return HfFileSystem().open(hub, "rb", block_size=block)
 
 
 def names(folder: Path) -> set[str]:
@@ -169,17 +210,11 @@ def names(folder: Path) -> set[str]:
         folder = Path(folder)
         return {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
     _, hub, inside = where
-    out = subprocess.run(["hf", "buckets", "ls", f"hf://{hub}/{inside}", "-q"],
-                         capture_output=True, text=True)  # fmt: skip
-    if out.returncode:
-        return set()  # not there yet
-    prefix = inside.rstrip("/") + "/"
+    prefix = inside.rstrip("/")
     found = set()
-    for line in out.stdout.splitlines():
-        line = line.strip()
-        name = line[len(prefix):] if line.startswith(prefix) else line.rsplit("/", 1)[-1]
-        if name and "/" not in name.rstrip("/") and not line.endswith("/"):
-            found.add(name)
+    for item in _api().list_bucket_tree(_bucket(hub), prefix=prefix, recursive=False):
+        if getattr(item, "type", "") == "file" and item.path.rsplit("/", 1)[0] == prefix:
+            found.add(item.path.rsplit("/", 1)[-1])
     return found
 
 
@@ -190,13 +225,13 @@ def upload(source: Path, target: Path) -> bool:
     where = remote(target)
     if where is None or not where[1].startswith("buckets/"):
         return False
-    _hf("buckets", "cp", str(source), f"hf://{where[1]}/{where[2]}", "-q")
+    _api().batch_bucket_files(_bucket(where[1]), add=[(str(source), where[2])])
     return True
 
 
 def remote_copy(source: Path, target: Path) -> bool:
     """`source` to `target`, both files of the same bucket mount, as a copy on the Hub
-    (`hf buckets cp hf://... hf://...`): nothing goes through this machine, where the FUSE
+    (`HfApi.batch_bucket_files` copy by xet hash): nothing goes through this machine, where the FUSE
     mount caches what it reads and writes on the job's disk (gr1-arms-and-waist's assemble,
     6b0718c3: copying its 326 re-laid files staging -> data filled the 50 GB disk). False
     when either is no bucket mount file, or the copy fails (copied through the mount then)."""
@@ -204,9 +239,13 @@ def remote_copy(source: Path, target: Path) -> bool:
     a, b = remote(source), remote(target)
     if a is None or b is None or not a[1].startswith("buckets/") or a[1] != b[1]:
         return False
-    try:
-        _hf("buckets", "cp", f"hf://{a[1]}/{a[2]}", f"hf://{b[1]}/{b[2]}", "-q")
-    except (subprocess.CalledProcessError, OSError) as error:
+    try:  # by the source's xet hash: a copy on the Hub, no data through this machine
+        bucket = _bucket(a[1])
+        info = list(_api().get_bucket_paths_info(bucket, [a[2]]))
+        if not info or not getattr(info[0], "xet_hash", None):
+            raise FileNotFoundError(f"{a[2]}: not in the bucket")
+        _api().batch_bucket_files(bucket, copy=[("bucket", bucket, info[0].xet_hash, b[2])])
+    except Exception as error:  # noqa: BLE001  # copied through the mount then
         print(f"mount: remote copy {a[2]}: {str(error)[:200]}; through the mount", flush=True)
         return False
     return True

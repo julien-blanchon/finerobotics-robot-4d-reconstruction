@@ -22,10 +22,11 @@ files the export no longer names; `jupiter/hf/push.py` deletes them."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -346,48 +347,67 @@ def _row_groups(path: Path) -> tuple[list[int], list[int]]:
 
 
 def _row_groups_once(path: Path) -> tuple[list[int], list[int]]:
-    metadata = pq.read_metadata(path)
-    sizes = [
-        sum(g.column(j).total_compressed_size for j in range(g.num_columns))
-        for g in (metadata.row_group(i) for i in range(metadata.num_row_groups))
-    ]
-    column = pq.ParquetFile(path).schema_arrow.get_field_index("episode_index")
-    episodes = []
-    for i in range(metadata.num_row_groups):
-        stats = metadata.row_group(i).column(column).statistics
-        if stats is None or not stats.has_min_max or stats.min != stats.max:
-            table = pq.ParquetFile(path).read_row_group(i, columns=["episode_index"])
-            values = np.unique(table["episode_index"].to_numpy())
-            if len(values) != 1:
-                raise ValueError(f"{path}: row group {i} holds {len(values)} episodes")
-            episodes.append(int(values[0]))
-        else:
-            episodes.append(int(stats.min))
+    """A mount file's footer is read through the API (`r4r.mountio.open_read`), not FUSE."""
+
+    from r4r.mountio import open_read
+
+    with open_read(path) as handle:
+        reader = pq.ParquetFile(handle)
+        metadata = reader.metadata
+        sizes = [
+            sum(g.column(j).total_compressed_size for j in range(g.num_columns))
+            for g in (metadata.row_group(i) for i in range(metadata.num_row_groups))
+        ]
+        column = reader.schema_arrow.get_field_index("episode_index")
+        episodes = []
+        for i in range(metadata.num_row_groups):
+            stats = metadata.row_group(i).column(column).statistics
+            if stats is None or not stats.has_min_max or stats.min != stats.max:
+                table = reader.read_row_group(i, columns=["episode_index"])
+                values = np.unique(table["episode_index"].to_numpy())
+                if len(values) != 1:
+                    raise ValueError(f"{path}: row group {i} holds {len(values)} episodes")
+                episodes.append(int(values[0]))
+            else:
+                episodes.append(int(stats.min))
     return sizes, episodes
 
 
-def _episode_units(base: Path) -> dict[int, tuple[str, int, int]]:
+FOOTER_THREADS = 16  # footers read at once (through the API: ~1.4 s each, r1-pro's 4,840)
+
+
+def _episode_units(base: Path) -> tuple[dict[int, tuple[str, int, int]], dict[str, int]]:
     """Every episode's row group in the data files under `base/data` (path, row group, bytes),
-    the first file holding it in path order; a file whose footer does not read (a copy cut
-    short) is left out."""
+    the first file holding it in path order, and every file's row group count; a file whose
+    footer does not read (a copy cut short) is left out."""
 
     units: dict[int, tuple[str, int, int]] = {}
+    groups: dict[str, int] = {}
     found = sorted((base / "data").glob("*/*.parquet"))
     found += sorted((base / PARTS / RELAID / "data").glob("*/*.parquet"))
     from r4r.mountio import transient
 
-    for path in found:
+    def footer(path: Path):  # noqa: ANN202
         try:
             sizes, episodes = _row_groups(path)  # retried on mount drops
         except Exception as error:
             if isinstance(error, OSError) and transient(error):
                 raise  # the mount gone: never lay out without the file
+            return None
+        return sizes, episodes, path.stat().st_size
+
+    with ThreadPoolExecutor(FOOTER_THREADS) as pool:
+        read = list(pool.map(footer, found))
+    for path, got in zip(found, read, strict=True):
+        if got is None:
             continue
-        scale = path.stat().st_size / max(sum(sizes), 1)
+        sizes, episodes, size_on_disk = got
+        scale = size_on_disk / max(sum(sizes), 1)
         name = str(path.relative_to(base))
+        groups[name] = len(sizes)
         for k, (size, episode) in enumerate(zip(sizes, episodes, strict=True)):
             units.setdefault(episode, (name, k, round(size * max(scale, 1.0))))
-    return units
+    return units, groups
 
 
 def data_layout(base: Path, info: JsonObject, episodes: int) -> list[Piece]:
@@ -400,7 +420,7 @@ def data_layout(base: Path, info: JsonObject, episodes: int) -> list[Piece]:
 
     limit = float(info.get("data_files_size_in_mb") or 100) * 2**20 * DATA_MARGIN
     per_chunk = int(info.get("chunks_size") or 1000)
-    units = _episode_units(base)
+    units, groups_of = _episode_units(base)
     missing = [e for e in range(episodes) if e not in units]
     if missing:  # lost to an earlier layout copied back in part: export the data files again
         raise SystemExit(
@@ -430,7 +450,7 @@ def data_layout(base: Path, info: JsonObject, episodes: int) -> list[Piece]:
             total += size
         for group in groups:
             a, b = units[group[0]][1], units[group[-1]][1] + 1
-            whole = a == 0 and b == pq.read_metadata(base / name).num_row_groups
+            whole = a == 0 and b == groups_of[name]
             out.append(Piece(name, a, b, whole, g // per_chunk, g % per_chunk, group[0], group[-1]))
             g += 1
     return out
@@ -468,7 +488,7 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
     new ones are written, then removed. A root whose layout is the delivered one is left as it
     is."""
 
-    from r4r.mountio import copy, retry
+    from r4r.mountio import copy, read_copy, retry
 
     record = dest / PARTS / LAYOUT
     if record.exists():
@@ -496,6 +516,27 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         old.mkdir(parents=True, exist_ok=True)
         (dest / "data").rename(old / "data")
     shutil.rmtree(dest / "data", ignore_errors=True)  # a relayout stopped half-way
+    # each source read once through the API (`r4r.mountio.read_copy`), its pieces written,
+    # then deleted: one source file at a time on the disk, not FUSE's copy of all of them
+    held: list = [None, None, contextlib.ExitStack()]
+
+    def local(source: Path) -> Path:
+        if held[0] != source:
+            held[2].close()
+            held[2] = contextlib.ExitStack()
+            held[0], held[1] = source, held[2].enter_context(read_copy(source))
+        return held[1]
+
+    try:
+        _write_pieces(dest, info, pieces, old, local, copy, retry)
+    finally:
+        held[2].close()
+    record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
+    shutil.rmtree(old)
+    return pieces
+
+
+def _write_pieces(dest, info, pieces, old, local, copy, retry) -> None:  # noqa: ANN001
     for p in pieces:
         out = dest / target(p, info)
         source = old / p.source if p.source.startswith("data/") else dest / p.source
@@ -514,12 +555,9 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
             out.symlink_to(_link_target(staged))
             continue
         if p.whole:  # a finished file has its name only (`r4r.mountio.copy`, no sendfile)
-            copy(source, out)
+            copy(local(source), out)
             continue
-        retry(_write_piece, source, out, p.start, p.stop, what=f"piece {out.name}")
-    record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
-    shutil.rmtree(old)
-    return pieces
+        retry(_write_piece, local(source), out, p.start, p.stop, what=f"piece {out.name}")
 
 
 def with_data_files(table: pa.Table, pieces: list[Piece]) -> pa.Table:

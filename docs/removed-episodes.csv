@@ -196,7 +196,7 @@ robomind2/agilex-mobile-9b0e1fbfc5ad,joint_jumps,to_remove,10
 robomind2/agilex-mobile-9b0e1fbfc5ad,missing_signal,to_remove,255
 robomind2/ark-426fff1bb6b5,idle_robot,to_remove,936
 robomind2/ark-426fff1bb6b5,joint_jump_candidate,to_review,44
-robomind2/ark-mobile-91a835e9e63e,idle_robot,to_remove,1304
+robomind2/ark-mobile-91a835e9e63e,idle_robot,removed on the Hub,1304
 robomind2/ark-mobile-91a835e9e63e,joint_jump_candidate,to_review,22
 robomind2/dual-franka-d268610d68b8,duplicate_copy,"flagged (duplicate, kept)",1766
 robomind2/dual-franka-real-all-tasks,camera_no_pose,"excluded in priors, re-export pending",3527

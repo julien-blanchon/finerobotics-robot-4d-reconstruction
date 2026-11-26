@@ -251,6 +251,33 @@ def remote_copy(source: Path, target: Path) -> bool:
     return True
 
 
+def remote_copies(pairs: list[tuple[Path, Path]], batch: int = 200) -> list[tuple[Path, Path]]:
+    """`remote_copy` of many pairs, batched (the sources' xet hashes 500 at a time, the copies
+    `batch` per call: realomni's ~6,400 staged files one by one were ~0.4 s each). Returns the
+    pairs not copied on the Hub (not both on one bucket mount, or not found) for the caller to
+    copy otherwise."""
+
+    left, groups = [], {}
+    for source, target in pairs:
+        a, b = remote(source), remote(target)
+        if a is None or b is None or not a[1].startswith("buckets/") or a[1] != b[1]:
+            left.append((source, target))
+        else:
+            groups.setdefault(_bucket(a[1]), []).append((a[2], b[2], source, target))
+    for bucket, items in groups.items():
+        hashes = {}
+        for k in range(0, len(items), 500):
+            for info in _api().get_bucket_paths_info(bucket, [i[0] for i in items[k : k + 500]]):
+                hashes[info.path] = getattr(info, "xet_hash", None)
+        todo = [i for i in items if hashes.get(i[0])]
+        left += [(i[2], i[3]) for i in items if not hashes.get(i[0])]
+        for k in range(0, len(todo), batch):
+            chunk = todo[k : k + batch]
+            _api().batch_bucket_files(bucket, copy=[("bucket", bucket, hashes[i[0]], i[1]) for i in chunk])
+            print(f"mount: {min(k + batch, len(todo))}/{len(todo)} copied on the Hub", flush=True)
+    return left
+
+
 def _on_dead(value: object) -> bool:
     where = remote(value) if isinstance(value, Path) else None
     return where is not None and where[0] in DEAD

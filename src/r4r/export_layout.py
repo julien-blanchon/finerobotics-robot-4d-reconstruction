@@ -337,13 +337,25 @@ class Piece:
     last: int
 
 
+_FOOTERS: dict[str, tuple[list[int], list[int]]] = {}  # a mount file's footer, read once
+
+
 def _row_groups(path: Path) -> tuple[list[int], list[int]]:
     """Per row group of an exported data file (one per episode): compressed bytes, episode
-    (read again when the bucket mount drops, `r4r.mountio`)."""
+    (read again when the bucket mount drops, `r4r.mountio`). A file on a mount is read once
+    per process: the layout reads every footer at once (`_episode_units`) and the resume then
+    checks each staged piece's (`_holds`), which read again one by one took hours
+    (realomni-r2038-gf4-a1: 6,403 staged pieces, the job's 6 h ran out)."""
 
-    from r4r.mountio import retry
+    from r4r.mountio import _target, remote, retry
 
-    return retry(_row_groups_once, path, what=f"footer {path.name}")
+    key = str(_target(path)) if remote(path) is not None else None
+    if key is not None and key in _FOOTERS:
+        return _FOOTERS[key]
+    found = retry(_row_groups_once, path, what=f"footer {path.name}")
+    if key is not None:
+        _FOOTERS[key] = found
+    return found
 
 
 def _row_groups_once(path: Path) -> tuple[list[int], list[int]]:
@@ -537,7 +549,13 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
 
 
 def _write_pieces(dest, info, pieces, old, local, copy, retry) -> None:  # noqa: ANN001
-    for p in pieces:
+    import time
+
+    began, written, reused = time.time(), 0, 0
+    for n, p in enumerate(pieces):
+        if n and n % 200 == 0:
+            print(f"layout: {n}/{len(pieces)} pieces ({written} written, {reused} staged reused), "
+                  f"{time.time() - began:.0f} s", flush=True)  # fmt: skip
         out = dest / target(p, info)
         source = old / p.source if p.source.startswith("data/") else dest / p.source
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -553,7 +571,9 @@ def _write_pieces(dest, info, pieces, old, local, copy, retry) -> None:  # noqa:
             ready = False
         if ready:
             out.symlink_to(_link_target(staged))
+            reused += 1
             continue
+        written += 1
         if p.whole:  # a finished file has its name only (`r4r.mountio.copy`, no sendfile)
             copy(local(source), out)
             continue

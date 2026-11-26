@@ -99,7 +99,7 @@ class LeRobotTables:
         self._lock = threading.RLock()
         # {(episode, video key): from_timestamp} replacing the delivery's (`video_order`)
         self.starts: dict[tuple[int, str], float] = {}
-        if starts is not None:
+        if starts is not None and not _starts_on_main(root):
             from .video_order import read_starts
 
             self.starts = read_starts(starts)
@@ -442,3 +442,19 @@ def _column(values: pa.ChunkedArray) -> Column:
         nested = True
     tensor = torch.from_numpy(np.array(flat.to_numpy(zero_copy_only=False)))
     return rearrange(tensor, "(t n) -> t n", t=count) if nested else tensor
+
+
+def _starts_on_main(root: Path) -> bool:
+    """Whether `root` is a view of a published root (`r4r.source_view`) whose `meta/episodes`
+    already point at the corrected video starts (`jupiter/hf/fix_video_starts.py`,
+    `meta/info.json` `r4r.video_starts_applied`): main's files may be cut on a timeline the
+    priors' starts do not describe, so they must not be applied again."""
+
+    marker = root / "meta" / "r4r_view.json"
+    if not marker.exists():
+        return False
+    main = Path(json.loads(marker.read_text())["main"])
+    info = main / "meta" / "info.json"
+    return info.exists() and bool(
+        (json.loads(info.read_text()).get("r4r") or {}).get("video_starts_applied")
+    )

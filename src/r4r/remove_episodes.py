@@ -455,7 +455,9 @@ class Uploads:
                         raise
                     time.sleep(30 * (attempt + 1))
             for op, p in self.pending:  # a small file goes in the commit itself: kept
-                if getattr(op, "_upload_mode", None) == "lfs" and getattr(op, "_is_uploaded", False):
+                if getattr(op, "_upload_mode", None) == "lfs" and getattr(
+                    op, "_is_uploaded", False
+                ):
                     p.unlink(missing_ok=True)
         self.operations.extend(o for o, _ in self.pending)
         self.pending = []
@@ -591,7 +593,7 @@ def run(  # noqa: C901 - one pass over the root, the module doc's steps
     if sorted(published.tolist()) != list(range(len(published))):
         raise SystemExit("meta/episodes numbers are not 0..N-1")
     numbers = Numbers.of([w["published"] for w in wanted], lengths)
-    sidecar = _sidecars_aligned(api, repo, full, src, info, revision)
+    sidecar = _sidecars_aligned(api, repo, full, src, info, revision, lengths)
     # data: files at or after the first removed episode
     data_names = sorted(p for p in there if p.startswith("data/") and p.endswith(".parquet"))
     holders = {}
@@ -922,11 +924,21 @@ def _blobs(api, repo: str, folder: str, revision: str) -> dict[str, str]:  # noq
     }
 
 
-def _sidecars_aligned(api, repo: str, full, src: Path, info: dict, revision: str) -> bool:  # noqa: ANN001
+def _sidecars_aligned(
+    api: object,
+    repo: str,
+    full: Callable[[str], str],
+    src: Path,
+    info: dict,
+    revision: str,
+    lengths: dict[int, int],
+) -> bool:
     """Whether the root has sidecars, after checking they describe main's numbering: made at
     R, or at a revision whose `meta/episodes` files are R's (the same numbering), or, when
-    that revision is no longer readable (squashed history), with as many episodes as R and no
-    renumbering by r4r since (not an r4r export, no removed list); else it stops."""
+    that revision is no longer readable (squashed history), with as many episodes as R and
+    either no renumbering by r4r since (not an r4r export, no removed list) or every keyframe
+    inside its episode on main (`frame_index` < its length: agibot g2-cohort-02, whose
+    sidecars came after its export's removal); else it stops."""
 
     infos = (
         sorted((src / "embeddings").glob("*/info.json")) if (src / "embeddings").is_dir() else []
@@ -947,12 +959,31 @@ def _sidecars_aligned(api, repo: str, full, src: Path, info: dict, revision: str
             pass
         same_count = int(meta.get("episodes") or -1) == int(info["total_episodes"])
         renumbered = (src / removed.FILE).exists() or "r4r" in info
+        if same_count and renumbered and _keyframes_inside(path, meta, lengths):
+            continue
         if not same_count or renumbered:
             raise SystemExit(
                 f"{path.relative_to(src)}: made at {made}, whose numbering may differ from main's "
                 f"({meta.get('episodes')} episodes, main {info['total_episodes']}): run "
                 "jupiter/hf/sidecar_remap.py first"
             )
+    return True
+
+
+def _keyframes_inside(info_path: Path, meta: dict, lengths: dict[int, int]) -> bool:
+    """Every sidecar row of the model's camera at a frame inside its episode on main."""
+
+    camera = meta.get("camera")
+    tables = sorted((info_path.parent / camera).glob("*.parquet")) if camera else []
+    if not tables:
+        return False
+    for path in tables:
+        rows = pq.read_table(path, columns=["episode_index", "frame_index"])
+        episodes = rows["episode_index"].to_numpy().astype(np.int64)
+        frames = rows["frame_index"].to_numpy().astype(np.int64)
+        limit = np.array([lengths.get(int(e), -1) for e in episodes], np.int64)
+        if not (frames < limit).all():
+            return False
     return True
 
 

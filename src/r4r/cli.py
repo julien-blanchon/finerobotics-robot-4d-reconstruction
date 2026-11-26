@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import functools
+import os
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -3481,4 +3482,9 @@ def retry_transient[T](call: Callable[[], T], tries: int = 3, wait: float = 2.0)
 
 
 def main() -> None:
+    every = os.environ.get("R4R_STACKS_EVERY")  # a stalled job's log shows where (`jupiter/hf/job.py`)
+    if every:
+        import faulthandler
+
+        faulthandler.dump_traceback_later(float(every), repeat=True)
     tyro.cli(Command).run()

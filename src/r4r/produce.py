@@ -997,6 +997,80 @@ def _episodes_of(path: Path) -> list[dict[str, object]]:
     return read_summary(path) if path.exists() else []
 
 
+SUMMARY_THREADS = 16
+# One run's checks and shard summaries merged once (`jupiter/hf/consolidate_run.py`), read by
+# a post's finalize instead of every small file through the mount
+MERGED_CHECKS = "merged-checks.parquet"
+MERGED_SUMMARIES = "merged-summaries.parquet"
+
+
+def merged_checks(target: Path, parts: list[Path]) -> list | None:
+    """The rows of `parts` (`checks-*`, `frozen-*`) from `target/merged-checks.parquet`, when it
+    was merged from exactly those files (their names in its metadata); else None."""
+
+    import pyarrow.parquet as pq
+
+    merged = target / MERGED_CHECKS
+    if not os.path.lexists(merged):
+        return None
+    table = pq.read_table(merged)
+    covered = json.loads((table.schema.metadata or {}).get(b"r4r_parts", b"null"))
+    if covered != [p.name for p in parts]:
+        print(f"{MERGED_CHECKS}: merged from other files than there are; read one by one", flush=True)
+        return None
+    return [table.replace_schema_metadata(None)] if table.num_rows else []
+
+
+def merged_summaries(paths: list[Path]) -> dict[Path, list[dict[str, object]]]:
+    """The shard summaries `merged-summaries.parquet` beside them holds (by shard name)."""
+
+    import pyarrow.parquet as pq
+
+    out: dict[Path, list[dict[str, object]]] = {}
+    for folder in dict.fromkeys(p.parent for p in paths):
+        merged = folder / MERGED_SUMMARIES
+        if not os.path.lexists(merged):
+            continue
+        table = pq.read_table(merged).to_pydict()
+        known = dict(zip(table["shard"], table["records"], strict=True))
+        for p in paths:
+            if p.parent == folder and p.name in known:
+                out[p] = json.loads(known[p.name])
+    return out
+
+
+def read_summaries(paths: list[Path]) -> dict[Path, list[dict[str, object]]]:
+    """`_episodes_of` of every shard, their footers read at once, a shard on a mount through
+    the API's range reads (`r4r.mountio.open_read`): read one after another through the mount,
+    realomni's 8,474 shard footers took an hour in every post part."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pyarrow.parquet as pq
+
+    from r4r.mountio import open_read, remote, retry
+    from r4r.reconstruction import EPISODES_KEY
+
+    def one(path: Path) -> list[dict[str, object]]:
+        if remote(path) is None:
+            return _episodes_of(path)
+
+        def read(p: Path) -> list[dict[str, object]]:
+            with open_read(p) as handle:
+                metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+            return json.loads(metadata.get(EPISODES_KEY, b"[]"))
+
+        return retry(read, path, what=f"summary {path.name}")
+
+    found = merged_summaries(paths)
+    rest = [p for p in paths if p not in found]
+    if rest:
+        print(f"shard summaries: {len(found)} merged, {len(rest)} read from their footers", flush=True)
+        with ThreadPoolExecutor(SUMMARY_THREADS) as pool:
+            found |= dict(zip(rest, pool.map(one, rest), strict=True))
+    return {p: found[p] for p in paths}
+
+
 def nan_cameras(path: Path, cameras: tuple[str, ...]) -> None:
     """Rewrite a shard with `cameras` NaN in every frame (pose, intrinsics, distortion) and
     marked `not calibrated` in each episode's record (`nan_cameras`); a shard whose records
@@ -1343,11 +1417,13 @@ def _missing_files(target: Path, expected: list[Path]) -> list[str]:
     shards when other shards have one (an upload that lost them, hiw-500 of2-p1: their
     episodes would be exported with `r4r/valid` None)."""
 
-    missing = [p.name for p in expected if not p.exists()]
+    # `lexists`: a post's files are links made from the run's own listing (`jupiter/hf/job.py`),
+    # checked without a stat through the mount each (realomni: 25,000 of them)
+    missing = [p.name for p in expected if not os.path.lexists(p)]
     for kind in ("checks", "frozen"):
         if any(target.glob(f"{kind}-[0-9]*.parquet")):
-            names = [p.name.replace("shard-", f"{kind}-") for p in expected if p.exists()]
-            missing += [n for n in names if not (target / n).exists()]
+            names = [p.name.replace("shard-", f"{kind}-") for p in expected if os.path.lexists(p)]
+            missing += [n for n in names if not os.path.lexists(target / n)]
     return missing
 
 
@@ -1387,7 +1463,7 @@ def finalize(
     if missing:
         absent = sum(not p.exists() for p in expected)
         expected = [p for p in expected if p.exists()]
-        selection = [int(r["episode"]) for p in expected for r in _episodes_of(p)]
+        selection = [int(r["episode"]) for p in expected for r in read_summaries(expected)[p]]
         print(f"finalize (partial): {len(expected)} shards, {len(selection)} episodes; "
               f"{absent} shards missing, their episodes not produced ({missing[:8]})")  # fmt: skip
         if not expected:
@@ -1395,7 +1471,9 @@ def finalize(
     # One check table, as `r4r check` writes it (sync, camera and frozen rows): `r4r merge`
     # reads it into `meta/r4r.json` and marks sync-flagged and frozen episodes not valid
     parts = sorted([*target.glob("checks-*.parquet"), *target.glob("frozen-*.parquet")])
-    tables = [t for t in (pq.read_table(p) for p in parts) if t.num_rows]
+    tables = merged_checks(target, parts)
+    if tables is None:
+        tables = [t for t in (pq.read_table(p) for p in parts) if t.num_rows]
     if tables:
         pq.write_table(pa.concat_tables(tables), target / "checks.parquet")
     checks: dict[int, list[dict]] = {}
@@ -1429,8 +1507,9 @@ def finalize(
     risks = risk_table() if config.risk else None
     keying = _keying(root)
     flags, seconds, verdicts = [], [], []
+    summaries = read_summaries(expected)
     for path in expected:
-        for r in _episodes_of(path):
+        for r in summaries[path]:
             number = int(r["episode"])
             setup = keying(number)
             found = checks.get(number) or []
@@ -1480,9 +1559,11 @@ def finalize(
     pq.write_table(pa.Table.from_pylist(flags), target / "flags.parquet")
     if verdicts:
         pq.write_table(pa.Table.from_pylist(verdicts), target / "verdicts.parquet")
-    logs = [
-        rec for p in sorted(target.glob("produce-*-of-*.json")) for rec in json.loads(p.read_text())
-    ]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(SUMMARY_THREADS) as pool:  # a post's are links into the mount
+        texts = list(pool.map(lambda p: p.read_text(), sorted(target.glob("produce-*-of-*.json"))))
+    logs = [rec for text in texts for rec in json.loads(text)]
     done = sum(rec["episodes"] for rec in logs) or 1
     cpu = sum(s["cpu"] for rec in logs for s in rec["seconds"].values())
     wall = sum(s["wall"] for rec in logs for s in rec["seconds"].values())

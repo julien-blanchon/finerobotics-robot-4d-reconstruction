@@ -12,8 +12,10 @@ agibot-world/g1-cohort-04,joint_jumps,to_remove,363
 agibot-world/g1-cohort-04,too_short,to_remove,3
 agibot-world/g2-cohort-01,duplicate_copy,"flagged (duplicate, kept)",169
 agibot-world/g2-cohort-01,too_short,to_remove,12
-agibot-world/g2-cohort-02,idle_robot,"excluded in priors, re-export pending",1
-agibot-world/g2-cohort-02,too_short,to_remove,8
+agibot-world/g2-cohort-02,duplicate_copy,removed on the Hub,9602
+agibot-world/g2-cohort-02,idle_robot,removed on the Hub,1
+agibot-world/g2-cohort-02,too_short,removed on the Hub,7
+agibot-world/g2-cohort-02,too_short,to_remove,1
 airoa-moma-5k/airoa-moma-5k,idle_robot,to_remove,1
 airoa-moma-5k/airoa-moma-5k,unit_excluded,removed on the Hub,717
 aist-bimanip/schema-01,duplicate_copy,"flagged (duplicate, kept)",107

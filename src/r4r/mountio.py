@@ -21,16 +21,18 @@ disk), one per mount path, removed when the job ends."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 T = TypeVar("T")
 TRANSIENT = {errno.ENOTCONN, errno.EIO, errno.ESTALE, errno.EAGAIN, errno.ECONNRESET}
@@ -93,6 +95,25 @@ def _hf(*args: str) -> None:
     subprocess.run(["hf", *args], check=True, capture_output=True, text=True)
 
 
+def _download(hub: str, inside: str, partial: Path) -> None:
+    """The Hub file `hub`/`inside` to the local `partial`, through the API (no FUSE)."""
+
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    if hub.startswith("buckets/"):
+        _hf("buckets", "cp", f"hf://{hub}/{inside}", str(partial), "-q")
+        return
+    from huggingface_hub import hf_hub_download
+
+    repo, _, revision = hub.removeprefix("datasets/").partition("@")
+    staging = partial.parent / f".hub-{uuid.uuid4().hex}"
+    try:
+        got = hf_hub_download(repo, inside, repo_type="dataset", revision=revision or None,
+                              local_dir=staging)  # fmt: skip
+        shutil.move(got, partial)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def fetch(path: Path) -> Path:
     """A job-local copy of the mount file `path`, downloaded through the API (cached)."""
 
@@ -103,20 +124,63 @@ def fetch(path: Path) -> Path:
     local = _work() / point.strip("/").replace("/", "__") / inside
     if local.exists():
         return local
-    local.parent.mkdir(parents=True, exist_ok=True)
     partial = local.with_name(f".{local.name}.partial")
-    if hub.startswith("buckets/"):
-        _hf("buckets", "cp", f"hf://{hub}/{inside}", str(partial), "-q")
-    else:
-        from huggingface_hub import hf_hub_download
-
-        repo, _, revision = hub.removeprefix("datasets/").partition("@")
-        got = hf_hub_download(repo, inside, repo_type="dataset", revision=revision or None,
-                              local_dir=_work() / "hub" / repo.replace("/", "__"))  # fmt: skip
-        shutil.move(got, partial)
+    _download(hub, inside, partial)
     os.replace(partial, local)
     print(f"mount: {point} gone, {inside} fetched through the API", flush=True)
     return local
+
+
+@contextlib.contextmanager
+def read_copy(path: Path, tries: int = TRIES) -> Iterator[Path]:
+    """`path` to read once: a file on a mount is downloaded through the API to a job-local
+    temporary copy, deleted on exit, so reading a root's files one after another holds one at
+    a time on the job's disk; elsewhere `path` itself. The FUSE mount keeps what it reads on
+    the pod's disk: realomni-r2038-gf3-x1 (2026-11-25) read its 508 GB of data files through
+    `/delivery` in every post part and 178 of 183 parts were evicted at the 50 GB limit."""
+
+    where = remote(path)
+    if where is None:
+        yield Path(path)
+        return
+    _, hub, inside = where
+    local = _work() / "read" / uuid.uuid4().hex / Path(inside).name
+    try:
+        for attempt in range(tries):
+            try:
+                _download(hub, inside, local)
+                break
+            except (subprocess.CalledProcessError, OSError) as error:
+                if attempt == tries - 1:
+                    raise
+                print(f"mount: download {inside}: {str(error)[:200]}; again", flush=True)
+                time.sleep(BACKOFF * 2**attempt)
+        yield local
+    finally:
+        shutil.rmtree(local.parent, ignore_errors=True)
+
+
+def names(folder: Path) -> set[str]:
+    """The file names in `folder` (not recursive); for a bucket mount folder, listed through
+    the API (what other jobs wrote, not the mount's cached listing)."""
+
+    where = remote(folder)
+    if where is None or not where[1].startswith("buckets/"):
+        folder = Path(folder)
+        return {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
+    _, hub, inside = where
+    out = subprocess.run(["hf", "buckets", "ls", f"hf://{hub}/{inside}", "-q"],
+                         capture_output=True, text=True)  # fmt: skip
+    if out.returncode:
+        return set()  # not there yet
+    prefix = inside.rstrip("/") + "/"
+    found = set()
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        name = line[len(prefix):] if line.startswith(prefix) else line.rsplit("/", 1)[-1]
+        if name and "/" not in name.rstrip("/") and not line.endswith("/"):
+            found.add(name)
+    return found
 
 
 def upload(source: Path, target: Path) -> bool:

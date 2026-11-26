@@ -1162,11 +1162,21 @@ def _integrity_counts(target: Path) -> dict[str, int] | None:
     )
 
 
+# A multi-part post (`jupiter/hf/job.py`): "<part>/<parts>:<folder>", the parts share the
+# integrity scan through `folder` (`split_scan`)
+INTEGRITY_SPLIT = "R4R_INTEGRITY_SPLIT"
+
+
 def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:
     """The integrity scan (`r4r.checks.integrity`) of the data files holding the selected
     episodes, into `integrity.parquet` (the selection's rows; the root's baselines from those
-    files' episodes). A failure is reported, not raised: the scan is a flag, not a step the
-    export needs."""
+    files' episodes). The files are scanned one at a time: a view's data file
+    (`r4r.source_view.data_file`) is made just before its scan and deleted after it (made all
+    at once and kept, realomni's 2,720 files filled every post part's disk). With
+    `$R4R_INTEGRITY_SPLIT` the scan is shared by the post's parts (`split_scan`) and its
+    failure stops the part: every part must export the same integrity rows (one part whose
+    scan died on a mount error exported none, realomni-r2038-gf3-x1 job 122). Otherwise a
+    failure is reported, not raised: the scan is a flag, not a step the export needs."""
 
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -1174,6 +1184,7 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
 
     from r4r.checks import integrity
 
+    split = os.environ.get(INTEGRITY_SPLIT)
     try:
         meta = integrity.episodes_meta(root)
         wanted = pa.array(sorted(selection), pa.int64())
@@ -1186,14 +1197,12 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
                 strict=True,
             )
         )
-        from r4r.source_view import data_file
-
-        files = [
-            data_file(root, info["data_path"].format(chunk_index=c, file_index=f))
-            for c, f in sorted(pairs)
-        ]
+        files = [info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)]
         lay = integrity.layout(root)
-        scanned = integrity.scan_files(root, files, lay)
+        if split:
+            scanned = split_scan(root, files, lay, split)
+        else:
+            scanned = scan_one_by_one(root, files, lay)
         table, summary = integrity.finalize(
             root,
             scanned.table,
@@ -1205,8 +1214,80 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         table = table.filter(pc.is_in(table["episode"], value_set=wanted))
         pq.write_table(table, target / "integrity.parquet")
         (target / "integrity.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
-    except Exception as error:  # the flags are extra: never stop a finalize on them
+    except Exception as error:  # the flags are extra: never stop a single finalize on them
+        if split:
+            raise SystemExit(f"integrity (shared scan): {type(error).__name__}: {error}") from error
         print(f"integrity: {type(error).__name__}: {error}")
+
+
+def scan_one_by_one(root: Path, files: list[str], lay):  # noqa: ANN001, ANN201
+    """`integrity.scan_files` over `files` (relative to `root`), each made readable just
+    before its scan and dropped after it (`r4r.source_view`)."""
+
+    from r4r.checks import integrity
+    from r4r.source_view import data_file, drop_made
+
+    return integrity.scan_files(root, files, lay, make=lambda r: data_file(root, r),
+                                done=lambda r: drop_made(root, r))  # fmt: skip
+
+
+def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep):  # noqa: ANN001, ANN201
+    """Pass 1 of the integrity scan shared by the `n` parts of a post (`spec`
+    "<part>/<n>:<folder>"): part `j` scans `files[j::n]` into `folder/scan-<j>-of-<n>.parquet`
+    (its unreadable files in the file's metadata), waits for the others' (listed through the
+    API, `r4r.mountio.names`), scans itself those still missing after `$R4R_INTEGRITY_PATIENCE`
+    seconds (a part that has not started or was evicted: none waits for ever), and returns
+    them all joined in part order: every part finalizes the same rows. Parts already in
+    `folder` are not scanned again (a retried post)."""
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from r4r import mountio
+    from r4r.checks import integrity
+
+    share, _, where = spec.partition(":")
+    part, parts = (int(v) for v in share.split("/"))
+    folder = Path(where)
+
+    def name(k: int) -> str:
+        return f"scan-{k:05d}-of-{parts:05d}-v{integrity.SCAN_VERSION}.parquet"
+
+    def scan(k: int) -> None:
+        found = scan_one_by_one(root, files[k::parts], lay)
+        meta = dict(found.table.schema.metadata or {})
+        meta[b"r4r_scan_errors"] = json.dumps(found.errors).encode()
+        local = Path(os.environ.get("WORK", "/tmp")) / f"integrity-{uuid.uuid4().hex}" / name(k)
+        local.parent.mkdir(parents=True)
+        try:
+            pq.write_table(found.table.replace_schema_metadata(meta), local)
+            mountio.copy(local, folder / name(k))
+        finally:
+            shutil.rmtree(local.parent, ignore_errors=True)
+        print(f"integrity: part {k}/{parts} scanned ({len(files[k::parts])} files)", flush=True)
+
+    patience = float(os.environ.get("R4R_INTEGRITY_PATIENCE", "1200"))
+    every = float(os.environ.get("R4R_INTEGRITY_POLL", "120"))
+    if name(part) not in mountio.names(folder):
+        scan(part)
+    began = time.time()
+    while True:
+        missing = [k for k in range(parts) if name(k) not in mountio.names(folder)]
+        if not missing:
+            break
+        if time.time() - began < patience:
+            sleep(every * (0.75 + 0.5 * ((part * 7919) % 100) / 100))  # spread the listings
+            continue
+        # the next missing part after this one (parts spread over different ones)
+        k = min(missing, key=lambda m: (m - part) % parts)
+        scan(k)
+    tables, errors = [], []
+    for k in range(parts):
+        table = mountio.retry(pq.read_table, folder / name(k), what=name(k))
+        errors += json.loads((table.schema.metadata or {}).get(b"r4r_scan_errors", b"[]"))
+        tables.append(table.replace_schema_metadata(None))
+    joined = pa.concat_tables(tables, promote_options="permissive")
+    return integrity.ScanResult(joined, errors)
 
 
 def _missing_files(target: Path, expected: list[Path]) -> list[str]:

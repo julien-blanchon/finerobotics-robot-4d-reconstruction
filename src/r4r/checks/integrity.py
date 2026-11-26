@@ -40,7 +40,7 @@ import pyarrow.parquet as pq
 import tyro
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from r4r.data.priors import JsonObject
 
@@ -858,18 +858,31 @@ class ScanResult:
     errors: list[dict]
 
 
-def scan_files(root: Path, files: Sequence[Path], lay: Layout | None = None) -> ScanResult:
+def scan_files(
+    root: Path,
+    files: Sequence[Path] | Sequence[str],
+    lay: Layout | None = None,
+    make: Callable[[str], Path] | None = None,
+    done: Callable[[str], None] | None = None,
+) -> ScanResult:
     """Pass 1 over the given data files: one raw row per episode (`scan_file`), and the files
-    that could not be read."""
+    that could not be read. With `make`, `files` are paths relative to `root` and each is made
+    readable by `make` just before its scan (a view's data file, `r4r.source_view.data_file`),
+    then handed to `done` (deleted): one file at a time on the disk."""
 
     lay = lay or layout(root)
     rails = root_rails(root, lay.grippers, lay.features[0]) if lay.grippers and len(lay.features) == 1 else {}
     tables, errors = [], []
-    for path in files:
+    for item in files:
+        name = str(item) if make is not None else str(Path(item).relative_to(root))
         try:
+            path = make(str(item)) if make is not None else Path(item)
             tables.append(scan_file(path, lay, rails))
         except Exception as error:  # an unreadable or malformed file: its episodes are flagged
-            errors.append({"data_file": str(path.relative_to(root)), "error": f"{type(error).__name__}: {error}"[:300]})
+            errors.append({"data_file": name, "error": f"{type(error).__name__}: {error}"[:300]})
+        finally:
+            if done is not None:
+                done(str(item))
     if not tables:
         return ScanResult(pa.table({"episode": pa.array([], pa.int64())}), errors)
     return ScanResult(pa.concat_tables(tables, promote_options="permissive"), errors)

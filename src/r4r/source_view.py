@@ -30,6 +30,7 @@ of a view gives the published export back (`tests/test_source_view.py`)."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -203,6 +204,21 @@ def drop_made(root: Path, relative: str) -> None:
         path.unlink(missing_ok=True)
 
 
+@functools.lru_cache(maxsize=4)
+def _numbering(main: str) -> tuple[np.ndarray, np.ndarray]:
+    """Published -> delivered episode numbers of the published root `main` (its
+    `meta/episodes`), sorted by the published number; read once per process (it was read for
+    every data file: 2,720 times over realomni's 652,444 episodes)."""
+
+    published, delivered = [], []
+    for rows in sorted((Path(main) / "meta" / "episodes").glob("*/*.parquet")):
+        t = pq.read_table(rows, columns=["episode_index", "r4r/source_episode_index"])
+        published += t["episode_index"].to_pylist()
+        delivered += t["r4r/source_episode_index"].to_pylist()
+    order = np.argsort(np.asarray(published, np.int64))
+    return np.asarray(published, np.int64)[order], np.asarray(delivered, np.int64)[order]
+
+
 def data_file(root: Path, relative: str) -> Path:
     """`root / relative`; in a view, `main`'s data file made in the delivered form on first
     read (r4r's columns dropped, `episode_index` / `index` delivered), safe under concurrent
@@ -211,21 +227,17 @@ def data_file(root: Path, relative: str) -> Path:
     path = root / relative
     if path.exists() or not is_view(root):
         return path
+    from r4r.mountio import read_copy
+
     main = Path(json.loads((root / MARKER).read_text())["main"])
     features = set(json.loads((root / "meta" / "info.json").read_text())["features"])
     numbers = _Numbers(removed(root))
-    table = pq.read_table(main / relative)
+    # through the API on a mount (`r4r.mountio.read_copy`: one file at a time on the disk)
+    with read_copy(main / relative) as local:
+        table = pq.read_table(local)
     if "episode_index" not in table.column_names:
         raise ValueError(f"{main / relative}: no episode_index")
-    # published -> delivered episode numbers, from the view's `meta/episodes`
-    published, delivered = [], []
-    for rows in sorted((main / "meta" / "episodes").glob("*/*.parquet")):
-        t = pq.read_table(rows, columns=["episode_index", "r4r/source_episode_index"])
-        published += t["episode_index"].to_pylist()
-        delivered += t["r4r/source_episode_index"].to_pylist()
-    order = np.argsort(np.asarray(published, np.int64))
-    keys = np.asarray(published, np.int64)[order]
-    values = np.asarray(delivered, np.int64)[order]
+    keys, values = _numbering(str(main))
     episodes = table["episode_index"].to_numpy().astype(np.int64)
     source = values[np.searchsorted(keys, episodes)]
     out = table.select([c for c in table.column_names if c in features])

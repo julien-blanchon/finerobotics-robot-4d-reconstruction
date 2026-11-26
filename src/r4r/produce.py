@@ -997,6 +997,80 @@ def _episodes_of(path: Path) -> list[dict[str, object]]:
     return read_summary(path) if path.exists() else []
 
 
+SUMMARY_THREADS = 16
+# One run's checks and shard summaries merged once (`jupiter/hf/consolidate_run.py`), read by
+# a post's finalize instead of every small file through the mount
+MERGED_CHECKS = "merged-checks.parquet"
+MERGED_SUMMARIES = "merged-summaries.parquet"
+
+
+def merged_checks(target: Path, parts: list[Path]) -> list | None:
+    """The rows of `parts` (`checks-*`, `frozen-*`) from `target/merged-checks.parquet`, when it
+    was merged from exactly those files (their names in its metadata); else None."""
+
+    import pyarrow.parquet as pq
+
+    merged = target / MERGED_CHECKS
+    if not os.path.lexists(merged):
+        return None
+    table = pq.read_table(merged)
+    covered = json.loads((table.schema.metadata or {}).get(b"r4r_parts", b"null"))
+    if covered != [p.name for p in parts]:
+        print(f"{MERGED_CHECKS}: merged from other files than there are; read one by one", flush=True)
+        return None
+    return [table.replace_schema_metadata(None)] if table.num_rows else []
+
+
+def merged_summaries(paths: list[Path]) -> dict[Path, list[dict[str, object]]]:
+    """The shard summaries `merged-summaries.parquet` beside them holds (by shard name)."""
+
+    import pyarrow.parquet as pq
+
+    out: dict[Path, list[dict[str, object]]] = {}
+    for folder in dict.fromkeys(p.parent for p in paths):
+        merged = folder / MERGED_SUMMARIES
+        if not os.path.lexists(merged):
+            continue
+        table = pq.read_table(merged).to_pydict()
+        known = dict(zip(table["shard"], table["records"], strict=True))
+        for p in paths:
+            if p.parent == folder and p.name in known:
+                out[p] = json.loads(known[p.name])
+    return out
+
+
+def read_summaries(paths: list[Path]) -> dict[Path, list[dict[str, object]]]:
+    """`_episodes_of` of every shard, their footers read at once, a shard on a mount through
+    the API's range reads (`r4r.mountio.open_read`): read one after another through the mount,
+    realomni's 8,474 shard footers took an hour in every post part."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pyarrow.parquet as pq
+
+    from r4r.mountio import open_read, remote, retry
+    from r4r.reconstruction import EPISODES_KEY
+
+    def one(path: Path) -> list[dict[str, object]]:
+        if remote(path) is None:
+            return _episodes_of(path)
+
+        def read(p: Path) -> list[dict[str, object]]:
+            with open_read(p) as handle:
+                metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+            return json.loads(metadata.get(EPISODES_KEY, b"[]"))
+
+        return retry(read, path, what=f"summary {path.name}")
+
+    found = merged_summaries(paths)
+    rest = [p for p in paths if p not in found]
+    if rest:
+        print(f"shard summaries: {len(found)} merged, {len(rest)} read from their footers", flush=True)
+        with ThreadPoolExecutor(SUMMARY_THREADS) as pool:
+            found |= dict(zip(rest, pool.map(one, rest), strict=True))
+    return {p: found[p] for p in paths}
+
+
 def nan_cameras(path: Path, cameras: tuple[str, ...]) -> None:
     """Rewrite a shard with `cameras` NaN in every frame (pose, intrinsics, distortion) and
     marked `not calibrated` in each episode's record (`nan_cameras`); a shard whose records
@@ -1165,6 +1239,30 @@ def _integrity_counts(target: Path) -> dict[str, int] | None:
 # A multi-part post (`jupiter/hf/job.py`): "<part>/<parts>:<folder>", the parts share the
 # integrity scan through `folder` (`split_scan`)
 INTEGRITY_SPLIT = "R4R_INTEGRITY_SPLIT"
+# The shared cache of the root's video lengths (`jupiter/hf/video_lengths.py`, a parquet in the
+# bucket): read instead of probing every video file through the mount in every part
+VIDEO_DURATIONS = "R4R_VIDEO_DURATIONS"
+
+
+def shared_durations() -> dict:
+    """The video lengths of `$R4R_VIDEO_DURATIONS` (none when unset or not there)."""
+
+    import pyarrow.parquet as pq
+
+    from r4r import mountio
+    from r4r.checks import integrity
+
+    where = os.environ.get(VIDEO_DURATIONS)
+    if not where:
+        return {}
+    try:
+        with mountio.read_copy(Path(where)) as local:
+            found = integrity.durations_of(pq.read_table(local))
+    except Exception as error:  # noqa: BLE001  # no cache: the parts probe the files
+        print(f"video lengths: no shared cache at {where} ({type(error).__name__})", flush=True)
+        return {}
+    print(f"video lengths: {len(found)} files from {where}", flush=True)
+    return found
 
 
 def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:
@@ -1199,10 +1297,18 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         )
         files = [info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)]
         lay = integrity.layout(root)
+        # the video lengths: the shared cache, the files it lacks probed once (in a split
+        # post, each part its share); pass 2 then probes none (realomni-r2038-gf4-x1: every part
+        # probed all 72,350 video files through the mount, stalled 2.4 h)
+        durations = shared_durations()
+        videos = [v for v in integrity.video_files(root, info, meta) if v not in durations]
         if split:
-            scanned = split_scan(root, files, lay, split)
+            scanned, probed = split_scan(root, files, lay, split, videos=videos)
         else:
             scanned = scan_one_by_one(root, files, lay)
+            probed = dict(integrity.probe_videos(root, info, videos))
+        cache = target / "video_files.json"
+        integrity.write_duration_cache(cache, durations | probed)
         table, summary = integrity.finalize(
             root,
             scanned.table,
@@ -1210,6 +1316,7 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
             video_sample,
             ignore=integrity.ignored(root),
             lay=lay,
+            cache=cache,
         )
         table = table.filter(pc.is_in(table["episode"], value_set=wanted))
         pq.write_table(table, target / "integrity.parquet")
@@ -1231,14 +1338,16 @@ def scan_one_by_one(root: Path, files: list[str], lay):  # noqa: ANN001, ANN201
                                 done=lambda r: drop_made(root, r))  # fmt: skip
 
 
-def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep):  # noqa: ANN001, ANN201
+def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep, videos=()):  # noqa: ANN001, ANN201
     """Pass 1 of the integrity scan shared by the `n` parts of a post (`spec`
     "<part>/<n>:<folder>"): part `j` scans `files[j::n]` into `folder/scan-<j>-of-<n>.parquet`
     (its unreadable files in the file's metadata), waits for the others' (listed through the
     API, `r4r.mountio.names`), scans itself those still missing after `$R4R_INTEGRITY_PATIENCE`
     seconds (a part that has not started or was evicted: none waits for ever), and returns
     them all joined in part order: every part finalizes the same rows. Parts already in
-    `folder` are not scanned again (a retried post)."""
+    `folder` are not scanned again (a retried post). Part `j` also probes `videos[j::n]` (the
+    video files the shared length cache lacks), kept in its file's metadata; returns the scan
+    and every part's video lengths."""
 
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -1250,13 +1359,20 @@ def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep): 
     part, parts = (int(v) for v in share.split("/"))
     folder = Path(where)
 
-    def name(k: int) -> str:
-        return f"scan-{k:05d}-of-{parts:05d}-v{integrity.SCAN_VERSION}.parquet"
+    def name(k: int) -> str:  # shares holding video lengths are named for them
+        lengths = f"-l{len(videos)}" if videos else ""
+        return f"scan-{k:05d}-of-{parts:05d}-v{integrity.SCAN_VERSION}{lengths}.parquet"
 
     def scan(k: int) -> None:
         found = scan_one_by_one(root, files[k::parts], lay)
         meta = dict(found.table.schema.metadata or {})
         meta[b"r4r_scan_errors"] = json.dumps(found.errors).encode()
+        share = list(videos[k::parts])
+        probed = []
+        if share:
+            info = json.loads((root / "meta" / "info.json").read_text())
+            probed = integrity.probe_videos(root, info, share)
+        meta[b"r4r_video_durations"] = json.dumps([[*v, *d] for v, d in probed]).encode()
         local = Path(os.environ.get("WORK", "/tmp")) / f"integrity-{uuid.uuid4().hex}" / name(k)
         local.parent.mkdir(parents=True)
         try:
@@ -1281,13 +1397,19 @@ def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep): 
         # the next missing part after this one (parts spread over different ones)
         k = min(missing, key=lambda m: (m - part) % parts)
         scan(k)
-    tables, errors = [], []
+    # joined one part at a time (each read through the API, `mountio.read_copy`)
+    tables, errors, lengths = [], [], {}
     for k in range(parts):
-        table = mountio.retry(pq.read_table, folder / name(k), what=name(k))
-        errors += json.loads((table.schema.metadata or {}).get(b"r4r_scan_errors", b"[]"))
+        with mountio.read_copy(folder / name(k)) as local:
+            table = pq.read_table(local)
+        meta = table.schema.metadata or {}
+        errors += json.loads(meta.get(b"r4r_scan_errors", b"[]"))
+        for key, c, f, seconds, problem in json.loads(meta.get(b"r4r_video_durations", b"[]")):
+            lengths[(key, int(c), int(f))] = (float(seconds), problem)
         tables.append(table.replace_schema_metadata(None))
     joined = pa.concat_tables(tables, promote_options="permissive")
-    return integrity.ScanResult(joined, errors)
+    del tables
+    return integrity.ScanResult(joined, errors), lengths
 
 
 def _missing_files(target: Path, expected: list[Path]) -> list[str]:
@@ -1295,11 +1417,13 @@ def _missing_files(target: Path, expected: list[Path]) -> list[str]:
     shards when other shards have one (an upload that lost them, hiw-500 of2-p1: their
     episodes would be exported with `r4r/valid` None)."""
 
-    missing = [p.name for p in expected if not p.exists()]
+    # `lexists`: a post's files are links made from the run's own listing (`jupiter/hf/job.py`),
+    # checked without a stat through the mount each (realomni: 25,000 of them)
+    missing = [p.name for p in expected if not os.path.lexists(p)]
     for kind in ("checks", "frozen"):
         if any(target.glob(f"{kind}-[0-9]*.parquet")):
-            names = [p.name.replace("shard-", f"{kind}-") for p in expected if p.exists()]
-            missing += [n for n in names if not (target / n).exists()]
+            names = [p.name.replace("shard-", f"{kind}-") for p in expected if os.path.lexists(p)]
+            missing += [n for n in names if not os.path.lexists(target / n)]
     return missing
 
 
@@ -1339,7 +1463,7 @@ def finalize(
     if missing:
         absent = sum(not p.exists() for p in expected)
         expected = [p for p in expected if p.exists()]
-        selection = [int(r["episode"]) for p in expected for r in _episodes_of(p)]
+        selection = [int(r["episode"]) for p in expected for r in read_summaries(expected)[p]]
         print(f"finalize (partial): {len(expected)} shards, {len(selection)} episodes; "
               f"{absent} shards missing, their episodes not produced ({missing[:8]})")  # fmt: skip
         if not expected:
@@ -1347,7 +1471,9 @@ def finalize(
     # One check table, as `r4r check` writes it (sync, camera and frozen rows): `r4r merge`
     # reads it into `meta/r4r.json` and marks sync-flagged and frozen episodes not valid
     parts = sorted([*target.glob("checks-*.parquet"), *target.glob("frozen-*.parquet")])
-    tables = [t for t in (pq.read_table(p) for p in parts) if t.num_rows]
+    tables = merged_checks(target, parts)
+    if tables is None:
+        tables = [t for t in (pq.read_table(p) for p in parts) if t.num_rows]
     if tables:
         pq.write_table(pa.concat_tables(tables), target / "checks.parquet")
     checks: dict[int, list[dict]] = {}
@@ -1381,8 +1507,9 @@ def finalize(
     risks = risk_table() if config.risk else None
     keying = _keying(root)
     flags, seconds, verdicts = [], [], []
+    summaries = read_summaries(expected)
     for path in expected:
-        for r in _episodes_of(path):
+        for r in summaries[path]:
             number = int(r["episode"])
             setup = keying(number)
             found = checks.get(number) or []
@@ -1432,9 +1559,11 @@ def finalize(
     pq.write_table(pa.Table.from_pylist(flags), target / "flags.parquet")
     if verdicts:
         pq.write_table(pa.Table.from_pylist(verdicts), target / "verdicts.parquet")
-    logs = [
-        rec for p in sorted(target.glob("produce-*-of-*.json")) for rec in json.loads(p.read_text())
-    ]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(SUMMARY_THREADS) as pool:  # a post's are links into the mount
+        texts = list(pool.map(lambda p: p.read_text(), sorted(target.glob("produce-*-of-*.json"))))
+    logs = [rec for text in texts for rec in json.loads(text)]
     done = sum(rec["episodes"] for rec in logs) or 1
     cpu = sum(s["cpu"] for rec in logs for s in rec["seconds"].values())
     wall = sum(s["wall"] for rec in logs for s in rec["seconds"].values())

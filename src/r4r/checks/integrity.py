@@ -1734,26 +1734,78 @@ def _video_starts(root: Path) -> dict[tuple[int, str], float]:
 
 
 def _durations(root: Path, info: JsonObject, files: list[tuple[str, int, int]], cache: Path | None = None) -> dict:
-    """Per video file (key, chunk, file): its duration and problem (`_container_seconds`),
-    read once into `cache` (a JSON beside the outputs) and reused."""
+    """Per video file (key, chunk, file): its duration and problem (`_container_seconds`).
+    The files `cache` (a JSON beside the outputs, or one a post filled from the shared cache,
+    `r4r.produce.integrity_step`) already holds are not probed again; the others are, and
+    `cache` is written with all of them."""
 
     from concurrent.futures import ThreadPoolExecutor
 
+    known: dict = {}
     if cache is not None and cache.exists():
         known = {tuple(json.loads(k)): tuple(v) for k, v in json.loads(cache.read_text()).items()}
-        if all(f in known for f in files):
-            return {f: known[f] for f in files}
+    missing = [f for f in files if f not in known]
+    found = dict(probe_videos(root, info, missing)) if missing else {}
+    if cache is not None and found:
+        merged = known | found
+        cache.write_text(json.dumps({json.dumps(list(k)): list(v) for k, v in merged.items()}))
+    return {f: known[f] if f in known else found[f] for f in files}
+
+
+def probe_videos(root: Path, info: JsonObject, files: Sequence[tuple[str, int, int]], threads: int = 8) -> list:
+    """[((key, chunk, file), (seconds, problem))] of the given video files of `root`."""
+
+    from concurrent.futures import ThreadPoolExecutor
 
     def one(item):
         key, c, f = item
         path = root / info["video_path"].format(video_key=key, chunk_index=c, file_index=f)
         return item, _container_seconds(path)
 
-    with ThreadPoolExecutor(8) as pool:
-        found = dict(pool.map(one, files))
-    if cache is not None:
-        cache.write_text(json.dumps({json.dumps(list(k)): list(v) for k, v in found.items()}))
-    return found
+    with ThreadPoolExecutor(threads) as pool:
+        return list(pool.map(one, files))
+
+
+def video_files(root: Path, info: JsonObject | None = None, meta: pa.Table | None = None) -> list[tuple[str, int, int]]:
+    """Every video file (key, chunk, file) `meta/episodes` names, sorted: the files pass 2
+    measures (`_durations`)."""
+
+    info = info or _info(root)
+    meta = meta if meta is not None else episodes_meta(root)
+    found: set[tuple[str, int, int]] = set()
+    for key in video_keys(info):
+        names = (f"videos/{key}/chunk_index", f"videos/{key}/file_index")
+        if not all(n in meta.column_names for n in names):
+            continue
+        for c, f in zip(meta[names[0]].to_pylist(), meta[names[1]].to_pylist(), strict=True):
+            if c is not None and f is not None and c >= 0 and f >= 0:
+                found.add((key, int(c), int(f)))
+    return sorted(found)
+
+
+DURATION_SCHEMA = pa.schema([("key", pa.string()), ("chunk", pa.int64()), ("file", pa.int64()),
+                             ("seconds", pa.float64()), ("problem", pa.string())])  # fmt: skip
+
+
+def durations_table(durations: dict) -> pa.Table:
+    """`_durations`' result as a table (the shared cache, `jupiter/hf/video_lengths.py`)."""
+
+    items = sorted(durations.items())
+    return pa.table({"key": [k[0] for k, _ in items], "chunk": [k[1] for k, _ in items],
+                     "file": [k[2] for k, _ in items], "seconds": [float(v[0]) for _, v in items],
+                     "problem": [v[1] for _, v in items]}, schema=DURATION_SCHEMA)  # fmt: skip
+
+
+def durations_of(table: pa.Table) -> dict:
+    d = table.to_pydict()
+    return {(k, int(c), int(f)): (float(s), p)
+            for k, c, f, s, p in zip(d["key"], d["chunk"], d["file"], d["seconds"], d["problem"], strict=True)}  # fmt: skip
+
+
+def write_duration_cache(cache: Path, durations: dict) -> None:
+    """`durations` into the JSON `_durations` reads."""
+
+    cache.write_text(json.dumps({json.dumps(list(k)): list(v) for k, v in durations.items()}))
 
 
 # ------------------------------------------------------------------------------------------

@@ -1165,6 +1165,30 @@ def _integrity_counts(target: Path) -> dict[str, int] | None:
 # A multi-part post (`jupiter/hf/job.py`): "<part>/<parts>:<folder>", the parts share the
 # integrity scan through `folder` (`split_scan`)
 INTEGRITY_SPLIT = "R4R_INTEGRITY_SPLIT"
+# The shared cache of the root's video lengths (`jupiter/hf/video_lengths.py`, a parquet in the
+# bucket): read instead of probing every video file through the mount in every part
+VIDEO_DURATIONS = "R4R_VIDEO_DURATIONS"
+
+
+def shared_durations() -> dict:
+    """The video lengths of `$R4R_VIDEO_DURATIONS` (none when unset or not there)."""
+
+    import pyarrow.parquet as pq
+
+    from r4r import mountio
+    from r4r.checks import integrity
+
+    where = os.environ.get(VIDEO_DURATIONS)
+    if not where:
+        return {}
+    try:
+        with mountio.read_copy(Path(where)) as local:
+            found = integrity.durations_of(pq.read_table(local))
+    except Exception as error:  # noqa: BLE001  # no cache: the parts probe the files
+        print(f"video lengths: no shared cache at {where} ({type(error).__name__})", flush=True)
+        return {}
+    print(f"video lengths: {len(found)} files from {where}", flush=True)
+    return found
 
 
 def integrity_step(root: Path, target: Path, selection: list[int], video_sample: int = 8) -> None:
@@ -1199,10 +1223,18 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
         )
         files = [info["data_path"].format(chunk_index=c, file_index=f) for c, f in sorted(pairs)]
         lay = integrity.layout(root)
+        # the video lengths: the shared cache, the files it lacks probed once (in a split
+        # post, each part its share); pass 2 then probes none (realomni-r2038-gf4-x1: every part
+        # probed all 72,350 video files through the mount, stalled 2.4 h)
+        durations = shared_durations()
+        videos = [v for v in integrity.video_files(root, info, meta) if v not in durations]
         if split:
-            scanned = split_scan(root, files, lay, split)
+            scanned, probed = split_scan(root, files, lay, split, videos=videos)
         else:
             scanned = scan_one_by_one(root, files, lay)
+            probed = dict(integrity.probe_videos(root, info, videos))
+        cache = target / "video_files.json"
+        integrity.write_duration_cache(cache, durations | probed)
         table, summary = integrity.finalize(
             root,
             scanned.table,
@@ -1210,6 +1242,7 @@ def integrity_step(root: Path, target: Path, selection: list[int], video_sample:
             video_sample,
             ignore=integrity.ignored(root),
             lay=lay,
+            cache=cache,
         )
         table = table.filter(pc.is_in(table["episode"], value_set=wanted))
         pq.write_table(table, target / "integrity.parquet")
@@ -1231,14 +1264,16 @@ def scan_one_by_one(root: Path, files: list[str], lay):  # noqa: ANN001, ANN201
                                 done=lambda r: drop_made(root, r))  # fmt: skip
 
 
-def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep):  # noqa: ANN001, ANN201
+def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep, videos=()):  # noqa: ANN001, ANN201
     """Pass 1 of the integrity scan shared by the `n` parts of a post (`spec`
     "<part>/<n>:<folder>"): part `j` scans `files[j::n]` into `folder/scan-<j>-of-<n>.parquet`
     (its unreadable files in the file's metadata), waits for the others' (listed through the
     API, `r4r.mountio.names`), scans itself those still missing after `$R4R_INTEGRITY_PATIENCE`
     seconds (a part that has not started or was evicted: none waits for ever), and returns
     them all joined in part order: every part finalizes the same rows. Parts already in
-    `folder` are not scanned again (a retried post)."""
+    `folder` are not scanned again (a retried post). Part `j` also probes `videos[j::n]` (the
+    video files the shared length cache lacks), kept in its file's metadata; returns the scan
+    and every part's video lengths."""
 
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -1250,13 +1285,20 @@ def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep): 
     part, parts = (int(v) for v in share.split("/"))
     folder = Path(where)
 
-    def name(k: int) -> str:
-        return f"scan-{k:05d}-of-{parts:05d}-v{integrity.SCAN_VERSION}.parquet"
+    def name(k: int) -> str:  # shares holding video lengths are named for them
+        lengths = f"-l{len(videos)}" if videos else ""
+        return f"scan-{k:05d}-of-{parts:05d}-v{integrity.SCAN_VERSION}{lengths}.parquet"
 
     def scan(k: int) -> None:
         found = scan_one_by_one(root, files[k::parts], lay)
         meta = dict(found.table.schema.metadata or {})
         meta[b"r4r_scan_errors"] = json.dumps(found.errors).encode()
+        share = list(videos[k::parts])
+        probed = []
+        if share:
+            info = json.loads((root / "meta" / "info.json").read_text())
+            probed = integrity.probe_videos(root, info, share)
+        meta[b"r4r_video_durations"] = json.dumps([[*v, *d] for v, d in probed]).encode()
         local = Path(os.environ.get("WORK", "/tmp")) / f"integrity-{uuid.uuid4().hex}" / name(k)
         local.parent.mkdir(parents=True)
         try:
@@ -1281,13 +1323,19 @@ def split_scan(root: Path, files: list[str], lay, spec: str, sleep=time.sleep): 
         # the next missing part after this one (parts spread over different ones)
         k = min(missing, key=lambda m: (m - part) % parts)
         scan(k)
-    tables, errors = [], []
+    # joined one part at a time (each read through the API, `mountio.read_copy`)
+    tables, errors, lengths = [], [], {}
     for k in range(parts):
-        table = mountio.retry(pq.read_table, folder / name(k), what=name(k))
-        errors += json.loads((table.schema.metadata or {}).get(b"r4r_scan_errors", b"[]"))
+        with mountio.read_copy(folder / name(k)) as local:
+            table = pq.read_table(local)
+        meta = table.schema.metadata or {}
+        errors += json.loads(meta.get(b"r4r_scan_errors", b"[]"))
+        for key, c, f, seconds, problem in json.loads(meta.get(b"r4r_video_durations", b"[]")):
+            lengths[(key, int(c), int(f))] = (float(seconds), problem)
         tables.append(table.replace_schema_metadata(None))
     joined = pa.concat_tables(tables, promote_options="permissive")
-    return integrity.ScanResult(joined, errors)
+    del tables
+    return integrity.ScanResult(joined, errors), lengths
 
 
 def _missing_files(target: Path, expected: list[Path]) -> list[str]:

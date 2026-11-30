@@ -782,6 +782,9 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
     # the cut video files' new timestamps (`export videos`), and the data files laid out
     moved = export_layout.video_timestamps(root, dest, excluded) if numbers else {}
     pieces = export_layout.relayout_data(dest, state.info, total)
+    if export_layout.relayout_shard():  # its share of the pieces staged: the rest is the final job's
+        print(f"relayout shard {export_layout.relayout_shard()}: done", flush=True)
+        return {}
     cache: OrderedDict[int, pa.Table] = OrderedDict()
     for source in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
         wanted = pq.read_table(source, columns=["episode_index"])["episode_index"].to_numpy()

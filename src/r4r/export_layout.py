@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shutil
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -543,16 +544,33 @@ def relayout_data(dest: Path, info: JsonObject, episodes: int) -> list[Piece]:
         _write_pieces(dest, info, pieces, old, local, copy, retry)
     finally:
         held[2].close()
+    if relayout_shard():  # one of several jobs staging the pieces: the final assemble lays out
+        return pieces
     record.write_text(json.dumps([p.__dict__ for p in pieces]) + "\n")
     shutil.rmtree(old)
     return pieces
+
+
+def relayout_shard() -> tuple[int, int] | None:
+    """`$R4R_RELAYOUT_SHARD` "k/n": this job writes and stages only pieces k, k+n, ... of the
+    re-layout (`jupiter/hf/r4r_hf.py assemble --relayout-shards`), the final assemble then
+    takes them all staged (realomni's 7,105 pieces: 6-10 h in one job)."""
+
+    spec = os.environ.get("R4R_RELAYOUT_SHARD", "")
+    if not spec:
+        return None
+    k, n = (int(v) for v in spec.split("/"))
+    return k, n
 
 
 def _write_pieces(dest, info, pieces, old, local, copy, retry) -> None:  # noqa: ANN001
     import time
 
     began, written, reused = time.time(), 0, 0
+    shard = relayout_shard()
     for n, p in enumerate(pieces):
+        if shard and n % shard[1] != shard[0]:
+            continue
         if n and n % 200 == 0:
             print(f"layout: {n}/{len(pieces)} pieces ({written} written, {reused} staged reused), "
                   f"{time.time() - began:.0f} s", flush=True)  # fmt: skip

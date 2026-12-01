@@ -598,7 +598,11 @@ def feature_info(
     return {}
 
 
-def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True) -> dict:
+MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
+
+
+def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
+             allow_failed: bool = False) -> dict:  # fmt: skip
     """`meta/` of the export from every data file's part (module doc, 2.)."""
     from r4r import episodes_parquet
 
@@ -628,6 +632,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     lacking = [s["file"] for s in summaries if set(s["features"]) != set(features)]
     if lacking:
         raise SystemExit(f"{len(lacking)} files lack some features (all episodes failed?): {lacking[:5]}")
+    episodes_total = sum(x["episodes"] for x in summaries)
+    failed_total = sum(len(x["failed"]) for x in summaries)
+    if not features:
+        raise SystemExit(f"no ego feature: every episode failed ({failed_total} of {episodes_total})")
+    if failed_total > max(1, MAX_FAILED * episodes_total) and not allow_failed:
+        raise SystemExit(f"{failed_total} of {episodes_total} episodes failed (> {MAX_FAILED:.0%}): held")
     added = pa.concat_tables(
         [pq.read_table(parts / f"{part_name(f)}.parquet") for f in files], promote_options="permissive"
     ).sort_by("episode_index")
@@ -639,8 +649,14 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
+    # a root whose earlier export failed every episode (openaoe 2026-12-01: no feature, only the
+    # r4r_ego block and these two columns) is exported again over them
+    redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
+                                                       "publisher.observation.hand_unified")) for n in info["features"])  # fmt: skip
     for source in sources:
         table = pq.read_table(source)
+        if redo:
+            table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
         clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")

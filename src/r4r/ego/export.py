@@ -89,8 +89,10 @@ def _spans(order: np.ndarray, name: str) -> dict[int, tuple[int, int]]:
 
 
 def column(values: np.ndarray) -> pa.Array:
-    """`[T, *shape]` values as LeRobot stores a feature: a scalar for `[1]`, else nested
-    fixed-size lists; float32, or bool for a bool feature."""
+    """`[T, *shape]` values as LeRobot stores a feature: a scalar for `[1]`, nested fixed-size
+    lists for one or two dimensions, variable-length nested lists for three or more (HF
+    datasets' Array3D storage: a 3-level fixed-size list segfaults `Dataset.from_parquet` with
+    LeRobot's episode filter over files of several row groups, 2026-12-01); float32, or bool."""
     kind = pa.bool_() if values.dtype == np.bool_ else pa.float32()
     shape = values.shape[1:]
     flat = pa.array(values.reshape(-1), kind)
@@ -98,7 +100,57 @@ def column(values: np.ndarray) -> pa.Array:
         return flat
     for size in reversed(shape):
         flat = pa.FixedSizeListArray.from_arrays(flat, size)
-    return flat
+    return variable_lists(flat) if len(shape) >= 3 else flat
+
+
+def variable_lists(array: pa.Array | pa.ChunkedArray) -> pa.Array | pa.ChunkedArray:
+    """Nested fixed-size lists cast to variable-length nested lists (same values)."""
+
+    def var(kind: pa.DataType) -> pa.DataType:
+        if pa.types.is_fixed_size_list(kind) or pa.types.is_list(kind):
+            return pa.list_(var(kind.value_type))
+        return kind
+
+    return array.cast(var(array.type))
+
+
+def retype_file(source: Path, target: Path) -> list[str]:
+    """`source` written to `target` with every 3-level fixed-size list column as variable-length
+    lists (`column`), row groups kept; every column checked equal to the source (values, nulls;
+    the retyped ones through `variable_lists`). Returns the retyped columns ([]: nothing to do,
+    `target` not written)."""
+    handle = pq.ParquetFile(source)
+    schema = handle.schema_arrow
+    names = [f.name for f in schema if needs_retype(f.type)]
+    if not names:
+        return []
+    fields = [pa.field(f.name, variable_lists(pa.array([], f.type)).type) if f.name in names else f for f in schema]
+    new_schema = pa.schema(fields, metadata=schema.metadata)
+    partial = target.with_name(f".{target.name}.partial")
+    with pq.ParquetWriter(partial, new_schema, compression="zstd") as writer:
+        for i in range(handle.num_row_groups):
+            group = handle.read_row_group(i)
+            for name in names:
+                group = group.set_column(group.column_names.index(name), name, variable_lists(group[name]))
+            writer.write_table(group, row_group_size=group.num_rows)
+    before, after = pq.read_table(source), pq.read_table(partial)
+    if before.num_rows != after.num_rows or before.column_names != after.column_names:
+        raise ValueError(f"{source}: rows or columns changed by the retype")
+    for name in before.column_names:
+        expected = variable_lists(before[name]) if name in names else before[name]
+        if not same(after[name], expected):
+            raise ValueError(f"{source}: column {name} changed by the retype")
+    partial.rename(target)
+    return names
+
+
+def needs_retype(kind: pa.DataType) -> bool:
+    """A column of three or more nested fixed-size list levels (see `column`)."""
+    depth = 0
+    while pa.types.is_fixed_size_list(kind):
+        depth += 1
+        kind = kind.value_type
+    return depth >= 3
 
 
 def episode_stats(value: np.ndarray) -> dict[str, list]:

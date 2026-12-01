@@ -34,11 +34,24 @@ HAND_COLOURS = ((255, 80, 80), (80, 160, 255))  # left red, right blue (RGB)
 DETECTION_COLOUR = (60, 255, 60)
 
 
+INNER_MARGIN, INNER_MARGIN_MIN = 0.02, 5
+
+
 def inner_frames(length: int, count: int) -> list[int]:
-    """`count` frame indices spread over an episode, never its first or last frame."""
-    if length < 3:
+    """`count` frame indices spread over an episode, away from its first and last frames.
+
+    A margin of 2 % of the episode (at least 5 frames, so a lag shift of a few frames never lands
+    on an end frame either) is kept at each end; very short episodes keep one frame.
+    """
+    margin = max(INNER_MARGIN_MIN, round(INNER_MARGIN * length))
+    margin = min(margin, (length - 1) // 2)
+    if length < 3 or margin < 1:
         return []
-    picks = np.linspace(1, length - 2, min(count, length - 2)).round().astype(int)
+    picks = (
+        np.linspace(margin, length - 1 - margin, min(count, length - 2 * margin))
+        .round()
+        .astype(int)
+    )
     return sorted(set(picks.tolist()))
 
 
@@ -192,6 +205,8 @@ def fit_lag(
         )
         medians.append(float(np.nanmedian(errors[keep])) if keep.any() else float("nan"))
     values = np.array(medians)
+    if not np.isfinite(values).any():  # no hand matched a detection: nothing to fit
+        return LagFit(tuple(offsets), tuple(medians), 0, False)
     best = int(np.nanargmin(values))
     zero = list(offsets).index(0)
     if offsets[best] == 0:
@@ -230,6 +245,34 @@ def self_calibrate(points: np.ndarray, pixels: np.ndarray) -> dict[str, float]:
     out["median_px"] = float(np.median(np.hypot(*residuals)))
     out["n"] = int(ok.sum())
     return out
+
+
+def self_calibrate_square(points: np.ndarray, pixels: np.ndarray) -> dict[str, float]:
+    """`self_calibrate` with square pixels (`fx = fy`): one focal and the principal point.
+
+    Better conditioned when the points cover a small part of the image (hands low in a
+    head-camera view), where a free `fy` absorbs depth errors.
+    """
+    ok = np.isfinite(points).all(-1) & np.isfinite(pixels).all(-1) & (points[:, 2] > 0)
+    nan = float("nan")
+    if ok.sum() < 8:
+        return {"fx": nan, "fy": nan, "cx": nan, "cy": nan, "median_px": nan, "n": int(ok.sum())}
+    p, uv = points[ok], pixels[ok]
+    n = len(p)
+    a = np.zeros((2 * n, 3))
+    a[0::2, 0], a[0::2, 1] = p[:, 0] / p[:, 2], 1.0
+    a[1::2, 0], a[1::2, 2] = p[:, 1] / p[:, 2], 1.0
+    solution, *_ = np.linalg.lstsq(a, uv.ravel(), rcond=None)
+    residual = (a @ solution - uv.ravel()).reshape(n, 2)
+    f, cx, cy = (float(v) for v in solution)
+    return {
+        "fx": f,
+        "fy": f,
+        "cx": cx,
+        "cy": cy,
+        "median_px": float(np.median(np.linalg.norm(residual, axis=-1))),
+        "n": n,
+    }
 
 
 def trajectory(episode_from_head: np.ndarray, fps: float) -> dict[str, float]:

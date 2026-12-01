@@ -101,8 +101,11 @@ grippers.
 
 ## Body (when the publisher has it)
 
-`publisher.observation.body_unified.joints` in a standard body joint set (fixed when the first
-dataset needs it); a parametric fit (SMPL-X or SOMA-X) optional, never replacing the joints.
+`publisher.observation.body_unified.joints` [J, 3], metres, in the **episode frame** (the body is
+not bound to a camera), joint names in the feature info. The first set is SMPL's 22 body joints
+(pelvis, left/right hip, spine1, knees, spine2, ankles, spine3, feet, neck, collars, head,
+shoulders, elbows, wrists; EgoSuite). A parametric fit (SMPL-X or SOMA-X) optional, never
+replacing the joints.
 
 ## Verification (every dataset, every camera)
 

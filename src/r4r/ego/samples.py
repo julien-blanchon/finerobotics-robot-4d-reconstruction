@@ -19,7 +19,7 @@ import pyarrow.parquet as pq
 import torch
 
 from r4r.ego import source, verify
-from r4r.ego.adapters import holoassist, human1m, stera
+from r4r.ego.adapters import egosuite, holoassist, human1m, openaoe, robocap, stera
 from r4r.ego.episode import EgoEpisode, convert
 from r4r.ego.frames import apply, from_pose7, invert
 from r4r.ego.mano import ManoModel
@@ -73,6 +73,35 @@ SAMPLES: dict[str, tuple[Adapter, list[tuple[source.Root, int]]]] = {
         [
             (source.Root(repo="finerobotics/stera-10m", root="datasets/stera-10m"), e)
             for e in (1_200, 3_100, 5_000, 7_300, 9_500)
+        ],
+    ),
+    "robocap-10k": (
+        robocap.load,
+        [
+            (source.Root(repo="finerobotics/robocap-10k", root="datasets/robocap-10k"), e)
+            # episode-calibrated; device-calibrated (×3, rig = device median); calibration "none"
+            for e in (151_157, 420_000, 700_000, 980_559, 1_300_000)
+        ],
+    ),
+    "egosuite": (
+        egosuite.load,
+        [
+            (source.Root(repo="finerobotics/egosuite", root=f"datasets/{r}"), e)
+            for r, e in (
+                ("egostand-fps30", 130_000),
+                ("egostand-body-fps30", 12_000),
+                ("egostand-fps36", 2_500),
+                ("egopro-fps30-schemaC", 11_000),
+                ("egopro-fps30-schemaA", 2_800),
+            )
+        ],
+    ),
+    "openaoe-2000h": (
+        openaoe.load,
+        [
+            (source.Root(repo="finerobotics/openaoe-2000h", root="datasets/openaoe-2000h"), e)
+            # aoe_ clip resampled 30→26 (HONOR); Xiaomi 1280×720; Apple; vivo; OPPO
+            for e in (805, 3_000, 8_217, 14_000, 18_056)
         ],
     ),
     "holoassist": (

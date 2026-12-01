@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from r4r.ego import lens as lenses
-from r4r.ego.frames import episode_from_world, to_pose7
+from r4r.ego.frames import apply, episode_from_world, to_pose7
 from r4r.ego.hands import Hands, end_effectors, fit_mano, wrist_pose
 
 if TYPE_CHECKING:
     from r4r.ego.mano import ManoModel
 
 HAND_PREFIX = "publisher.observation.hand_unified"
+BODY = "publisher.observation.body_unified.joints"
 # The spec form of each publisher lens model
 SPEC_MODEL: dict[lenses.Model, lenses.Model] = {
     "pinhole": "pinhole",
@@ -57,6 +58,10 @@ class EgoEpisode:
         None  # [T, 2, 21, 2] publisher 2D joints, main camera, delivered pixels
     )
     notes: dict = field(default_factory=dict)
+    # Publisher body joints [T, J, 3] in the source world (metres), `body_joints` their names
+    body: np.ndarray | None = None
+    body_joints: tuple[str, ...] = ()
+    body_source: str = ""
 
     @property
     def length(self) -> int:
@@ -77,6 +82,15 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
         world_to_episode = np.full((4, 4), np.nan)
         episode_from_head = np.full((t, 4, 4), np.nan)
     columns["observation.base.pose"] = to_pose7(episode_from_head)
+    if episode.body is not None:
+        # Episode frame (the body is not bound to a camera); NaN with the head pose's world
+        columns[BODY] = apply(world_to_episode, episode.body)
+        meta["body"] = {
+            "joints": list(episode.body_joints),
+            "frame": "episode",
+            "source": episode.body_source,
+            "valid_fraction": float(np.isfinite(columns[BODY]).all((-1, -2)).mean()),
+        }
     meta["episode_from_world"] = world_to_episode.tolist()
     meta["base"] = {
         "link": "head",

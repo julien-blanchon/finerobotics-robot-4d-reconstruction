@@ -14,6 +14,13 @@
 - The recording of a root episode is found by its head trajectory: the recording whose slam pose
   at rows `[chunk · 14400, … + T)` equals the root head (`upstream_index` reads the 275 slam
   columns once, ~470 MB). Frames with `tracking_ok` false get a NaN pose.
+- Time: the delivered video is not row-aligned. Video frame f of the chunk starting at upstream
+  row `start` shows upstream row `round((start + f) · 1000/1001)` (a 30 vs 30000/1001 fps mix-up
+  in the conversion; the upstream mp4 itself has one frame per row). Measured with MediaPipe lag
+  scans on four windows of each episode: chunk 2 (ep 400) −29, −33, −37, −41 frames vs −31,
+  −34, −38, −41 predicted; chunk 0 (ep 2) 0 to −13 drifting, as predicted. Each video frame
+  takes that row (never interpolated); frames whose row is before the chunk (the first
+  `start/1001` frames) have no sample and are NaN.
 """
 
 from __future__ import annotations
@@ -41,6 +48,8 @@ CHUNK_NS = 480e9
 MATCH_TOLERANCE = 1e-4
 SOURCE_SIZE = (1920, 1080)
 HANDS = slice(7, 301)
+# Video frame f of a chunk shows upstream row round((start + f) * VIDEO_RATE)
+VIDEO_RATE = 1000 / 1001
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,9 +119,15 @@ def load(root: Root, episode: int) -> EgoEpisode:
     rows = episode_rows(root, episode, ["observation.state", "publisher.ts"])
     state = column(rows, "observation.state", 717)
     t = len(rows)
-    head = state[:, :7]
-    recording, start, diff = match(head.astype(np.float32), float(rows["publisher.ts"].iloc[0]))
+    recording, start, diff = match(
+        state[:, :7].astype(np.float32), float(rows["publisher.ts"].iloc[0])
+    )
     tracking = recording.tracking_ok[start : start + t]
+    pick = video_rows(start, t)
+    sampled = pick >= 0
+    state = np.where(sampled[:, None], state[np.maximum(pick, 0)], np.nan)
+    tracking = sampled & tracking[np.maximum(pick, 0)]
+    head = state[:, :7]
     world_from_head = from_pose7(head)
     world_from_head[~tracking] = np.nan
 
@@ -132,7 +147,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
     world = state[:, HANDS].reshape(t, 2, 21, 7)[..., :3]
     joints = apply(invert(from_pose7(head))[:, None], world)
     present = np.ones((t, 2, 21), bool)
-    valid = hand_valid(np.ones((t, 2), bool), joints, present)
+    valid = hand_valid(np.repeat(sampled[:, None], 2, 1), joints, present)
     return EgoEpisode(
         dataset="axis-ego-human-native",
         episode=episode,
@@ -151,5 +166,16 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "upstream_K_1080p": list(recording.k),
             "lens": "upstream nominal K (round device setting, zero distortion), not a calibration",
             "tracking_ok": float(tracking.mean()),
+            "video_time": {
+                "model": "row = round((start + f) * 1000/1001)",
+                "offset_frames": [int(pick[0]), int(pick[-1] - (t - 1))],
+                "frames_without_sample": int((~sampled).sum()),
+            },
         },
     )
+
+
+def video_rows(start: int, length: int) -> np.ndarray:
+    """Local row shown by each of an episode's `length` video frames (-1: before the chunk)."""
+    rows = np.round((start + np.arange(length)) * VIDEO_RATE).astype(int) - start
+    return np.where(rows >= 0, rows, -1)

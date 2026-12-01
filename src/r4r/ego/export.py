@@ -170,8 +170,10 @@ def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
     whose frames are not 0..length-1 in file order."""
     source = pq.read_table(root.path(relative), columns=["episode_index", "frame_index"])
     names = pq.read_schema(root.path(relative)).names
-    if any(c.startswith(("observation.base.", "observation.ee.", "observation.camera.", HAND_PREFIX))
-           for c in names):  # fmt: skip
+    # a delivered `observation.camera.<cam>.intrinsics` (TouchScale, RoboCap) is allowed: kept when
+    # it equals the export's (`write_file`)
+    if any(c.startswith(("observation.base.", "observation.ee.", HAND_PREFIX))
+           or (c.startswith("observation.camera.") and c.endswith((".pose", ".distortion"))) for c in names):  # fmt: skip
         raise ValueError(f"{relative}: already holds unified features (export from the source)")
     spans = _spans(source["episode_index"].to_numpy(), relative)
     frames = source["frame_index"].to_numpy()
@@ -239,6 +241,21 @@ def write_file(
     for columns in done.values():
         for name, value in columns.items():
             features.setdefault(name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32"))
+    kept = []
+    for name in [n for n in features if n in source.column_names]:
+        # a delivered column of the same name (TouchScale's, RoboCap's camera intrinsics): kept
+        # as delivered when the export's values equal it, else the file is refused
+        shape, dtype = features[name]
+        ours = np.concatenate([
+            done[n][name] if n in done else _empty(shape, dtype, b - a)
+            for n, (a, b) in spans.items()
+        ]).reshape(source.num_rows, -1).astype(np.float32)  # fmt: skip
+        theirs = _flat_column(source[name], source.num_rows).astype(np.float32)
+        if ours.shape != theirs.shape or not np.array_equal(ours, theirs, equal_nan=True):
+            diff = np.nanmax(np.abs(ours - theirs)) if ours.shape == theirs.shape else "shape"
+            raise ValueError(f"{relative}: delivered {name} differs from the export's ({diff})")
+        kept.append(name)
+        features.pop(name)
     table = source
     stats: dict[int, dict[str, object]] = {n: {} for n in spans}
     for name, (shape, dtype) in features.items():
@@ -259,6 +276,7 @@ def write_file(
     summary = {
         "file": relative,
         "pieces": pieces,
+        "kept_delivered": kept,
         "rows": table.num_rows,
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
@@ -330,6 +348,13 @@ def _write_pieces(
                     "last_episode": int(episodes[last].as_py())})  # fmt: skip
     whole.unlink()
     return out
+
+
+def _flat_column(column: pa.ChunkedArray, rows: int) -> np.ndarray:
+    flat = column.combine_chunks()
+    while pa.types.is_fixed_size_list(flat.type) or pa.types.is_list(flat.type):
+        flat = flat.flatten()
+    return np.asarray(flat.to_numpy(zero_copy_only=False), np.float64).reshape(rows, -1)
 
 
 def same(a: pa.ChunkedArray | pa.Array, b: pa.ChunkedArray | pa.Array) -> bool:

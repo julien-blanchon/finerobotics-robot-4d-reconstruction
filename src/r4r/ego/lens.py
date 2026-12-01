@@ -7,7 +7,9 @@ OpenCV camera axes (x right, y down, z forward), pixel centres at integer coordi
 - `kb4`: the same with `s = θ = atan2(r, z)` and `ρ = θ(1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸)` (OpenCV
   fisheye, Kannala–Brandt, the spec's `fisheye`);
 - `double_sphere`: `p = f · (x, y) / (α d2 + (1 − α)(ξ d1 + z)) + c`, `d1 = ‖x‖`,
-  `d2 = ‖(x, y, ξ d1 + z)‖` (params `xi alpha`).
+  `d2 = ‖(x, y, ξ d1 + z)‖` (params `xi alpha`);
+- `radtan`: OpenCV's full plumb-bob, radial and tangential (params `k1 k2 p1 p2 k3`, OpenCV order);
+  a publisher form, fitted to the spec's `pinhole` (radial only).
 
 Every model is affine in `f, c` per axis, so a crop, resize, letterbox, anamorphic squeeze or stereo
 split of the delivered video changes `fx fy cx cy` only (`PixelMap`).
@@ -23,10 +25,10 @@ from typing import Literal
 
 import numpy as np
 
-type Model = Literal["pinhole", "kb4", "double_sphere"]
+type Model = Literal["pinhole", "kb4", "double_sphere", "radtan"]
 
 # Coefficients of each model after fx fy cx cy
-PARAMS: dict[Model, int] = {"pinhole": 3, "kb4": 4, "double_sphere": 2}
+PARAMS: dict[Model, int] = {"pinhole": 3, "kb4": 4, "double_sphere": 2, "radtan": 5}
 NEWTON_STEPS = 20
 MIN_DEPTH = 1e-9
 # Pixel step of the grid a lens fit samples (delivered pixels)
@@ -127,6 +129,10 @@ class Lens:
             w2 = (w1 + xi) / np.sqrt(2 * w1 * xi + xi * xi + 1)
             valid = (z > -w2 * d1) & (denom > MIN_DEPTH)
             mx, my = x / np.where(valid, denom, 1.0), y / np.where(valid, denom, 1.0)
+        elif self.model == "radtan":
+            valid = z > MIN_DEPTH
+            safe = np.where(valid, z, 1.0)
+            mx, my = _radtan(x / safe, y / safe, self.coeffs)
         else:
             r = np.hypot(x, y)
             if self.model == "pinhole":
@@ -156,6 +162,28 @@ class Lens:
             mz = (1 - alpha * alpha * r2) / (alpha * root + 1 - alpha)
             k = (mz * xi + np.sqrt(np.clip(mz * mz + (1 - xi * xi) * r2, 0, None))) / (mz * mz + r2)
             rays = np.stack([k * mx, k * my, k * mz - xi], -1)
+        elif self.model == "radtan":
+            x, y = mx.copy(), my.copy()
+            eps = 1e-7
+            for _ in range(NEWTON_STEPS):
+                dx, dy = _radtan(x, y, self.coeffs)
+                ax, ay = _radtan(x + eps, y, self.coeffs)
+                bx, by = _radtan(x, y + eps, self.coeffs)
+                j00, j10, j01, j11 = (
+                    (ax - dx) / eps,
+                    (ay - dy) / eps,
+                    (bx - dx) / eps,
+                    (by - dy) / eps,
+                )
+                det = j00 * j11 - j01 * j10
+                det = np.where(np.abs(det) > 1e-12, det, 1e-12)
+                ex, ey = dx - mx, dy - my
+                x, y = x - (j11 * ex - j01 * ey) / det, y - (j00 * ey - j10 * ex) / det
+            dx, dy = _radtan(x, y, self.coeffs)
+            # Converged, on the branch where the polynomial is still increasing (det > 0): past its
+            # fold (outside the calibrated field) a pixel has no ray
+            valid = (np.hypot(dx - mx, dy - my) < 1e-9) & (det > 0)
+            rays = np.stack([x, y, np.ones_like(x)], -1)
         else:
             s, valid = _invert_radial(rho, self.coeffs)
             if self.model == "pinhole":
@@ -184,6 +212,19 @@ class Lens:
             angles = np.degrees(np.arccos(np.clip(rays @ centre, -1, 1)))
             out[name] = float(angles.sum()) if valid.all() else float("nan")
         return out
+
+
+def _radtan(
+    x: np.ndarray, y: np.ndarray, coeffs: tuple[float, ...]
+) -> tuple[np.ndarray, np.ndarray]:
+    """OpenCV plumb-bob distortion of normalised coordinates (`k1 k2 p1 p2 k3`)."""
+    k1, k2, p1, p2, k3 = coeffs
+    r2 = x * x + y * y
+    radial = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    return (
+        x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x),
+        y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y,
+    )
 
 
 def _radial(s: np.ndarray, coeffs: tuple[float, ...]) -> np.ndarray:

@@ -53,6 +53,16 @@ class Hands:
     confidence: np.ndarray  # [T, 2], NaN where not valid
 
 
+def none(length: int) -> Hands:
+    """No hands over `length` frames (a source without hand tracking)."""
+    return Hands(
+        joints=np.full((length, 2, 21, 3), np.nan),
+        valid=np.zeros((length, 2), bool),
+        joint_valid=np.zeros((length, 2, 21), bool),
+        confidence=np.full((length, 2), np.nan),
+    )
+
+
 def to_openpose(joints: np.ndarray, source: str) -> tuple[np.ndarray, np.ndarray]:
     """Joints [..., J, 3] of a source set in OpenPose order [..., 21, 3], and which the source has."""
     index = np.array(MAPS[source])

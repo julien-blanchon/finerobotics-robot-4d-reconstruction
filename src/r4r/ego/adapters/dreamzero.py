@@ -7,6 +7,8 @@ each episode is an EgoVerse mecka clip (reports/g2.md):
   is the same and the clip is one frame shorter (mecka's last frame is dropped);
 - alignment: frame `i` here is mecka frame `i` (images checked: offset 0 has the smallest pixel
   difference, ±1 frame is 2–4× worse);
+- no twin (~2.6 % of clips: their uid is not in the finerobotics mecka root): the mecka K (constant
+  over all 41,610 mecka episodes, per-episode stats min = max) with hands NaN;
 - mecka (`finerobotics/egoverse` `datasets/mecka`): a constant pinhole in
   `observation.hand_pose.camera` `[fx fy cx cy W H]` (delivered 512×288, distortion 0); hands in
   the camera frame (OpenCV, metres) as `observation.hand_pose.<side>_<joint>` with only the wrist
@@ -40,6 +42,8 @@ MECKA = Root(
     revision="fa03c2d9eecec3d62976df88258a4de3a92f275e",
 )
 SIDES = ("left", "right")
+# Mecka's pinhole `fx fy cx cy` at 512×288: one value over the whole root (episode stats)
+MECKA_K = (201.28799438476562, 199.0399932861328, 255.6959991455078, 145.8000030517578)
 HAND_COLUMNS = (
     "observation.hand_pose.camera",
     "observation.hand_pose.camera_distortion",
@@ -107,13 +111,31 @@ def load(root: Root, episode: int) -> EgoEpisode:
     uids = set(rows["publisher.source_episode_uid"])
     assert len(uids) == 1, uids
     uid = uids.pop()
-    twin = mecka_by_uid()[uid]
-    twin_meta = episode_meta(MECKA, twin)
+    twin = mecka_by_uid().get(uid)
     length = len(rows)
-    assert list(twin_meta["tasks"]) == list(meta["tasks"]), (episode, twin)
-    assert int(twin_meta["length"]) == length + 1, (length, twin_meta["length"])
-    twin_rows = episode_rows(MECKA, twin, HAND_COLUMNS)
-    lens, joints, present, flags = mecka_lens_and_hands(twin_rows, length)
+    if twin is None:
+        lens = Lens(
+            model="pinhole",
+            fx=MECKA_K[0],
+            fy=MECKA_K[1],
+            cx=MECKA_K[2],
+            cy=MECKA_K[3],
+            coeffs=(0.0, 0.0, 0.0),
+            width=512,
+            height=288,
+        )
+        joints = np.full((length, 2, 21, 3), np.nan)
+        present = np.zeros((length, 2, 21), bool)
+        flags = np.zeros((length, 2), bool)
+        twin_note = "none: uid not in the mecka root (mecka constant K, no hands)"
+    else:
+        twin_meta = episode_meta(MECKA, twin)
+        assert list(twin_meta["tasks"]) == list(meta["tasks"]), (episode, twin)
+        assert int(twin_meta["length"]) == length + 1, (length, twin_meta["length"])
+        twin_rows = episode_rows(MECKA, twin, HAND_COLUMNS)
+        lens, joints, present, flags = mecka_lens_and_hands(twin_rows, length)
+        assert np.allclose(lens.vector[:4], MECKA_K), lens
+        twin_note = f"{MECKA.repo}@{MECKA.revision}/{MECKA.root} episode {twin}"
     height, width = info(root)["features"][f"observation.images.{KEY}"]["shape"][:2]
     assert (lens.width, lens.height) == (width, height), (lens, width, height)
     valid = hand_valid(flags, joints, present)
@@ -129,10 +151,9 @@ def load(root: Root, episode: int) -> EgoEpisode:
         hands=unify(joints, present, valid, None),
         hand_source="egoverse-mecka:observation.hand_pose (wrist + 5 tips), camera frame",
         notes={
-            "twin": f"{MECKA.repo}@{MECKA.revision}/{MECKA.root} episode {twin}",
+            "twin": twin_note,
             "uid": uid,
             "frame_offset": 0,
-            "length": [length, int(twin_meta["length"])],
             "valid_fraction": valid.mean(0).tolist(),
         },
     )

@@ -27,8 +27,6 @@ MAX_SPEED = 3.0  # m/s
 MAX_ACCEL = 30.0  # m/s²
 MAX_ANGULAR = 12.0  # rad/s
 JUMP = 0.25  # m in one frame
-# Share of an episode skipped at each end by the checks (never its first or last frame)
-INNER_MARGIN = 0.02
 # Focal scales tried by the rotation check
 FOCAL_SCALES = np.geomspace(0.4, 2.5, 161)
 # A detection is the same hand as a projection when their median joint distance is below this
@@ -38,17 +36,24 @@ HAND_COLOURS = ((255, 80, 80), (80, 160, 255))  # left red, right blue (RGB)
 DETECTION_COLOUR = (60, 255, 60)
 
 
-def inner_frames(length: int, count: int) -> list[int]:
-    """`count` frame indices spread over an episode, clear of its first and last frames.
+INNER_MARGIN, INNER_MARGIN_MIN = 0.02, 5
 
-    A margin of `INNER_MARGIN` of the episode (at least 2 frames) is skipped at each end, so
-    neither the first nor the last frame (nor their immediate neighbours) is ever used.
+
+def inner_frames(length: int, count: int) -> list[int]:
+    """`count` frame indices spread over an episode, away from its first and last frames.
+
+    A margin of 2 % of the episode (at least 5 frames, so a lag shift of a few frames never lands
+    on an end frame either) is kept at each end; very short episodes keep one frame.
     """
-    margin = max(2, round(INNER_MARGIN * length))
-    if length <= 2 * margin:
+    margin = max(INNER_MARGIN_MIN, round(INNER_MARGIN * length))
+    margin = min(margin, (length - 1) // 2)
+    if length < 3 or margin < 1:
         return []
-    last = length - 1 - margin
-    picks = np.linspace(margin, last, min(count, last - margin + 1)).round().astype(int)
+    picks = (
+        np.linspace(margin, length - 1 - margin, min(count, length - 2 * margin))
+        .round()
+        .astype(int)
+    )
     return sorted(set(picks.tolist()))
 
 

@@ -66,7 +66,12 @@ def adapter(family: str) -> Callable[[Root, int], EgoEpisode]:
     import importlib
 
     module = FAMILY_MODULES.get(family, family)
-    return importlib.import_module(f"r4r.ego.adapters.{module}").load
+    load = importlib.import_module(f"r4r.ego.adapters.{module}").load
+    if module == "touchscale":  # the upstream K cross-check (samples) reads upstream per episode
+        import functools
+
+        return functools.partial(load, check_upstream=False)
+    return load
 
 
 # -- 1. one data file ----------------------------------------------------------------------

@@ -49,11 +49,22 @@ POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
 MANO_SOURCE = "NTUYWANG103/ViDiHand@23cf80c2 ManoModel.joint2mano (r4r.ego.mano)"
 
 
+# ego_roots.json family -> adapter module (`r4r.ego.adapters.<module>`); others: the family's own name.
+# Adapters that need more than (root, episode) (human1m's self-calibrated roots `self_k`,
+# robocap's detector) take their defaults here.
+FAMILY_MODULES = {
+    "stera-10m": "stera", "human-1m-100k": "human1m", "openaoe-2000h": "openaoe",
+    "robocap-10k": "robocap", "hubego-100k": "hubego", "rekadaily-10k": "rekadaily",
+    "dreamzero-egoverse-360-pretrain": "dreamzero", "xperience-10m": "xperience",
+    "stereo-550": "stereo550",
+}  # fmt: skip
+
+
 def adapter(family: str) -> Callable[[Root, int], EgoEpisode]:
     """The family's adapter (`r4r.ego.adapters.<module>.load`)."""
     import importlib
 
-    module = {"stera-10m": "stera", "human-1m-100k": "human1m"}.get(family, family)
+    module = FAMILY_MODULES.get(family, family)
     return importlib.import_module(f"r4r.ego.adapters.{module}").load
 
 
@@ -114,8 +125,9 @@ def _empty(shape: tuple[int, ...], dtype: str, rows: int) -> np.ndarray:
     return np.full((rows, *shape), np.nan, np.float32)
 
 
-def _episode_columns(meta: dict) -> dict[str, object]:
-    """The `meta/episodes` `r4r/*` values of one converted episode."""
+def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -> dict[str, object]:
+    """The `meta/episodes` `r4r/*` values of one converted episode (a camera fixed in the scene,
+    link `world`: its pose in the episode frame, as output-spec.md says)."""
     out: dict[str, object] = {
         "r4r/error": None,
         "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
@@ -125,7 +137,10 @@ def _episode_columns(meta: dict) -> dict[str, object]:
     }
     for cam, c in meta["cameras"].items():
         link = c.get("link_from_camera")
-        if isinstance(link, list):
+        world = columns.get(f"observation.camera.{cam}.pose") if columns else None
+        if c.get("link") == "world" and world is not None and np.isfinite(world).all(1).any():
+            pose = world[np.isfinite(world).all(1)][0].astype(np.float64).tolist()
+        elif isinstance(link, list):
             pose = to_pose7(np.asarray(link, np.float64)).tolist()
         else:  # None (not rigid on the head) or per frame (the record says)
             pose = [math.nan] * 7
@@ -175,7 +190,7 @@ def convert_episode(
         if episode.length != count:
             raise ValueError(f"adapter gave {episode.length} frames, the file has {count}")
         columns, meta = convert(episode, mano)
-        return columns, _episode_columns(meta) | {"_meta": meta, "_s": time.time() - began}
+        return columns, _episode_columns(meta, columns) | {"_meta": meta, "_s": time.time() - began}
     except Exception as error:  # one episode must not stop its file: NaN, with why
         return None, {"r4r/error": f"{type(error).__name__}: {error}"[:300], "_s": time.time() - began}
 
@@ -267,7 +282,9 @@ def _shared(meta: dict) -> dict:
             c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
         },
         "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")},
-        "hands": {k: meta["hands"][k] for k in ("camera", "source")},
+        "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},
+        **({"body": {k: v for k, v in meta["body"].items() if k != "valid_fraction"}}
+           if "body" in meta else {}),
     }
 
 
@@ -371,6 +388,7 @@ def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict
             "units": "m",
             "hands": ["left", "right"],
             "source": hands.get("source"),
+            **({"qa": hands["qa"]} if hands.get("qa") else {}),
         }
         leaf = name[len(HAND_PREFIX) + 1 :]
         if leaf in ("joints", "joint_valid"):
@@ -386,7 +404,7 @@ def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict
             }
         return out
     if name.startswith("publisher.observation.body_unified"):
-        return {"frame": "episode", "units": "m"}
+        return {"frame": "episode", "units": "m"} | shared.get("body", {})
     del video
     return {}
 
@@ -530,7 +548,10 @@ def _calibration(calib: list[dict]) -> dict | None:
         "height": first["height"],
         "source": sorted({c["source"] for c in calib}),
         "fit_residual_px": max(float(c["fit_residual_px"]) for c in calib),
-    }
+    } | {k: v for k, v in first.items() if k not in STANDARD_CALIBRATION}
+
+
+STANDARD_CALIBRATION = ("model", "params", "width", "height", "source", "fit_residual_px")
 
 
 def commit() -> str:

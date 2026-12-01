@@ -110,7 +110,9 @@ def episode_stats(value: np.ndarray) -> dict[str, list]:
             **{f"q{round(q * 100):02d}": np.nanquantile(flat, q, 0) for q in QUANTILES},
         }
     out = {k: _nulls(v.reshape(shape) if tuple(shape) != (1,) else v) for k, v in found.items()}
-    out["count"] = [int(np.isfinite(flat).all(1).sum())]
+    # frames with a value (any component finite): a hand the source never has (HRDexDB's left)
+    # is NaN in its components only, and the root's statistics weigh each component apart
+    out["count"] = [int(np.isfinite(flat).any(1).sum())]
     return out
 
 
@@ -386,10 +388,12 @@ def part_name(relative: str) -> str:
 
 class _Stats:
     """Root statistics from the episodes' (count-weighted mean and pooled variance, min, max,
-    count-weighted quantiles: LeRobot's aggregation, as `r4r.export._Stats`)."""
+    count-weighted quantiles: LeRobot's aggregation, as `r4r.export._Stats`), per component: a
+    component NaN in an episode leaves that episode out of that component only."""
 
     def __init__(self) -> None:
         self.count = 0.0
+        self.weights: np.ndarray | float = 0.0
         self.sums: dict[str, np.ndarray] = {}
         self.low: np.ndarray | None = None
         self.high: np.ndarray | None = None
@@ -398,31 +402,36 @@ class _Stats:
         count = float((stats.get("count") or [0])[0])
         if count <= 0:
             return
-        mean = np.asarray(stats["mean"], np.float64)
-        std = np.asarray(stats["std"], np.float64)
-        if not (np.isfinite(mean).all() and np.isfinite(std).all()):
+        mean = np.array(stats["mean"], np.float64)
+        std = np.array(stats["std"], np.float64)
+        ok = np.isfinite(mean) & np.isfinite(std)
+        if not ok.any():
             return
+        w = np.where(ok, count, 0.0)
         self.count += count
-        add = {"mean": mean * count, "square": (std**2 + mean**2) * count}
+        self.weights = self.weights + w
+        add = {"mean": mean, "square": std**2 + mean**2}
         for q in QUANTILES:
             key = f"q{round(q * 100):02d}"
-            add[key] = np.asarray(stats[key], np.float64) * count
+            add[key] = np.array(stats[key], np.float64)
         for k, v in add.items():
-            self.sums[k] = self.sums.get(k, 0.0) + v
-        low, high = np.asarray(stats["min"], np.float64), np.asarray(stats["max"], np.float64)
+            self.sums[k] = self.sums.get(k, 0.0) + np.where(ok & np.isfinite(v), v * w, 0.0)
+        low, high = np.array(stats["min"], np.float64), np.array(stats["max"], np.float64)
         self.low = low if self.low is None else np.fmin(self.low, low)
         self.high = high if self.high is None else np.fmax(self.high, high)
 
     def result(self) -> dict[str, list] | None:
         if not self.count:
             return None
-        mean = self.sums["mean"] / self.count
-        std = np.sqrt(np.maximum(self.sums["square"] / self.count - mean**2, 0.0))
-        out = {"min": self.low, "max": self.high, "mean": mean, "std": std}
-        for q in QUANTILES:
-            key = f"q{round(q * 100):02d}"
-            out[key] = self.sums[key] / self.count
-        result = {k: _nulls(np.asarray(v)) for k, v in out.items()}
+        with np.errstate(invalid="ignore", divide="ignore"):
+            w = np.where(np.asarray(self.weights) > 0, self.weights, np.nan)
+            mean = self.sums["mean"] / w
+            std = np.sqrt(np.maximum(self.sums["square"] / w - mean**2, 0.0))
+            out = {"min": self.low, "max": self.high, "mean": mean, "std": std}
+            for q in QUANTILES:
+                key = f"q{round(q * 100):02d}"
+                out[key] = self.sums[key] / w
+        result = {k: _nulls(np.asarray(v, np.float64)) for k, v in out.items()}
         result["count"] = [int(self.count)]
         return result
 

@@ -32,14 +32,26 @@ JUMP = 0.25  # m in one frame
 MATCH_FRACTION = 0.2
 HAND_COLOURS = ((255, 80, 80), (80, 160, 255))  # left red, right blue (RGB)
 DETECTION_COLOUR = (60, 255, 60)
+# Frames kept away from an episode's ends by inner_frames
+EDGE_MARGIN = 8
 
 
-def inner_frames(length: int, count: int) -> list[int]:
-    """`count` frame indices spread over an episode, never its first or last frame."""
+def inner_frames(length: int, count: int, margin: int = EDGE_MARGIN) -> list[int]:
+    """`count` frame indices spread over an episode, `margin` frames away from its ends.
+
+    Never the first or last frame; the margin also keeps lag-shifted frames (`fit_lag`, ±6) inside.
+    Short episodes fall back to a one-frame margin.
+    """
     if length < 3:
         return []
-    picks = np.linspace(1, length - 2, min(count, length - 2)).round().astype(int)
+    m = margin if length > 2 * margin + 2 else 1
+    picks = np.linspace(m, length - 1 - m, min(count, length - 2 * m)).round().astype(int)
     return sorted(set(picks.tolist()))
+
+
+def inner(frames: np.ndarray, length: int) -> np.ndarray:
+    """Frame indices clipped to the episode's inside (never the first or last frame)."""
+    return np.clip(frames, 1, max(length - 2, 1))
 
 
 def project_hands(lens: Lens, joints: np.ndarray) -> np.ndarray:
@@ -181,7 +193,7 @@ def fit_lag(
     base = np.stack(
         [match_errors(p, d, width) for p, d in zip(project_at(frames), detections, strict=True)]
     )
-    keep = np.isfinite(base).all(-1)
+    keep = np.isfinite(base).any(-1)  # a hand matched at offset 0 (partial joint sets allowed)
     medians = []
     for k in offsets:
         errors = np.stack(
@@ -192,6 +204,8 @@ def fit_lag(
         )
         medians.append(float(np.nanmedian(errors[keep])) if keep.any() else float("nan"))
     values = np.array(medians)
+    if not np.isfinite(values).any():
+        return LagFit(tuple(offsets), tuple(medians), 0, False)
     best = int(np.nanargmin(values))
     zero = list(offsets).index(0)
     if offsets[best] == 0:

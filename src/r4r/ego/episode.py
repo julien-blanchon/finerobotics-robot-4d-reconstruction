@@ -26,6 +26,7 @@ SPEC_MODEL: dict[lenses.Model, lenses.Model] = {
     "pinhole": "pinhole",
     "kb4": "kb4",
     "double_sphere": "kb4",
+    "radtan": "pinhole",
 }
 
 
@@ -36,7 +37,11 @@ class Camera:
     key: str
     lens: lenses.Lens
     source: str  # recorded | upstream | spec | self | estimated
-    head_from_camera: np.ndarray | None  # 4×4; None: not rigid on the head (a wrist camera)
+    # 4×4 (or [T, 4, 4] when the source tracks it per frame); None: not rigid on the head (a wrist camera)
+    head_from_camera: np.ndarray | None
+    # 4×4 in the source world for a camera fixed in the scene (an exo rig camera); then
+    # `head_from_camera` is None and its pose is constant in the episode frame
+    world_from_camera: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -92,7 +97,9 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
         intrinsics, distortion = spec_lens.spec()
         columns[f"observation.camera.{camera.key}.intrinsics"] = np.tile(intrinsics, (t, 1))
         columns[f"observation.camera.{camera.key}.distortion"] = np.tile(distortion, (t, 1))
-        if camera.head_from_camera is None:
+        if camera.world_from_camera is not None:
+            pose = np.tile(to_pose7(world_to_episode @ camera.world_from_camera), (t, 1))
+        elif camera.head_from_camera is None:
             pose = np.full((t, 7), np.nan)
         else:
             pose = to_pose7(episode_from_head @ camera.head_from_camera)
@@ -107,10 +114,16 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
                 "source": camera.source,
                 "fit_residual_px": residual,
             },
-            "link": "head" if camera.head_from_camera is not None else None,
+            "link": "head"
+            if camera.head_from_camera is not None
+            else ("world" if camera.world_from_camera is not None else None),
             "link_from_camera": None
             if camera.head_from_camera is None
-            else camera.head_from_camera.tolist(),
+            else (
+                camera.head_from_camera.tolist()
+                if camera.head_from_camera.ndim == 2
+                else "per frame"
+            ),
             "fov_deg": spec_lens.fov_deg(),
         }
 

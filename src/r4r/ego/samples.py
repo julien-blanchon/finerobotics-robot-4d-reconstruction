@@ -19,7 +19,18 @@ import pyarrow.parquet as pq
 import torch
 
 from r4r.ego import source, verify
-from r4r.ego.adapters import holoassist, human1m, stera
+from r4r.ego.adapters import (
+    axis,
+    captaincook4d,
+    egoverse,
+    holoassist,
+    hrdexdb,
+    human1m,
+    stera,
+    stereo550,
+    touchscale,
+    xperience,
+)
 from r4r.ego.episode import EgoEpisode, convert
 from r4r.ego.frames import apply, from_pose7, invert
 from r4r.ego.mano import ManoModel
@@ -83,6 +94,71 @@ SAMPLES: dict[str, tuple[Adapter, list[tuple[source.Root, int]]]] = {
         ],
     ),
 }
+_EGOVERSE = "finerobotics/egoverse"
+SAMPLES |= {
+    "egoverse": (
+        egoverse.load,
+        [  # aria device: 300, 19675; "scale" device: 5000, 12000, 18000; mecka spread
+            *(
+                (source.Root(repo=_EGOVERSE, root="datasets/aria"), e)
+                for e in (300, 5_000, 12_000, 18_000, 19_675)
+            ),
+            *(
+                (source.Root(repo=_EGOVERSE, root="datasets/mecka"), e)
+                for e in (10, 10_000, 20_000, 30_000, 41_000)
+            ),
+        ],
+    ),
+    "xperience-10m": (
+        xperience.load,
+        [
+            (source.Root(repo="finerobotics/xperience-10m", root="datasets/xperience-10m"), e)
+            for e in (9, 8_000, 17_000, 30_000, 42_000)
+        ],
+    ),
+    "hrdexdb": (
+        hrdexdb.load,
+        [
+            (source.Root(repo="finerobotics/hrdexdb", root="datasets/human"), e)
+            for e in (0, 200, 400, 600, 800)
+        ],
+    ),
+    "stereo-550": (
+        stereo550.load,
+        [
+            (source.Root(repo="finerobotics/stereo-550", root="datasets/stereo-550"), e)
+            for e in (0, 50_000, 100_000, 150_000, 208_000)
+        ],
+    ),
+    "touchscale": (
+        touchscale.load,
+        [
+            (source.Root(repo="finerobotics/touchscale", root="datasets/touchscale"), e)
+            for e in (0, 4_000, 8_000, 12_000, 15_300)
+        ],
+    ),
+    "captaincook4d": (
+        captaincook4d.load,
+        [
+            (
+                source.Root(
+                    repo="finerobotics/captaincook4d",
+                    root="datasets/human-egocentric--hololens_sync_pv_video",
+                    revision="1cfb1154d0b2b04b78eea6fc8b2fb1fa1afec4d3",
+                ),
+                e,
+            )
+            for e in (1, 73, 146, 229, 308)
+        ],
+    ),
+    "axis": (
+        axis.load,
+        [
+            (source.Root(repo="finerobotics/axis-v1", root="datasets/ego-human-native"), e)
+            for e in (2, 200, 400, 600, 850)
+        ],
+    ),
+}
 
 
 def _write_parquet(path: Path, episode: EgoEpisode, columns: dict[str, np.ndarray]) -> None:
@@ -117,7 +193,9 @@ def _verify(
     frames = np.array(verify.inner_frames(t, DETECTION_FRAMES))
     images = source.frames(root, episode.episode, main.key, frames.tolist())
     detections = [detector(image) for image in images]
-    lag = verify.fit_lag(lambda f: projected[np.clip(f, 0, t - 1)], frames, detections, width)
+    if not np.isfinite(projected[frames]).any():
+        return _verify_without_hands(root, episode, columns, frames, images, detections, overlays)
+    lag = verify.fit_lag(lambda f: projected[verify.inner(f, t)], frames, detections, width)
 
     errors, signed, points, pixels = [], [], [], []
     for f, d in zip(frames, detections, strict=True):
@@ -127,7 +205,7 @@ def _verify(
             signed.append(np.nanmedian(projected[f, side] - d[index[side]], 0))
             points.append(episode.hands.joints[f, side])
             pixels.append(d[index[side]])
-    shifted = projected[np.clip(frames + lag.best, 0, t - 1)]
+    shifted = projected[verify.inner(frames + lag.best, t)]
     errors_lag = [
         verify.match_errors(p, d, width) for p, d in zip(shifted, detections, strict=True)
     ]
@@ -147,6 +225,7 @@ def _verify(
             from_pose7(columns["observation.base.pose"].astype(np.float64)), episode.fps
         ),
         "intrinsics": {c.key: verify.intrinsics(c.lens) for c in episode.cameras},
+        "video_time": source.video_span(root, episode.episode, main.key),
     }
     if main.lens.model == "pinhole" and points:
         result["self_calibration"] = verify.self_calibrate(
@@ -169,21 +248,73 @@ def _verify(
         ],
     )
     for camera in episode.cameras[1:]:
-        if camera.head_from_camera is None:
+        if camera.head_from_camera is not None:
+            camera_from_main = invert(camera.head_from_camera)
+        elif camera.world_from_camera is not None:
+            camera_from_main = invert(camera.world_from_camera) @ episode.world_from_head
+        else:
             continue
         other = verify.project_hands(
-            camera.lens, apply(invert(camera.head_from_camera), episode.hands.joints)
+            camera.lens, apply(camera_from_main[..., None, :, :], episode.hands.joints)
         )
-        some = frames[picks[1:4]].tolist()
+        some = frames[picks].tolist()
         views = source.frames(root, episode.episode, camera.key, some)
+        found = [detector(v) for v in views]
+        result.setdefault("other_cameras", {})[camera.key] = verify_stats(
+            np.stack(
+                [verify.match_errors(other[f], d, width) for f, d in zip(some, found, strict=True)]
+            )
+        )
         verify.save(
             overlays / f"{name}__{camera.key}.png",
             [
-                verify.draw(v, other[f], None, f"{name} {camera.key} f{f}")
-                for v, f in zip(views, some, strict=True)
+                verify.draw(v, other[f], d, f"{name} {camera.key} f{f}")
+                for v, f, d in zip(views, some, found, strict=True)
             ],
         )
     return result
+
+
+def _verify_without_hands(
+    root: source.Root,
+    episode: EgoEpisode,
+    columns: dict[str, np.ndarray],
+    frames: np.ndarray,
+    images: list[np.ndarray],
+    detections: list[np.ndarray],
+    overlays: Path,
+) -> dict:
+    """Checks of an episode without projectable hands: trajectory, intrinsics, video time; overlays of inner frames."""
+    picks = np.linspace(0, len(frames) - 1, OVERLAY_FRAMES).round().astype(int)
+    name = f"{episode.dataset}__ep{episode.episode}"
+    empty = np.full((2, 21, 2), np.nan)
+    for camera in episode.cameras:
+        some = frames[picks].tolist()
+        views = (
+            [images[i] for i in picks]
+            if camera is episode.cameras[0]
+            else source.frames(root, episode.episode, camera.key, some)
+        )
+        dets = [detections[i] for i in picks] if camera is episode.cameras[0] else None
+        verify.save(
+            overlays / f"{name}__{camera.key}.png",
+            [
+                verify.draw(
+                    v, empty, None if dets is None else dets[j], f"{name} {camera.key} f{f}"
+                )
+                for j, (v, f) in enumerate(zip(views, some, strict=True))
+            ],
+        )
+    return {
+        "frames_checked": len(frames),
+        "hands_projected": 0,
+        "detections": int(sum(len(d) for d in detections)),
+        "trajectory": verify.trajectory(
+            from_pose7(columns["observation.base.pose"].astype(np.float64)), episode.fps
+        ),
+        "intrinsics": {c.key: verify.intrinsics(c.lens) for c in episode.cameras},
+        "video_time": source.video_span(root, episode.episode, episode.cameras[0].key),
+    }
 
 
 def verify_stats(errors: np.ndarray) -> dict[str, float]:

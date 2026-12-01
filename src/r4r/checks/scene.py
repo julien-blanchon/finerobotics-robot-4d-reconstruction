@@ -183,7 +183,13 @@ def scenes_from_shard(
     from r4r.output import LAYOUT_KEY
 
     table = pq.read_table(shard)
-    layout = json.loads(table.schema.metadata[LAYOUT_KEY])
+    raw = (table.schema.metadata or {}).get(LAYOUT_KEY)
+    if raw is None:  # a shard none of whose episodes was reconstructed (`write_shard`, no
+        # layout): no scene to check (robomind2 agilex-5b28 clip1, 2026-12-01: KeyError)
+        if table.num_rows:
+            print(f"{shard}: {table.num_rows} rows but no {LAYOUT_KEY.decode()}: not checked", flush=True)
+        return
+    layout = json.loads(raw)
     dataset = dataset or _dataset_of(shard)
     index = np.array(table.column("episode_index").to_pylist())
     for number in dict.fromkeys(index.tolist()):

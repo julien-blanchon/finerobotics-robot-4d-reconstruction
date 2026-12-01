@@ -67,7 +67,10 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
     """Per-frame spec columns (float32 arrays [T, ...]) and the episode's metadata."""
     t = episode.length
     head_ok = np.isfinite(episode.world_from_head).all((-1, -2))
-    meta: dict = {"dataset": episode.dataset, "episode": episode.episode, "notes": episode.notes}
+    notes = {
+        k: v for k, v in episode.notes.items() if not k.startswith("_")
+    }  # "_": arrays for checks
+    meta: dict = {"dataset": episode.dataset, "episode": episode.episode, "notes": notes}
     columns: dict[str, np.ndarray] = {}
 
     if head_ok.any():

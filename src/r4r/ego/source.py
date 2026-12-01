@@ -101,10 +101,9 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
     )
     wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
     if root.local is not None:  # a local copy: the file read once per process, episodes sliced
-        whole, spans = _local_table(name)
+        whole, spans = _local_table(name, None if wanted is None else tuple(wanted))
         start, stop = spans[episode]
         table = whole.slice(start, stop - start)
-        table = table if wanted is None else table.select(wanted)
     else:
         table = pq.read_table(
             name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
@@ -118,9 +117,9 @@ def _local_episodes(path: str) -> pa.Table:
     return pq.read_table(path, columns=names)
 
 
-@functools.lru_cache(maxsize=1)  # one file per process: 8 workers of a 32 GB job (egoverse aria OOM)
-def _local_table(path: str) -> tuple[pa.Table, dict[int, tuple[int, int]]]:
-    table = pq.read_table(path)
+@functools.lru_cache(maxsize=2)  # the adapter's columns of one file per process (egoverse aria OOM)
+def _local_table(path: str, columns: tuple[str, ...] | None) -> tuple[pa.Table, dict[int, tuple[int, int]]]:
+    table = pq.read_table(path, columns=None if columns is None else list(columns))
     order = table["episode_index"].to_numpy()
     cuts = np.flatnonzero(np.diff(order)) + 1
     starts, stops = [0, *cuts.tolist()], [*cuts.tolist(), len(order)]

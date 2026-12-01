@@ -138,6 +138,8 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
     link `world`: its pose in the episode frame, as output-spec.md says)."""
     out: dict[str, object] = {
         "r4r/error": None,
+        **({"r4r/hands/scale_factor": [float(x) for x in meta["notes"]["hand_scale_factor"]]}
+           if "hand_scale_factor" in meta.get("notes", {}) else {}),
         **({"r4r/hands/mano_fit_mm": float(meta["hands"]["mano_fit_mm"]["median"])}
            if columns and f"{HAND_PREFIX}.mano.valid" in columns else {}),
         "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
@@ -400,7 +402,8 @@ def _shared(meta: dict) -> dict:
         "cameras": {
             c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
         },
-        "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")},
+        "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
+        | ({"qa": meta["notes"]["base_qa"]} if meta.get("notes", {}).get("base_qa") else {}),
         "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},
         **({"body": {k: v for k, v in meta["body"].items() if k != "valid_fraction"}}
            if "body" in meta else {}),
@@ -493,6 +496,7 @@ def feature_info(
             "available": any(b["available"] for b in bases),
             "gravity_aligned": all(b["gravity_aligned"] for b in bases),
             "metric": all(b["metric"] for b in bases),
+            **({"qa": shared["base"]["qa"]} if shared.get("base", {}).get("qa") else {}),
         }
     if name.startswith("observation.camera."):
         cam = name.split(".")[2]

@@ -46,6 +46,8 @@ UPSTREAM = "HRDexDB/HRDexDB"
 # C2R.npy is identical in every upstream sequence that has one (both exo calibrations, checked
 # 2026-12-01): this one's stands in where a sequence lacks it
 REFERENCE_C2R = "human/apple/0"
+# kept raw (coordinator 2026-12-01): the publisher's hands reach the ego frame through these poses
+BASE_QA = "upstream per-frame ego poses jitter 4–8 mm/frame; the rig moves 4–9 cm per episode"
 SOURCE_SIZE = (2048, 1536)
 EGO = {"ego_left": "25452062", "ego_right": "25452066"}
 EXO = {"exo_0": "22641005", "exo_1": "22645021", "exo_2": "23173282", "exo_3": "23280594"}
@@ -185,6 +187,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "upstream_episode": str(meta["source/episode_id"]),
             "ego_right_baseline_m": np.percentile(baseline, [5, 50, 95]).tolist() if len(baseline) else None,
             "upstream_missing": cal["missing"],
+            "base_qa": BASE_QA,
             **({"C2R_from": REFERENCE_C2R} if "C2R.npy" in cal["missing"] else {}),
             "publisher_K_minus_upstream_px": float(
                 np.max(np.abs(publisher_lens.vector[:4] - cameras[0].lens.vector[:4]))

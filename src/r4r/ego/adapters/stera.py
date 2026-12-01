@@ -13,7 +13,10 @@
   session K they are ~15-20 % larger than WiLoR's own `keypoints_rgb_px` (the shape agrees to
   1-2 px after a per-hand scale): WiLoR's depth came from another focal. Each hand is moved
   rigidly to fit those 2D keypoints through K (`fit_translation`), which brings the error against
-  an independent detector (MediaPipe) from 12-16 px to 5-8 px at 512 px.
+  an independent detector (MediaPipe) from 12-16 px to 5-8 px at 512 px. WiLoR's hand sizes
+  are unreliable (wrist→middle tip 8.5–15.2 cm per episode, left and right differing by up to
+  4 cm): each hand is then scaled about the camera centre to the adult prior 18.5 cm
+  (`prior_scale`; projection unchanged; coordinator 2026-12-01).
 """
 
 from __future__ import annotations
@@ -110,6 +113,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
     keypoints = _keypoints(rows, width, height)
     refit = fit_translation(lens, joints, keypoints, valid)
     depth_ratio = refit[..., 0, 2][valid] / joints[..., 0, 2][valid]
+    refit, scale = prior_scale(refit, valid)
     stamps = rows["publisher.observation.camera_pose.source_timestamp_s"].to_numpy(float)
     return EgoEpisode(
         dataset="stera-10m",
@@ -121,7 +125,9 @@ def load(root: Root, episode: int) -> EgoEpisode:
         metric=True,
         cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
         hands=unify(refit, present, valid, confidence),
-        hand_source="publisher:wilor-openpose21-camera, translation refit to keypoints_rgb_px",
+        hand_source="publisher:wilor-openpose21-camera, translation refit to keypoints_rgb_px, "
+        "each hand scaled about the camera centre to the adult prior",
+        hand_qa={"metric_scale": METRIC_SCALE},
         keypoints_2d=keypoints,
         notes={
             "source_frame": "ARKit world y-up; camera link OpenGL, R_optical_to_link diag(1,-1,-1); rotation_matrix row-major camera→world",
@@ -130,11 +136,34 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "tracking_not_normal": float((state != TRACKING_NORMAL).mean()),
             "pose_dt_s": np.unique(np.round(np.diff(stamps), 3)).tolist()[:8],
             "hands_valid_flag_but_zero": float((flags & ~valid).mean()),
+            "hand_scale_factor": scale.tolist(),
             "hand_depth_ratio_refit": np.percentile(depth_ratio, [10, 50, 90]).tolist()
             if len(depth_ratio)
             else None,
         },
     )
+
+
+HAND_LENGTH_PRIOR_M = 0.185  # adult wrist -> middle fingertip (coordinator 2026-12-01)
+METRIC_SCALE = (
+    "prior (WiLoR monocular depth unreliable: 8.5–15.2 cm observed): each hand scaled about the "
+    "camera centre so its per-episode median wrist→middle-tip length is 18.5 cm (2D unchanged); "
+    "factors in meta/episodes r4r/hands/scale_factor"
+)
+
+
+def prior_scale(joints: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Hands [T, 2, 21, 3] (camera frame) each scaled about the camera centre so that the median
+    wrist→middle-tip length over its valid frames is `HAND_LENGTH_PRIOR_M`; the projection is
+    unchanged. Returns the joints and the factors [2] (NaN for a hand never valid)."""
+    out, factors = joints.copy(), np.full(2, np.nan)
+    for side in (0, 1):
+        length = np.linalg.norm(joints[valid[:, side], side, 12] - joints[valid[:, side], side, 0], axis=-1)
+        length = length[np.isfinite(length) & (length > 0)]
+        if len(length):
+            factors[side] = HAND_LENGTH_PRIOR_M / float(np.median(length))
+            out[:, side] *= factors[side]
+    return out, factors
 
 
 def _keypoints(rows: pd.DataFrame, width: int, height: int) -> np.ndarray:

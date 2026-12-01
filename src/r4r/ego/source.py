@@ -81,9 +81,13 @@ def episode_meta(root: Root, episode: int) -> pd.Series:
     """The episodes-table row of `episode`."""
     for name, first, last in _episode_files(root):
         if first <= episode <= last:
-            table = pq.read_table(
-                name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
-            )
+            if root.local is not None:  # a local copy: the file (bar `stats/*`) read once per process
+                whole = _local_episodes(name)
+                table = whole.filter(pc.equal(whole["episode_index"], episode))
+            else:
+                table = pq.read_table(
+                    name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+                )
             return table.to_pandas().iloc[0]
     message = f"episode {episode} not in {root}"
     raise KeyError(message)
@@ -105,6 +109,12 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
             name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
         )
     return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
+
+
+@functools.lru_cache(maxsize=4)
+def _local_episodes(path: str) -> pa.Table:
+    names = [n for n in pq.read_schema(path).names if not n.startswith("stats/")]
+    return pq.read_table(path, columns=names)
 
 
 @functools.lru_cache(maxsize=2)

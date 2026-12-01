@@ -128,3 +128,18 @@ looking straight down still has a heading.
 | Human-1M 22310db8 (stereo, stereo-wrist, -b) | double sphere per episode (`source/camera_intrinsics`, 1920×1200 head, 1280×960 wrist) → KB4 fit, ≤ 0.01 px | `camera_position/rotation`, OpenCV camera→world, `xyzw`, z-up; right eye = `T_main_left_main_right` (left_from_right); wrist cameras no pose | `hand_*_cam` MediaPipe 21, main-left camera; valid = mask == 1 and not all zero | 2–6 px median vs MediaPipe, lag 0 |
 | Stera-10M | upstream session `rgb_K` (1280×720), no distortion | `rotation_matrix` row-major, camera link OpenGL → ARKit y-up world (fingertips on the session mesh: 3–4 cm) | WiLoR `joints_camera_m`, translation refit to WiLoR's own 2D (its depth used another focal: hands 15–20 % too close) | 5–10 px median vs MediaPipe, lag 0 |
 | HoloAssist | `observation.hand_pose.camera` (delivered px), pinhole | `camera_pose`, body FLU → z-up world | OpenXR 26 world joints → camera | 11–17 px median (one episode 27 px), lag 0 **after** the video-time fix: the video spans the rows' source interval uniformly, not row by row (ep 0: 406 s of source in 331 s of video, the 10–30 px "offset") |
+
+## Publishing (`jupiter/hf/ego_export.py`, `r4r.ego.export`)
+
+The features go into the existing root in place, on HF Jobs (CPU, `cpu-upgrade`): each data
+file gains the per-frame columns (same rows and order; delivered columns unchanged; fixed-size
+lists, float32, bool for `valid`, `joint_valid`, `mano.valid`), `meta/episodes` gains
+`stats/<feature>/*` and `r4r/source_episode_index`, `r4r/error` (an episode whose adapter fails is
+NaN with the reason), `r4r/camera/<cam>/{source,link,link_from_camera,fit_residual_px}`,
+`r4r/base/tracked_fraction`, `r4r/hands/{valid_fraction,mano_fit_mm}`, `r4r/record` (the episode's
+conversion metadata as JSON); `meta/info.json` the features with their info blocks, the video
+features' `camera.*` keys (`camera.calibration` with the publisher model; replaced delivered keys
+kept in `r4r_ego.replaced_video_info`) and an `r4r_ego` provenance block; `meta/stats.json` the new
+features. Videos are never read or written. The push pins main (refused when a file it writes
+changed since), names each commit's parent and leaves a rollback branch `pre-ego` at the pin.
+MANO_RIGHT.pkl is downloaded by each job from the Hub (ViDiHand2's source), never uploaded.

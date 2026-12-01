@@ -346,13 +346,12 @@ def _write_pieces(
     out = []
     for k, group in enumerate(groups):
         path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
-        piece = handle.read_row_groups(group)
         with pq.ParquetWriter(dest / path, table.schema, compression="zstd") as writer:
             for i in group:
                 start, stop = spans[i]
                 writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
         first, last = spans[group[0]][0], spans[group[-1]][1] - 1
-        out.append({"path": path, "rows": piece.num_rows, "bytes": (dest / path).stat().st_size,
+        out.append({"path": path, "rows": sum(meta.row_group(i).num_rows for i in group), "bytes": (dest / path).stat().st_size,
                     "first_episode": int(episodes[first].as_py()),
                     "last_episode": int(episodes[last].as_py())})  # fmt: skip
     whole.unlink()

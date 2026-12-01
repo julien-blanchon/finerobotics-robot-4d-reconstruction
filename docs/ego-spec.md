@@ -80,7 +80,7 @@ DIP, tip; middle; ring; pinky).
 | `joint_valid` | [2, 21] | per joint (a joint the source lacks, e.g. Aria's thumb CMC, is false) |
 | `confidence` | [2] | publisher score if any, else 1.0 where valid |
 | `wrist_pose` | [2, 7] | wrist position + palm frame orientation (below) |
-| `mano.global_orient` | [2, 3] | axis-angle |
+| `mano.global_orient` | [2, 3] | axis-angle (samples only: not in the published export, see below) |
 | `mano.hand_pose` | [2, 45] | axis-angle, MANO mean pose included |
 | `mano.betas` | [2, 10] | shape |
 | `mano.transl` | [2, 3] | smplx translation |
@@ -94,13 +94,17 @@ back of the hand, (pinky MCP − wrist) × (index MCP − wrist) for the right h
 the MANO-fitted samples (Stera, HoloAssist, Human-1M) it is a fixed rotation of MANO's root frame
 for each hand (mean |axis dot| ≥ 0.99, left against the mirrored model).
 
-**MANO not fitted in the first export** (user decision 2026-12-01: the fit is ~99 % of the
-compute, about $8 per 1,000 h on CPU): `mano.*` NaN, `mano.valid` false, the feature info says
-"not fitted (planned: batched fit / ViDiHand2 pass)". When fitted, MANO is fitted to the joints with ViDiHand2's `ManoModel.joint2mano` (NTUYWANG103/ViDiHand
-@23cf80c2; left hand as its mirrored right model), so a later ViDiHand2 pass (`observation.hand.*`,
-same shapes) compares element by element. Feature info records the source format, the joint
-mapping and the MANO convention. Mapping tables: `reports/vidihand2.md` (to move here once each is
-checked on overlays).
+**Parametric layer: SOMA-X, later** (user decisions 2026-12-01). The published export has no
+parametric hand columns: the `mano.*` rows above are not written (the core can still fit MANO
+for the samples; the fit was ~99 % of the export's compute). A separate batched fitter adds
+`publisher.observation.hand_unified.somax.*` in a second pass, next to the columns above.
+
+**One layout for every hand source.** A future ViDiHand2 pass publishes `observation.hands.*` with
+exactly the names, shapes, dtypes and conventions of `publisher.observation.hand_unified.*`
+(`joints` [2, 21, 3], `valid` [2], `joint_valid` [2, 21], `confidence` [2], `wrist_pose` [2, 7]
+with the palm frame, then `somax.*`), in the frame of the camera its feature info names; the
+viewer reads either prefix with one code path, and the two compare element by element.
+Mapping tables: `reports/vidihand2.md`.
 
 ## Hands as end effectors
 

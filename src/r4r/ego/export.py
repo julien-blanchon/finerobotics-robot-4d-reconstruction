@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from r4r.ego.episode import HAND_PREFIX, convert
@@ -130,9 +131,10 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
     link `world`: its pose in the episode frame, as output-spec.md says)."""
     out: dict[str, object] = {
         "r4r/error": None,
+        **({"r4r/hands/mano_fit_mm": float(meta["hands"]["mano_fit_mm"]["median"])}
+           if columns and f"{HAND_PREFIX}.mano.valid" in columns else {}),
         "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
         "r4r/hands/valid_fraction": [float(x) for x in meta["hands"]["valid_fraction"]],
-        "r4r/hands/mano_fit_mm": float(meta["hands"]["mano_fit_mm"]["median"]),
         "r4r/record": json.dumps(meta, default=_json, allow_nan=True),
     }
     for cam, c in meta["cameras"].items():
@@ -190,6 +192,8 @@ def convert_episode(
         if episode.length != count:
             raise ValueError(f"adapter gave {episode.length} frames, the file has {count}")
         columns, meta = convert(episode, mano)
+        if mano is None:  # not fitted: no MANO columns (the parametric layer comes later, SOMA-X)
+            columns = {k: v for k, v in columns.items() if not k.startswith(f"{HAND_PREFIX}.mano.")}
         return columns, _episode_columns(meta, columns) | {"_meta": meta, "_s": time.time() - began}
     except Exception as error:  # one episode must not stop its file: NaN, with why
         return None, {"r4r/error": f"{type(error).__name__}: {error}"[:300], "_s": time.time() - began}
@@ -326,13 +330,35 @@ def _write_pieces(
     return out
 
 
+def same(a: pa.ChunkedArray | pa.Array, b: pa.ChunkedArray | pa.Array) -> bool:
+    """Equal values, nulls and types, NaN equal to NaN (Arrow's `equals` says NaN != NaN)."""
+    if a.type != b.type or len(a) != len(b):
+        return False
+    if a.equals(b):
+        return True
+    x = a.combine_chunks() if isinstance(a, pa.ChunkedArray) else a
+    y = b.combine_chunks() if isinstance(b, pa.ChunkedArray) else b
+    while pa.types.is_list(x.type) or pa.types.is_fixed_size_list(x.type) or pa.types.is_large_list(x.type):
+        if x.null_count != y.null_count or not x.is_null().equals(y.is_null()):
+            return False
+        if not pa.types.is_fixed_size_list(x.type) and not pc.list_value_length(x).equals(pc.list_value_length(y)):
+            return False
+        x, y = x.flatten(), y.flatten()
+    if not x.is_null().equals(y.is_null()):
+        return False
+    if pa.types.is_floating(x.type):
+        u, v = x.to_numpy(zero_copy_only=False), y.to_numpy(zero_copy_only=False)
+        return bool(np.array_equal(u.view(np.uint8), v.view(np.uint8)) or np.array_equal(u, v, equal_nan=True))
+    return x.equals(y)
+
+
 def _check_delivered(source: pa.Table, pieces: list[Path], relative: str) -> None:
     """The written pieces hold the delivered file's rows and every delivered column unchanged."""
     written = pa.concat_tables([pq.read_table(p, columns=source.column_names) for p in pieces])
     if written.num_rows != source.num_rows:
         raise ValueError(f"{relative}: {written.num_rows} rows written of {source.num_rows}")
     for name in source.column_names:
-        if not written[name].equals(source[name]) or written.schema.field(name).type != source.schema.field(name).type:
+        if not same(written[name], source[name]):
             raise ValueError(f"{relative}: delivered column {name} changed")
 
 
@@ -445,6 +471,7 @@ def feature_info(
         return out
     if name.startswith(HAND_PREFIX):
         out = {
+            "layout": "shared with observation.hands.* (ViDiHand2, planned); somax.* planned (docs/ego-spec.md)",
             "frame": "camera",
             "camera": hands.get("camera"),
             "axes": "opencv",

@@ -67,6 +67,8 @@ def adapter(family: str) -> Callable[[Root, int], EgoEpisode]:
 
     module = FAMILY_MODULES.get(family, family)
     load = importlib.import_module(f"r4r.ego.adapters.{module}").load
+    if module == "robocap":  # the published K only: self-calibrating the rest (~4 %) is a later pass
+        return importlib.import_module("r4r.ego.adapters.robocap").load_published
     if module == "touchscale":  # the upstream K cross-check (samples) reads upstream per episode
         import functools
 

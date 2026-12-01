@@ -77,8 +77,9 @@ class EgoEpisode:
         return len(self.world_from_head)
 
 
-def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray], dict]:
-    """Per-frame spec columns (float32 arrays [T, ...]) and the episode's metadata."""
+def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.ndarray], dict]:
+    """Per-frame spec columns (float32 arrays [T, ...]) and the episode's metadata (`mano` None:
+    the MANO columns NaN, not fitted; `hands.fit_mano`)."""
     t = episode.length
     head_ok = np.isfinite(episode.world_from_head).all((-1, -2))
     notes = {

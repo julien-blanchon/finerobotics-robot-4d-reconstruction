@@ -79,14 +79,24 @@ DIP, tip; middle; ring; pinky).
 | `valid` | [2] | hand present and tracked (publisher flag and not all-zero) |
 | `joint_valid` | [2, 21] | per joint (a joint the source lacks, e.g. Aria's thumb CMC, is false) |
 | `confidence` | [2] | publisher score if any, else 1.0 where valid |
-| `wrist_pose` | [2, 7] | wrist position + MANO root orientation |
+| `wrist_pose` | [2, 7] | wrist position + palm frame orientation (below) |
 | `mano.global_orient` | [2, 3] | axis-angle |
 | `mano.hand_pose` | [2, 45] | axis-angle, MANO mean pose included |
 | `mano.betas` | [2, 10] | shape |
 | `mano.transl` | [2, 3] | smplx translation |
 | `mano.valid` | [2] | fit converged |
 
-MANO is fitted to the joints with ViDiHand2's `ManoModel.joint2mano` (NTUYWANG103/ViDiHand
+**Palm frame** (`wrist_pose`, `observation.ee.<hand>.pose`; user decision 2026-12-01, so it
+needs no MANO fit): origin the wrist joint; x toward the middle MCP; z the palm normal toward the
+back of the hand, (pinky MCP − wrist) × (index MCP − wrist) for the right hand and the mirrored
+(index MCP − wrist) × (pinky MCP − wrist) for the left, made orthogonal to x; y = z × x
+(right-handed for both hands). NaN unless the wrist, index, middle and pinky MCP are valid. On
+the MANO-fitted samples (Stera, HoloAssist, Human-1M) it is a fixed rotation of MANO's root frame
+for each hand (mean |axis dot| ≥ 0.99, left against the mirrored model).
+
+**MANO not fitted in the first export** (user decision 2026-12-01: the fit is ~99 % of the
+compute, about $8 per 1,000 h on CPU): `mano.*` NaN, `mano.valid` false, the feature info says
+"not fitted (planned: batched fit / ViDiHand2 pass)". When fitted, MANO is fitted to the joints with ViDiHand2's `ManoModel.joint2mano` (NTUYWANG103/ViDiHand
 @23cf80c2; left hand as its mirrored right model), so a later ViDiHand2 pass (`observation.hand.*`,
 same shapes) compares element by element. Feature info records the source format, the joint
 mapping and the MANO convention. Mapping tables: `reports/vidihand2.md` (to move here once each is
@@ -159,6 +169,10 @@ NaN with the reason), `r4r/camera/<cam>/{source,link,link_from_camera,fit_residu
 conversion metadata as JSON); `meta/info.json` the features with their info blocks, the video
 features' `camera.*` keys (`camera.calibration` with the publisher model; replaced delivered keys
 kept in `r4r_ego.replaced_video_info`) and an `r4r_ego` provenance block; `meta/stats.json` the new
-features. Videos are never read or written. The push pins main (refused when a file it writes
-changed since), names each commit's parent and leaves a rollback branch `pre-ego` at the pin.
+features. Data files over the root's `data_files_size_in_mb` are cut at episode boundaries and
+renumbered in episode order (`meta/episodes` `data/chunk_index`, `data/file_index` follow; the
+delivered files no longer named are deleted). Videos are never read or written. The push pins main (refused when a file it writes
+changed since), names each commit's parent and leaves a rollback branch `pre-ego` at the first
+root's pin (a later root of the same repo is pushed only when `pre-ego` still holds its files as
+pinned).
 MANO_RIGHT.pkl is downloaded by each job from the Hub (ViDiHand2's source), never uploaded.

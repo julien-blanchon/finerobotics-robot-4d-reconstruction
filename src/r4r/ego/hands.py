@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from r4r.ego.frames import apply, from_pose7, matrix_to_quat, rotvec_to_matrix, to_pose7
+from r4r.ego.frames import apply, from_pose7, matrix_to_quat, to_pose7
 
 if TYPE_CHECKING:
     from r4r.ego.lens import Lens
@@ -106,11 +106,22 @@ def unify(
     )
 
 
-def fit_mano(model: ManoModel, hands: Hands) -> tuple[dict[str, np.ndarray], np.ndarray]:
+MANO_NOT_FITTED = "not fitted (planned: batched fit / ViDiHand2 pass)"
+
+
+def fit_mano(model: ManoModel | None, hands: Hands) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """ViDiHand2's MANO fit of the unified hands, and its per-hand joint error [T, 2] (mm, valid joints).
 
     Joints go to MANO order for the fit and the fitted joints come back to OpenPose order.
+    `model` None: not fitted (user decision 2026-12-01, the fit is ~99 % of the export's compute):
+    every parameter NaN, `valid` false.
     """
+    if model is None:
+        t = len(hands.joints)
+        nan = lambda *shape: np.full((t, 2, *shape), np.nan)  # noqa: E731
+        fitted = {"global_orient": nan(3), "hand_pose": nan(45), "betas": nan(10),
+                  "transl": nan(3), "valid": np.zeros((t, 2), bool)}  # fmt: skip
+        return fitted, np.full((t, 2), np.nan)
     mano_order = from_openpose(np.nan_to_num(hands.joints), "mano")
     mask = from_openpose(hands.joint_valid[..., None].astype(float), "mano")[..., 0] > 0
     fitted = model.joint2mano(np.where(mask[..., None], mano_order, np.nan), hands.valid, mask)
@@ -121,12 +132,47 @@ def fit_mano(model: ManoModel, hands: Hands) -> tuple[dict[str, np.ndarray], np.
     return fitted, np.where(fitted["valid"], error, np.nan)
 
 
-def wrist_pose(hands: Hands, mano: dict[str, np.ndarray]) -> np.ndarray:
-    """`[x y z qx qy qz qw]` [T, 2, 7] in the camera frame: the wrist joint and MANO's root orientation."""
-    ok = mano["valid"] & hands.joint_valid[..., 0]
-    rotation = rotvec_to_matrix(np.nan_to_num(mano["global_orient"]))
-    pose = np.concatenate([hands.joints[..., 0, :], matrix_to_quat(rotation)], -1)
-    return np.where(ok[..., None], pose, np.nan)
+# Palm frame joints (OpenPose order)
+WRIST, INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 0, 5, 9, 17
+WRIST_FRAME = (
+    "palm frame: origin the wrist joint; x toward the middle MCP; z the palm normal toward the "
+    "back of the hand (right hand: (pinky MCP - wrist) x (index MCP - wrist); left hand mirrored: "
+    "(index MCP - wrist) x (pinky MCP - wrist)), made orthogonal to x; y = z x x (right-handed, "
+    "both hands); NaN unless wrist, index, middle and pinky MCP are valid"
+)
+
+
+def palm_rotation(joints: np.ndarray, side: int) -> np.ndarray:
+    """Rotation matrices [..., 3, 3] (columns x y z) of the palm frame (`WRIST_FRAME`) of hand
+    `side` (0 left, 1 right) from its joints [..., 21, 3]; NaN where degenerate."""
+    wrist = joints[..., WRIST, :]
+    x = joints[..., MIDDLE_MCP, :] - wrist
+    index, pinky = joints[..., INDEX_MCP, :] - wrist, joints[..., PINKY_MCP, :] - wrist
+    z = np.cross(pinky, index) if side == 1 else np.cross(index, pinky)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = x / np.linalg.norm(x, axis=-1, keepdims=True)
+        z = z - (z * x).sum(-1, keepdims=True) * x
+        z = z / np.linalg.norm(z, axis=-1, keepdims=True)
+    y = np.cross(z, x)
+    return np.stack([x, y, z], -1)
+
+
+def wrist_pose(hands: Hands, mano: dict[str, np.ndarray] | None = None) -> np.ndarray:
+    """`[x y z qx qy qz qw]` [T, 2, 7] in the camera frame: the wrist joint and the palm frame's
+    orientation (`WRIST_FRAME`, user decision 2026-12-01: not MANO's root orientation, so it
+    does not need the MANO fit). `mano` is unused (kept for callers)."""
+    del mano
+    out = np.full((*hands.joints.shape[:2], 7), np.nan)
+    need = list((WRIST, INDEX_MCP, MIDDLE_MCP, PINKY_MCP))
+    for side in (0, 1):
+        joints = hands.joints[:, side]
+        ok = hands.valid[:, side] & hands.joint_valid[:, side][:, need].all(-1)
+        rotation = palm_rotation(np.where(ok[:, None, None], joints, 0.0), side)
+        ok &= np.isfinite(rotation).all((-1, -2))
+        safe = np.where(ok[:, None, None], rotation, np.eye(3))
+        pose = np.concatenate([joints[:, WRIST], matrix_to_quat(safe)], -1)
+        out[:, side] = np.where(ok[:, None], pose, np.nan)
+    return out
 
 
 def end_effectors(

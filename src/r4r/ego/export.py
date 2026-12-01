@@ -33,7 +33,7 @@ import pyarrow.parquet as pq
 
 from r4r.ego.episode import HAND_PREFIX, convert
 from r4r.ego.frames import to_pose7
-from r4r.ego.hands import OPENPOSE
+from r4r.ego.hands import MANO_NOT_FITTED, OPENPOSE, WRIST_FRAME
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -243,19 +243,16 @@ def write_file(
             parts.append(value)
             stats[number] |= {f"stats/{name}/{k}": v for k, v in episode_stats(value).items()}
         table = table.append_column(name, column(np.concatenate(parts)))
-    out = dest / relative
-    out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_name(f".{out.name}.partial")
-    with pq.ParquetWriter(partial, table.schema, compression="zstd") as writer:
-        for start, stop in spans.values():
-            writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
-    partial.rename(out)
+    limit = _limit_bytes(root)
+    pieces = _write_pieces(table, list(spans.values()), dest, relative, limit)
+    _check_delivered(source, [dest / p["path"] for p in pieces], relative)
     name = part_name(relative)
     (dest / PARTS).mkdir(parents=True, exist_ok=True)
     episode_rows = [{"episode_index": n} | stats[n] | rows[n] for n in spans]
     pq.write_table(pa.Table.from_pylist(episode_rows), dest / PARTS / f"{name}.parquet")
     summary = {
         "file": relative,
+        "pieces": pieces,
         "rows": table.num_rows,
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
@@ -273,6 +270,70 @@ def write_file(
     }
     (dest / PARTS / f"{name}.json").write_text(json.dumps(summary, default=_json) + "\n")
     return summary
+
+
+PIECES = ".pieces"
+
+
+def _limit_bytes(root: Root) -> int:
+    """A written data file's size limit: the root's `data_files_size_in_mb` (LeRobot's MiB), with
+    a 3 % margin for the footer."""
+    info = json.loads(Path(root.path("meta/info.json")).read_text())
+    return int(float(info.get("data_files_size_in_mb", 100)) * 2**20 * 0.97)
+
+
+def _write_pieces(
+    table: pa.Table, spans: list[tuple[int, int]], dest: Path, relative: str, limit: int
+) -> list[dict]:
+    """The converted file as one or more pieces (`.pieces/<chunk>-<file>-<k>.parquet`), cut at
+    episode boundaries so that each stays within `limit` bytes (one row group per episode);
+    `finalize` names them. Returns each piece's path, rows and first/last episode."""
+    whole = dest / PIECES / f".{part_name(relative)}.whole.parquet"
+    whole.parent.mkdir(parents=True, exist_ok=True)
+    with pq.ParquetWriter(whole, table.schema, compression="zstd") as writer:
+        for start, stop in spans:
+            writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
+    handle = pq.ParquetFile(whole)
+    meta = handle.metadata
+    sizes = [
+        sum(meta.row_group(i).column(c).total_compressed_size for c in range(meta.num_columns))
+        for i in range(meta.num_row_groups)
+    ]
+    if len(sizes) != len(spans):
+        raise ValueError(f"{relative}: {len(sizes)} row groups for {len(spans)} episodes")
+    groups, current, size = [], [], 0
+    for i, weight in enumerate(sizes):
+        if current and size + weight > limit:
+            groups.append(current)
+            current, size = [], 0
+        current.append(i)
+        size += weight
+    groups.append(current)
+    episodes = table["episode_index"]
+    out = []
+    for k, group in enumerate(groups):
+        path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
+        piece = handle.read_row_groups(group)
+        with pq.ParquetWriter(dest / path, table.schema, compression="zstd") as writer:
+            for i in group:
+                start, stop = spans[i]
+                writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
+        first, last = spans[group[0]][0], spans[group[-1]][1] - 1
+        out.append({"path": path, "rows": piece.num_rows, "bytes": (dest / path).stat().st_size,
+                    "first_episode": int(episodes[first].as_py()),
+                    "last_episode": int(episodes[last].as_py())})  # fmt: skip
+    whole.unlink()
+    return out
+
+
+def _check_delivered(source: pa.Table, pieces: list[Path], relative: str) -> None:
+    """The written pieces hold the delivered file's rows and every delivered column unchanged."""
+    written = pa.concat_tables([pq.read_table(p, columns=source.column_names) for p in pieces])
+    if written.num_rows != source.num_rows:
+        raise ValueError(f"{relative}: {written.num_rows} rows written of {source.num_rows}")
+    for name in source.column_names:
+        if not written[name].equals(source[name]) or written.schema.field(name).type != source.schema.field(name).type:
+            raise ValueError(f"{relative}: delivered column {name} changed")
 
 
 def _shared(meta: dict) -> dict:
@@ -353,7 +414,9 @@ def _names(name: str, shape: list[int]) -> list[str] | dict | None:
     return None
 
 
-def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict) -> dict:
+def feature_info(
+    name: str, shape: list[int], summaries: list[dict], video: dict, mano_fitted: bool = True
+) -> dict:
     """The info block of one new feature (docs/ego-spec.md, docs/output-spec.md)."""
     shared = next((i for p in summaries for i in p["infos"].values()), {})
     bases = [b for s in summaries for b in s["base"].values()]
@@ -375,7 +438,7 @@ def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict
         out = {"frame": "episode", "ee.type": "hand", "ee.side": side, "source": hands.get("source")}
         leaf = name.split(".", 3)[3]
         out["content"] = {
-            "pose": "wrist position + MANO root orientation",
+            "pose": "wrist position + palm frame orientation (hand_unified.wrist_pose)",
             "fingertips": "thumb, index, middle, ring, pinky tips",
             "aperture": "thumb-index tip distance (m)",
         }.get(leaf, leaf)
@@ -396,7 +459,10 @@ def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict
             out["order"] = "openpose21"
         if leaf == "wrist_pose":
             out["format"] = "x y z qx qy qz qw"
-        if leaf.startswith("mano."):
+            out["orientation"] = WRIST_FRAME
+        if leaf.startswith("mano.") and not mano_fitted:
+            out["mano"] = MANO_NOT_FITTED
+        elif leaf.startswith("mano."):
             out |= {
                 "mano": MANO_SOURCE,
                 "convention": "left hand = right model mirrored in x; hand_pose includes the "
@@ -409,7 +475,7 @@ def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict
     return {}
 
 
-def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
+def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True) -> dict:
     """`meta/` of the export from every data file's part (module doc, 2.)."""
     from r4r import episodes_parquet
 
@@ -445,6 +511,10 @@ def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
     if added["episode_index"].to_pylist() != sorted(episodes["episode_index"].to_pylist()):
         raise SystemExit("the parts' episodes differ from meta/episodes")
     where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+    layout, located = _layout(info, summaries, files)
+    if sorted(located) != sorted(int(e) for e in episodes["episode_index"].to_pylist()):
+        raise SystemExit("the pieces' episode ranges differ from meta/episodes")
+    (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
     for source in sources:
         table = pq.read_table(source)
@@ -459,6 +529,10 @@ def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
         for c in extra.column_names:
             if c != "episode_index":
                 table = table.append_column(c, extra[c])
+        for c, k in (("data/chunk_index", 0), ("data/file_index", 1)):
+            values = [located[int(e)][k] for e in table["episode_index"].to_pylist()]
+            table = table.set_column(table.column_names.index(c), c,
+                                     pa.array(values, table.schema.field(c).type))  # fmt: skip
         relative = source.relative_to(Path(root.path("")))
         (out / relative).parent.mkdir(parents=True, exist_ok=True)
         episodes_parquet.write(table, out / relative)
@@ -495,7 +569,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
             "dtype": dtype,
             "shape": shape,
             "names": _names(name, shape),
-            "info": feature_info(name, shape, summaries, feats),
+            "info": feature_info(name, shape, summaries, feats, mano_fitted),
         }
     total = sum(s["rows"] for s in summaries)
     if total != int(info["total_frames"]):
@@ -526,11 +600,33 @@ def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
         "episodes": len(added),
         "frames": total,
         "failed": len(failed),
+        "data_files": {"before": len(files), "after": layout["files_after"],
+                       "largest_mb": round(max(p["bytes"] for x in summaries for p in x["pieces"]) / 2**20, 1)},
         "features": len(features),
         "convert_s": sum(s["seconds"] for s in summaries),
     }
     (parts / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     return summary
+
+
+def _layout(info: dict, summaries: list[dict], files: list[str]) -> tuple[dict, dict[int, tuple[int, int]]]:
+    """The written pieces' final names, numbered in episode order (`chunks_size` files per
+    chunk), the delivered data files no piece replaces (`stale`, deleted by the push), and each
+    episode's (chunk, file)."""
+    size = int(info.get("chunks_size", 1000))
+    names, located, n, last = {}, {}, 0, -1
+    for s in summaries:
+        for piece in s["pieces"]:
+            if piece["first_episode"] <= last or piece["last_episode"] < piece["first_episode"]:
+                raise SystemExit(f"{piece['path']}: episodes not in order after {last}")
+            last = piece["last_episode"]
+            chunk, file = divmod(n, size)
+            names[piece["path"]] = info["data_path"].format(chunk_index=chunk, file_index=file)
+            for e in range(piece["first_episode"], piece["last_episode"] + 1):
+                located[e] = (chunk, file)
+            n += 1
+    stale = sorted(set(files) - set(names.values()))
+    return {"pieces": names, "stale": stale, "files_before": len(files), "files_after": n}, located
 
 
 def _calibration(calib: list[dict]) -> dict | None:

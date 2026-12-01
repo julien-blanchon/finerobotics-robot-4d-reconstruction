@@ -113,3 +113,18 @@ dataset needs it); a parametric fit (SMPL-X or SOMA-X) optional, never replacing
 - Overlays: unified hand joints projected into the video on frames inside the episode (never the
   first or last), inspected; median 2D error against a 2D hand detector where available.
 - Lag: fitted per dataset from hand projection against the image; applied and recorded.
+
+## Implementation and checked sources (`src/r4r/ego/`, samples 2026-12-01)
+
+`lens.py` (pinhole, Kannala–Brandt, double sphere; raster maps; spec-form fit), `frames.py`
+(conventions, episode frame), `hands.py` + `mano.py` (joint maps, validity, ViDiHand2 MANO fit with
+a joint mask), `verify.py` (overlays, MediaPipe 2D error, lag, self-calibration, trajectory),
+`adapters/*.py`, `samples.py` (`python -m r4r.ego.samples <family>`). The episode's head forward
+is the horizontal part of `z − y` of the head camera (optical axis plus image up), so a camera
+looking straight down still has a heading.
+
+| source | lens | head pose | hands | checked |
+|---|---|---|---|---|
+| Human-1M 22310db8 (stereo, stereo-wrist, -b) | double sphere per episode (`source/camera_intrinsics`, 1920×1200 head, 1280×960 wrist) → KB4 fit, ≤ 0.01 px | `camera_position/rotation`, OpenCV camera→world, `xyzw`, z-up; right eye = `T_main_left_main_right` (left_from_right); wrist cameras no pose | `hand_*_cam` MediaPipe 21, main-left camera; valid = mask == 1 and not all zero | 2–6 px median vs MediaPipe, lag 0 |
+| Stera-10M | upstream session `rgb_K` (1280×720), no distortion | `rotation_matrix` row-major, camera link OpenGL → ARKit y-up world (fingertips on the session mesh: 3–4 cm) | WiLoR `joints_camera_m`, translation refit to WiLoR's own 2D (its depth used another focal: hands 15–20 % too close) | 5–10 px median vs MediaPipe, lag 0 |
+| HoloAssist | `observation.hand_pose.camera` (delivered px), pinhole | `camera_pose`, body FLU → z-up world | OpenXR 26 world joints → camera | 11–17 px median (one episode 27 px), lag 0 **after** the video-time fix: the video spans the rows' source interval uniformly, not row by row (ep 0: 406 s of source in 331 s of video, the 10–30 px "offset") |

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import av
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from fsspec.implementations.local import LocalFileSystem
@@ -95,10 +96,20 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
         f"data/chunk-{int(meta['data/chunk_index']):03d}/file-{int(meta['data/file_index']):03d}.parquet"
     )
     wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
-    table = pq.read_table(
-        name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
-    )
+    if root.local is not None:  # a local copy: the file read once per process (one row group per file is common)
+        whole = _local_table(name)
+        table = whole.filter(pc.equal(whole["episode_index"], episode))
+        table = table if wanted is None else table.select(wanted)
+    else:
+        table = pq.read_table(
+            name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+        )
     return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
+
+
+@functools.lru_cache(maxsize=2)
+def _local_table(path: str) -> pa.Table:
+    return pq.read_table(path)
 
 
 def column(rows: pd.DataFrame, name: str, width: int | None = None) -> np.ndarray:

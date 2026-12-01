@@ -100,9 +100,10 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
         f"data/chunk-{int(meta['data/chunk_index']):03d}/file-{int(meta['data/file_index']):03d}.parquet"
     )
     wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
-    if root.local is not None:  # a local copy: the file read once per process (one row group per file is common)
-        whole = _local_table(name)
-        table = whole.filter(pc.equal(whole["episode_index"], episode))
+    if root.local is not None:  # a local copy: the file read once per process, episodes sliced
+        whole, spans = _local_table(name)
+        start, stop = spans[episode]
+        table = whole.slice(start, stop - start)
         table = table if wanted is None else table.select(wanted)
     else:
         table = pq.read_table(
@@ -111,15 +112,19 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
     return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
 
 
-@functools.lru_cache(maxsize=4)
+@functools.lru_cache(maxsize=2)
 def _local_episodes(path: str) -> pa.Table:
     names = [n for n in pq.read_schema(path).names if not n.startswith("stats/")]
     return pq.read_table(path, columns=names)
 
 
-@functools.lru_cache(maxsize=2)
-def _local_table(path: str) -> pa.Table:
-    return pq.read_table(path)
+@functools.lru_cache(maxsize=1)  # one file per process: 8 workers of a 32 GB job (egoverse aria OOM)
+def _local_table(path: str) -> tuple[pa.Table, dict[int, tuple[int, int]]]:
+    table = pq.read_table(path)
+    order = table["episode_index"].to_numpy()
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    starts, stops = [0, *cuts.tolist()], [*cuts.tolist(), len(order)]
+    return table, {int(order[a]): (a, b) for a, b in zip(starts, stops, strict=True)}
 
 
 def column(rows: pd.DataFrame, name: str, width: int | None = None) -> np.ndarray:

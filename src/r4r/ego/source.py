@@ -15,6 +15,7 @@ import av
 import numpy as np
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from fsspec.implementations.local import LocalFileSystem
 from huggingface_hub import HfFileSystem
 
 if TYPE_CHECKING:
@@ -30,10 +31,18 @@ class Root:
     repo: str
     root: str
     revision: str = "main"
+    # A local copy of the root's files at `revision` (the export's job-local mirror): read there
+    local: str | None = None
 
     def path(self, relative: str) -> str:
-        """`hf://` path of a file in the root."""
+        """`hf://` path of a file in the root (or its path in the local copy)."""
+        if self.local is not None:
+            return f"{self.local}/{relative}"
         return f"datasets/{self.repo}@{self.revision}/{self.root}/{relative}"
+
+    def fs(self) -> HfFileSystem | LocalFileSystem:
+        """The filesystem `path` lives on."""
+        return LocalFileSystem() if self.local is not None else filesystem()
 
 
 @functools.cache
@@ -44,17 +53,17 @@ def filesystem() -> HfFileSystem:
 @functools.cache
 def info(root: Root) -> dict:
     """The root's `meta/info.json`."""
-    with filesystem().open(root.path("meta/info.json")) as handle:
+    with root.fs().open(root.path("meta/info.json")) as handle:
         return json.load(handle)
 
 
 @functools.cache
 def _episode_files(root: Root) -> tuple[tuple[str, int, int], ...]:
     """Each episodes-table file with its first and last `episode_index`."""
-    files = sorted(filesystem().glob(root.path("meta/episodes/chunk-*/file-*.parquet")))
+    files = sorted(root.fs().glob(root.path("meta/episodes/chunk-*/file-*.parquet")))
     spans = []
     for name in files:
-        column = pq.read_table(name, columns=["episode_index"], filesystem=filesystem())[
+        column = pq.read_table(name, columns=["episode_index"], filesystem=root.fs())[
             "episode_index"
         ]
         spans.append((name, pc.min(column).as_py(), pc.max(column).as_py()))
@@ -72,7 +81,7 @@ def episode_meta(root: Root, episode: int) -> pd.Series:
     for name, first, last in _episode_files(root):
         if first <= episode <= last:
             table = pq.read_table(
-                name, filters=[("episode_index", "=", episode)], filesystem=filesystem()
+                name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
             )
             return table.to_pandas().iloc[0]
     message = f"episode {episode} not in {root}"
@@ -87,7 +96,7 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
     )
     wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
     table = pq.read_table(
-        name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=filesystem()
+        name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
     )
     return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
 
@@ -116,7 +125,7 @@ def frames(root: Root, episode: int, key: str, indices: Sequence[int]) -> list[n
     )
     wanted = sorted(indices)
     out: dict[int, np.ndarray] = {}
-    with filesystem().open(name, block_size=2**20) as handle, av.open(handle) as container:
+    with root.fs().open(name, block_size=2**20) as handle, av.open(handle) as container:
         stream = container.streams.video[0]
         for index in wanted:
             target = start + index / fps

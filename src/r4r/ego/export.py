@@ -1,0 +1,510 @@
+"""Export the unified egocentric features (docs/ego-spec.md) into a LeRobot v3 root.
+
+The root's own files stay as they are: each data file gains the per-frame features (same rows,
+same order, every delivered column unchanged), `meta/episodes` gains each new feature's
+`stats/<feature>/<stat>` and the per-episode `r4r/*` columns, `meta/info.json` the features with
+their info blocks (the video features' `camera.*` keys, the lens `camera.calibration`) and an
+`r4r_ego` provenance block, `meta/stats.json` the new features' statistics. Videos are never
+read or written.
+
+1. `convert_file`: one data file of a root copied locally at a pinned revision
+   (`source.Root(local=...)`): every episode through its family's adapter and `episode.convert`;
+   writes the data file and `.parts/<chunk>-<file>.parquet` (the episodes' new `meta/episodes`
+   columns) and `.json` (counts, the features written). An episode whose adapter fails is
+   written NaN (bool features false) with `r4r/error`.
+2. `finalize`: the parts of every data file into `meta/episodes`, `meta/info.json` and
+   `meta/stats.json`; refuses when a data file's part is missing or the files disagree on the
+   features.
+3. `check`: a written root against its source (rows, delivered columns, schema).
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from r4r.ego.episode import HAND_PREFIX, convert
+from r4r.ego.frames import to_pose7
+from r4r.ego.hands import OPENPOSE
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from r4r.ego.episode import EgoEpisode
+    from r4r.ego.mano import ManoModel
+    from r4r.ego.source import Root
+
+FORMAT = "r4r-ego/1"
+PARTS = ".parts"
+QUANTILES = (0.01, 0.10, 0.50, 0.90, 0.99)  # LeRobot's (as r4r.merge)
+POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
+MANO_SOURCE = "NTUYWANG103/ViDiHand@23cf80c2 ManoModel.joint2mano (r4r.ego.mano)"
+
+
+def adapter(family: str) -> Callable[[Root, int], EgoEpisode]:
+    """The family's adapter (`r4r.ego.adapters.<module>.load`)."""
+    import importlib
+
+    module = {"stera-10m": "stera", "human-1m-100k": "human1m"}.get(family, family)
+    return importlib.import_module(f"r4r.ego.adapters.{module}").load
+
+
+# -- 1. one data file ----------------------------------------------------------------------
+
+
+def _spans(order: np.ndarray, name: str) -> dict[int, tuple[int, int]]:
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    starts, stops = [0, *cuts.tolist()], [*cuts.tolist(), len(order)]
+    spans = {int(order[a]): (a, b) for a, b in zip(starts, stops, strict=True)}
+    if len(spans) != len(starts):
+        raise ValueError(f"{name}: an episode's rows are not contiguous")
+    return spans
+
+
+def column(values: np.ndarray) -> pa.Array:
+    """`[T, *shape]` values as LeRobot stores a feature: a scalar for `[1]`, else nested
+    fixed-size lists; float32, or bool for a bool feature."""
+    kind = pa.bool_() if values.dtype == np.bool_ else pa.float32()
+    shape = values.shape[1:]
+    flat = pa.array(values.reshape(-1), kind)
+    if tuple(shape) == (1,):
+        return flat
+    for size in reversed(shape):
+        flat = pa.FixedSizeListArray.from_arrays(flat, size)
+    return flat
+
+
+def episode_stats(value: np.ndarray) -> dict[str, list]:
+    """LeRobot's per-feature statistics over the frames, NaN ignored (null when none)."""
+    import warnings
+
+    flat = value.reshape(len(value), -1).astype(np.float64)
+    shape = value.shape[1:]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        found = {
+            "min": np.nanmin(flat, 0) if len(flat) else flat.sum(0) * np.nan,
+            "max": np.nanmax(flat, 0) if len(flat) else flat.sum(0) * np.nan,
+            "mean": np.nanmean(flat, 0),
+            "std": np.nanstd(flat, 0),
+            **{f"q{round(q * 100):02d}": np.nanquantile(flat, q, 0) for q in QUANTILES},
+        }
+    out = {k: _nulls(v.reshape(shape) if tuple(shape) != (1,) else v) for k, v in found.items()}
+    out["count"] = [int(np.isfinite(flat).all(1).sum())]
+    return out
+
+
+def _nulls(value: np.ndarray) -> list:
+    if value.ndim <= 1:
+        return [float(v) if np.isfinite(v) else None for v in value.reshape(-1)]
+    return [_nulls(v) for v in value]
+
+
+def _empty(shape: tuple[int, ...], dtype: str, rows: int) -> np.ndarray:
+    if dtype == "bool":
+        return np.zeros((rows, *shape), np.bool_)
+    return np.full((rows, *shape), np.nan, np.float32)
+
+
+def _episode_columns(meta: dict) -> dict[str, object]:
+    """The `meta/episodes` `r4r/*` values of one converted episode."""
+    out: dict[str, object] = {
+        "r4r/error": None,
+        "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
+        "r4r/hands/valid_fraction": [float(x) for x in meta["hands"]["valid_fraction"]],
+        "r4r/hands/mano_fit_mm": float(meta["hands"]["mano_fit_mm"]["median"]),
+        "r4r/record": json.dumps(meta, default=_json, allow_nan=True),
+    }
+    for cam, c in meta["cameras"].items():
+        link = c.get("link_from_camera")
+        if isinstance(link, list):
+            pose = to_pose7(np.asarray(link, np.float64)).tolist()
+        else:  # None (not rigid on the head) or per frame (the record says)
+            pose = [math.nan] * 7
+        out |= {
+            f"r4r/camera/{cam}/source": c["calibration"]["source"],
+            f"r4r/camera/{cam}/link": c.get("link"),
+            f"r4r/camera/{cam}/link_from_camera": pose,
+            f"r4r/camera/{cam}/fit_residual_px": float(c["calibration"]["fit_residual_px"]),
+        }
+    return out
+
+
+def _json(value: object) -> object:
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    return str(value)
+
+
+def convert_file(
+    root: Root, family: str, relative: str, mano: ManoModel, dest: Path, log: Callable = print
+) -> dict:
+    """One data file with the unified features (module doc, 1.); returns its summary."""
+    import time
+
+    began = time.time()
+    load = adapter(family)
+    source = pq.read_table(root.path(relative))
+    if any(c.startswith(("observation.base.", "observation.ee.", "observation.camera.", HAND_PREFIX))
+           for c in source.column_names):  # fmt: skip
+        raise ValueError(f"{relative}: already holds unified features (export from the source)")
+    order = source["episode_index"].to_numpy()
+    spans = _spans(order, relative)
+    frames = source["frame_index"].to_numpy()
+    done: dict[int, dict[str, np.ndarray]] = {}
+    rows: dict[int, dict[str, object]] = {}
+    features: dict[str, tuple[tuple[int, ...], str]] = {}
+    infos: dict[int, dict] = {}
+    for number, (start, stop) in spans.items():
+        count = stop - start
+        t0 = time.time()
+        try:
+            if not np.array_equal(frames[start:stop], np.arange(count)):
+                raise ValueError("frame_index is not 0..length-1 in file order")
+            episode = load(root, number)
+            if episode.length != count:
+                raise ValueError(f"adapter gave {episode.length} frames, the file has {count}")
+            columns, meta = convert(episode, mano)
+            done[number] = columns
+            rows[number] = _episode_columns(meta)
+            infos[number] = meta
+            for name, value in columns.items():
+                features.setdefault(
+                    name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32")
+                )
+            log(f"{relative} ep {number}: {count} frames, {time.time() - t0:.1f} s")
+        except Exception as error:  # one episode must not stop its file: NaN, with why
+            rows[number] = {"r4r/error": f"{type(error).__name__}: {error}"[:300]}
+            log(f"{relative} ep {number}: FAILED {rows[number]['r4r/error']}")
+    table = source
+    stats: dict[int, dict[str, object]] = {n: {} for n in spans}
+    for name, (shape, dtype) in features.items():
+        parts = []
+        for number, (start, stop) in spans.items():
+            value = done.get(number, {}).get(name)
+            value = _empty(shape, dtype, stop - start) if value is None else value
+            parts.append(value)
+            stats[number] |= {f"stats/{name}/{k}": v for k, v in episode_stats(value).items()}
+        table = table.append_column(name, column(np.concatenate(parts)))
+    out = dest / relative
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(f".{out.name}.partial")
+    with pq.ParquetWriter(partial, table.schema, compression="zstd") as writer:
+        for start, stop in spans.values():
+            writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
+    partial.rename(out)
+    name = part_name(relative)
+    (dest / PARTS).mkdir(parents=True, exist_ok=True)
+    episode_rows = [{"episode_index": n} | stats[n] | rows[n] for n in spans]
+    pq.write_table(pa.Table.from_pylist(episode_rows), dest / PARTS / f"{name}.parquet")
+    summary = {
+        "file": relative,
+        "rows": table.num_rows,
+        "episodes": len(spans),
+        "failed": sorted(n for n in spans if n not in done),
+        "features": {n: [list(s), d] for n, (s, d) in features.items()},
+        "seconds": round(time.time() - began, 1),
+        "frames_per_s": round(table.num_rows / max(time.time() - began, 1e-6), 1),
+        "infos": {str(n): _shared(m) for n, m in list(infos.items())[:1]},
+        "calibrations": {
+            str(n): {c: v["calibration"] for c, v in m["cameras"].items()}
+            for n, m in infos.items()
+        },
+        "base": {str(n): m["base"] for n, m in infos.items()},
+        "hands": {str(n): {k: m["hands"][k] for k in ("camera", "source")} for n, m in infos.items()},
+        "notes": {str(n): m.get("notes", {}) for n, m in list(infos.items())[:1]},
+    }
+    (dest / PARTS / f"{name}.json").write_text(json.dumps(summary, default=_json) + "\n")
+    return summary
+
+
+def _shared(meta: dict) -> dict:
+    """The parts of an episode's metadata that describe the root (feature info)."""
+    return {
+        "cameras": {
+            c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
+        },
+        "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")},
+        "hands": {k: meta["hands"][k] for k in ("camera", "source")},
+    }
+
+
+def part_name(relative: str) -> str:
+    """`data/chunk-000/file-012.parquet` -> `chunk-000-file-012`."""
+    p = Path(relative)
+    return f"{p.parent.name}-{p.stem}"
+
+
+# -- 2. finalize ---------------------------------------------------------------------------
+
+
+class _Stats:
+    """Root statistics from the episodes' (count-weighted mean and pooled variance, min, max,
+    count-weighted quantiles: LeRobot's aggregation, as `r4r.export._Stats`)."""
+
+    def __init__(self) -> None:
+        self.count = 0.0
+        self.sums: dict[str, np.ndarray] = {}
+        self.low: np.ndarray | None = None
+        self.high: np.ndarray | None = None
+
+    def add(self, stats: dict[str, object]) -> None:
+        count = float((stats.get("count") or [0])[0])
+        if count <= 0:
+            return
+        mean = np.asarray(stats["mean"], np.float64)
+        std = np.asarray(stats["std"], np.float64)
+        if not (np.isfinite(mean).all() and np.isfinite(std).all()):
+            return
+        self.count += count
+        add = {"mean": mean * count, "square": (std**2 + mean**2) * count}
+        for q in QUANTILES:
+            key = f"q{round(q * 100):02d}"
+            add[key] = np.asarray(stats[key], np.float64) * count
+        for k, v in add.items():
+            self.sums[k] = self.sums.get(k, 0.0) + v
+        low, high = np.asarray(stats["min"], np.float64), np.asarray(stats["max"], np.float64)
+        self.low = low if self.low is None else np.fmin(self.low, low)
+        self.high = high if self.high is None else np.fmax(self.high, high)
+
+    def result(self) -> dict[str, list] | None:
+        if not self.count:
+            return None
+        mean = self.sums["mean"] / self.count
+        std = np.sqrt(np.maximum(self.sums["square"] / self.count - mean**2, 0.0))
+        out = {"min": self.low, "max": self.high, "mean": mean, "std": std}
+        for q in QUANTILES:
+            key = f"q{round(q * 100):02d}"
+            out[key] = self.sums[key] / self.count
+        result = {k: _nulls(np.asarray(v)) for k, v in out.items()}
+        result["count"] = [int(self.count)]
+        return result
+
+
+def _names(name: str, shape: list[int]) -> list[str] | dict | None:
+    leaf = name.rsplit(".", 1)[-1]
+    if leaf == "pose" and shape == [7]:
+        return POSE_NAMES
+    if leaf == "intrinsics":
+        return ["fx", "fy", "cx", "cy"]
+    if leaf == "distortion":
+        return ["k1", "k2", "k3", "k4"]
+    if name == "observation.base.pose":
+        return POSE_NAMES
+    return None
+
+
+def feature_info(name: str, shape: list[int], summaries: list[dict], video: dict) -> dict:
+    """The info block of one new feature (docs/ego-spec.md, docs/output-spec.md)."""
+    shared = next((i for p in summaries for i in p["infos"].values()), {})
+    bases = [b for s in summaries for b in s["base"].values()]
+    hands = shared.get("hands", {})
+    if name == "observation.base.pose":
+        return {
+            "frame": "episode",
+            "base.link": "head",
+            "available": any(b["available"] for b in bases),
+            "gravity_aligned": all(b["gravity_aligned"] for b in bases),
+            "metric": all(b["metric"] for b in bases),
+        }
+    if name.startswith("observation.camera."):
+        cam = name.split(".")[2]
+        lens = shared.get("cameras", {}).get(cam, {}).get("lens")
+        return {"frame": "episode", "camera": f"observation.images.{cam}", "lens": lens}
+    if name.startswith("observation.ee."):
+        side = name.split(".")[2]
+        out = {"frame": "episode", "ee.type": "hand", "ee.side": side, "source": hands.get("source")}
+        leaf = name.split(".", 3)[3]
+        out["content"] = {
+            "pose": "wrist position + MANO root orientation",
+            "fingertips": "thumb, index, middle, ring, pinky tips",
+            "aperture": "thumb-index tip distance (m)",
+        }.get(leaf, leaf)
+        return out
+    if name.startswith(HAND_PREFIX):
+        out = {
+            "frame": "camera",
+            "camera": hands.get("camera"),
+            "axes": "opencv",
+            "units": "m",
+            "hands": ["left", "right"],
+            "source": hands.get("source"),
+        }
+        leaf = name[len(HAND_PREFIX) + 1 :]
+        if leaf in ("joints", "joint_valid"):
+            out["joints"] = list(OPENPOSE)
+            out["order"] = "openpose21"
+        if leaf == "wrist_pose":
+            out["format"] = "x y z qx qy qz qw"
+        if leaf.startswith("mano."):
+            out |= {
+                "mano": MANO_SOURCE,
+                "convention": "left hand = right model mirrored in x; hand_pose includes the "
+                "MANO mean pose; transl is smplx's translation (not the wrist)",
+            }
+        return out
+    if name.startswith("publisher.observation.body_unified"):
+        return {"frame": "episode", "units": "m"}
+    del video
+    return {}
+
+
+def finalize(root: Root, out: Path, family: str, provenance: dict) -> dict:
+    """`meta/` of the export from every data file's part (module doc, 2.)."""
+    from r4r import episodes_parquet
+
+    info = json.loads(Path(root.path("meta/info.json")).read_text())
+    parts = out / PARTS
+    sources = sorted(Path(root.path("meta/episodes")).glob("chunk-*/file-*.parquet"))
+    episodes = pa.concat_tables([pq.read_table(p) for p in sources])
+    files = sorted(
+        {
+            info["data_path"].format(chunk_index=int(c), file_index=int(f))
+            for c, f in zip(
+                episodes["data/chunk_index"].to_pylist(),
+                episodes["data/file_index"].to_pylist(),
+                strict=True,
+            )
+        }
+    )
+    missing = [f for f in files if not (parts / f"{part_name(f)}.json").exists()]
+    if missing:
+        raise SystemExit(f"{len(missing)} of {len(files)} data files not converted: {missing[:5]}")
+    summaries = [json.loads((parts / f"{part_name(f)}.json").read_text()) for f in files]
+    features: dict[str, list] = {}
+    for s in summaries:
+        for name, spec in s["features"].items():
+            if features.setdefault(name, spec) != spec:
+                raise SystemExit(f"{name}: {spec} in {s['file']}, {features[name]} elsewhere")
+    lacking = [s["file"] for s in summaries if set(s["features"]) != set(features)]
+    if lacking:
+        raise SystemExit(f"{len(lacking)} files lack some features (all episodes failed?): {lacking[:5]}")
+    added = pa.concat_tables(
+        [pq.read_table(parts / f"{part_name(f)}.parquet") for f in files], promote_options="permissive"
+    ).sort_by("episode_index")
+    if added["episode_index"].to_pylist() != sorted(episodes["episode_index"].to_pylist()):
+        raise SystemExit("the parts' episodes differ from meta/episodes")
+    where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+    stats = {n: _Stats() for n in features}
+    for source in sources:
+        table = pq.read_table(source)
+        clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
+        if clash:
+            raise SystemExit(f"{source.name} already has {clash[:3]}")
+        take = pa.array([where[int(e)] for e in table["episode_index"].to_pylist()], pa.int64())
+        extra = added.take(take)
+        extra = extra.append_column(
+            "r4r/source_episode_index", table["episode_index"].cast(pa.int64())
+        )
+        for c in extra.column_names:
+            if c != "episode_index":
+                table = table.append_column(c, extra[c])
+        relative = source.relative_to(Path(root.path("")))
+        (out / relative).parent.mkdir(parents=True, exist_ok=True)
+        episodes_parquet.write(table, out / relative)
+        for name, s in stats.items():
+            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
+            for row in table.select(columns).to_pylist():
+                s.add({c.split("/")[-1]: v for c, v in row.items()})
+
+    new_info = json.loads(json.dumps(info))
+    feats = new_info["features"]
+    replaced: dict[str, dict] = {}
+    cameras = sorted({n.split(".")[2] for n in features if n.startswith("observation.camera.")})
+    for cam in cameras:
+        key = f"observation.images.{cam}"
+        if key not in feats:
+            raise SystemExit(f"{key}: no such video feature")
+        calib = [c[cam] for p in summaries for c in p["calibrations"].values() if cam in c]
+        shared = next((i["cameras"].get(cam, {}) for p in summaries for i in p["infos"].values()), {})
+        ours = {
+            "camera.lens": shared.get("lens"),
+            "camera.calibrated": bool(calib),
+            "camera.calibration": _calibration(calib),
+            "camera.pose_key": f"observation.camera.{cam}.pose",
+            "camera.intrinsics_key": f"observation.camera.{cam}.intrinsics",
+            "camera.distortion_key": f"observation.camera.{cam}.distortion",
+            "camera.extrinsics_frame": "episode",
+            "camera.link": shared.get("link"),
+        }
+        old = feats[key].get("info") or {}
+        replaced[key] = {k: old[k] for k in ours if k in old and old[k] != ours[k]}
+        feats[key]["info"] = {**old, **ours}
+    for name, (shape, dtype) in features.items():
+        feats[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "names": _names(name, shape),
+            "info": feature_info(name, shape, summaries, feats),
+        }
+    total = sum(s["rows"] for s in summaries)
+    if total != int(info["total_frames"]):
+        raise SystemExit(f"{total} rows written, info says {info['total_frames']}")
+    failed = sorted(e for s in summaries for e in s["failed"])
+    new_info["r4r_ego"] = {
+        "format": FORMAT,
+        "spec": "docs/ego-spec.md",
+        "family": family,
+        "date": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "episodes": {"converted": len(added) - len(failed), "failed": len(failed)},
+        "failed_episodes": failed[:200],
+        "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
+        "replaced_video_info": {k: v for k, v in replaced.items() if v},
+    } | provenance
+    (out / "meta").mkdir(parents=True, exist_ok=True)
+    (out / "meta" / "info.json").write_text(json.dumps(new_info, indent=2) + "\n")
+    old_stats = Path(root.path("meta/stats.json"))
+    out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
+    for name, s in stats.items():
+        found = s.result()
+        if found is not None:
+            out_stats[name] = found
+    (out / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+    summary = {
+        "family": family,
+        "files": len(files),
+        "episodes": len(added),
+        "frames": total,
+        "failed": len(failed),
+        "features": len(features),
+        "convert_s": sum(s["seconds"] for s in summaries),
+    }
+    (parts / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    return summary
+
+
+def _calibration(calib: list[dict]) -> dict | None:
+    """The video feature's `camera.calibration`: the publisher model; its params when every
+    episode shares them (else per episode in `meta/episodes` `r4r/record`)."""
+    if not calib:
+        return None
+    first = calib[0]
+    same = all(np.allclose(c["params"], first["params"], equal_nan=True) for c in calib)
+    return {
+        "model": first["model"],
+        "params": first["params"] if same else None,
+        "params_per_episode": None if same else "meta/episodes r4r/record cameras.<cam>.calibration",
+        "width": first["width"],
+        "height": first["height"],
+        "source": sorted({c["source"] for c in calib}),
+        "fit_residual_px": max(float(c["fit_residual_px"]) for c in calib),
+    }
+
+
+def commit() -> str:
+    try:
+        here = Path(__file__).resolve().parent
+        return subprocess.run(["git", "-C", str(here), "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    except Exception:  # an installed wheel
+        return "unknown"

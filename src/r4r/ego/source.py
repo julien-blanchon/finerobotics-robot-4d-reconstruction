@@ -126,23 +126,3 @@ def frames(root: Root, episode: int, key: str, indices: Sequence[int]) -> list[n
                     out[index] = frame.to_ndarray(format="rgb24")
                     break
     return [out[i] for i in indices]
-
-
-def video_span(root: Root, episode: int, key: str) -> dict[str, float]:
-    """The episode's video segment against its rows: frames the segment holds minus rows, and the rows' time step.
-
-    `frames_minus_rows` ≠ 0 (beyond ±1) means the video is not row-aligned (HoloAssist's stretch).
-    """
-    meta = episode_meta(root, episode)
-    feature = f"observation.images.{key}"
-    fps = float(info(root)["fps"])
-    span = float(meta[f"videos/{feature}/to_timestamp"]) - float(
-        meta[f"videos/{feature}/from_timestamp"]
-    )
-    rows = episode_rows(root, episode, ["timestamp"])["timestamp"].to_numpy(float)
-    step = np.diff(rows)
-    return {
-        "frames_minus_rows": span * fps - len(rows),
-        "row_dt_min": float(step.min()) if len(step) else float("nan"),
-        "row_dt_max": float(step.max()) if len(step) else float("nan"),
-    }

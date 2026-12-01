@@ -27,6 +27,8 @@ MAX_SPEED = 3.0  # m/s
 MAX_ACCEL = 30.0  # m/s²
 MAX_ANGULAR = 12.0  # rad/s
 JUMP = 0.25  # m in one frame
+# Focal scales tried by the rotation check
+FOCAL_SCALES = np.geomspace(0.4, 2.5, 161)
 # A detection is the same hand as a projection when their median joint distance is below this
 # fraction of the image width
 MATCH_FRACTION = 0.2
@@ -36,16 +38,25 @@ DETECTION_COLOUR = (60, 255, 60)
 EDGE_MARGIN = 8
 
 
-def inner_frames(length: int, count: int, margin: int = EDGE_MARGIN) -> list[int]:
-    """`count` frame indices spread over an episode, `margin` frames away from its ends.
+INNER_MARGIN, INNER_MARGIN_MIN = 0.02, 5
 
-    Never the first or last frame; the margin also keeps lag-shifted frames (`fit_lag`, ±6) inside.
-    Short episodes fall back to a one-frame margin.
+
+def inner_frames(length: int, count: int) -> list[int]:
+    """`count` frame indices spread over an episode, away from its first and last frames.
+
+    The stricter of two margins is kept at each end: 2 % of the episode (at least 5 frames) and
+    `EDGE_MARGIN` frames (so lag-shifted frames, `fit_lag` ±6, stay inside too); very short
+    episodes keep what fits, never the first or last frame.
     """
-    if length < 3:
+    margin = max(EDGE_MARGIN, INNER_MARGIN_MIN, round(INNER_MARGIN * length))
+    margin = min(margin, (length - 1) // 2)
+    if length < 3 or margin < 1:
         return []
-    m = margin if length > 2 * margin + 2 else 1
-    picks = np.linspace(m, length - 1 - m, min(count, length - 2 * m)).round().astype(int)
+    picks = (
+        np.linspace(margin, length - 1 - margin, min(count, length - 2 * margin))
+        .round()
+        .astype(int)
+    )
     return sorted(set(picks.tolist()))
 
 
@@ -193,7 +204,7 @@ def fit_lag(
     base = np.stack(
         [match_errors(p, d, width) for p, d in zip(project_at(frames), detections, strict=True)]
     )
-    keep = np.isfinite(base).any(-1)  # a hand matched at offset 0 (partial joint sets allowed)
+    keep = np.isfinite(base).any(-1)  # hands with some joints (Aria-like sets lack many)
     medians = []
     for k in offsets:
         errors = np.stack(
@@ -204,7 +215,7 @@ def fit_lag(
         )
         medians.append(float(np.nanmedian(errors[keep])) if keep.any() else float("nan"))
     values = np.array(medians)
-    if not np.isfinite(values).any():
+    if not np.isfinite(values).any():  # no hand matched a detection: nothing to fit
         return LagFit(tuple(offsets), tuple(medians), 0, False)
     best = int(np.nanargmin(values))
     zero = list(offsets).index(0)
@@ -244,6 +255,34 @@ def self_calibrate(points: np.ndarray, pixels: np.ndarray) -> dict[str, float]:
     out["median_px"] = float(np.median(np.hypot(*residuals)))
     out["n"] = int(ok.sum())
     return out
+
+
+def self_calibrate_square(points: np.ndarray, pixels: np.ndarray) -> dict[str, float]:
+    """`self_calibrate` with square pixels (`fx = fy`): one focal and the principal point.
+
+    Better conditioned when the points cover a small part of the image (hands low in a
+    head-camera view), where a free `fy` absorbs depth errors.
+    """
+    ok = np.isfinite(points).all(-1) & np.isfinite(pixels).all(-1) & (points[:, 2] > 0)
+    nan = float("nan")
+    if ok.sum() < 8:
+        return {"fx": nan, "fy": nan, "cx": nan, "cy": nan, "median_px": nan, "n": int(ok.sum())}
+    p, uv = points[ok], pixels[ok]
+    n = len(p)
+    a = np.zeros((2 * n, 3))
+    a[0::2, 0], a[0::2, 1] = p[:, 0] / p[:, 2], 1.0
+    a[1::2, 0], a[1::2, 2] = p[:, 1] / p[:, 2], 1.0
+    solution, *_ = np.linalg.lstsq(a, uv.ravel(), rcond=None)
+    residual = (a @ solution - uv.ravel()).reshape(n, 2)
+    f, cx, cy = (float(v) for v in solution)
+    return {
+        "fx": f,
+        "fy": f,
+        "cx": cx,
+        "cy": cy,
+        "median_px": float(np.median(np.linalg.norm(residual, axis=-1))),
+        "n": n,
+    }
 
 
 def trajectory(episode_from_head: np.ndarray, fps: float) -> dict[str, float]:
@@ -293,4 +332,142 @@ def intrinsics(lens: Lens) -> dict[str, float]:
         "fov_d": fov["d"],
         "principal_offset": float(offset),
         "ok": bool(offset < 0.1),
+    }
+
+
+def rotation_tracks(
+    first: Sequence[np.ndarray], second: Sequence[np.ndarray]
+) -> list[tuple[np.ndarray, np.ndarray] | None]:
+    """Tracked points `(uv_first [n, 2], uv_second [n, 2])` of each image pair (None: too few).
+
+    Corners tracked with pyramidal Lucas–Kanade, kept when they agree with one RANSAC homography
+    (a rotating camera moves a distant scene by `K R K⁻¹`; moving foreground is rejected).
+    """
+    out: list[tuple[np.ndarray, np.ndarray] | None] = []
+    for a, b in zip(first, second, strict=True):
+        ga = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+        gb = cv2.cvtColor(b, cv2.COLOR_RGB2GRAY)
+        corners = cv2.goodFeaturesToTrack(ga, 400, 0.01, 8)
+        if corners is None or len(corners) < 30:
+            out.append(None)
+            continue
+        moved, status, _ = cv2.calcOpticalFlowPyrLK(ga, gb, corners, None)
+        ok = status.ravel() == 1
+        if ok.sum() < 30:
+            out.append(None)
+            continue
+        h, inliers = cv2.findHomography(corners[ok], moved[ok], cv2.RANSAC, 1.5)
+        if h is None or inliers.sum() < 30:
+            out.append(None)
+            continue
+        keep = inliers.ravel() == 1
+        out.append((corners[ok][keep, 0].astype(float), moved[ok][keep, 0].astype(float)))
+    return out
+
+
+def rotation_angle(tracks: tuple[np.ndarray, np.ndarray], lens: Lens) -> float:
+    """Angle (rad) of the rotation best mapping the first rays onto the second (Kabsch)."""
+    a, _ = lens.unproject(tracks[0])
+    b, _ = lens.unproject(tracks[1])
+    ok = np.isfinite(a).all(-1) & np.isfinite(b).all(-1)
+    u, _, vt = np.linalg.svd(b[ok].T @ a[ok])
+    r = u @ np.diag([1.0, 1.0, np.linalg.det(u @ vt)]) @ vt
+    return float(np.arccos(np.clip((np.trace(r) - 1) / 2, -1, 1)))
+
+
+def focal_from_rotation(
+    tracks: Sequence[tuple[np.ndarray, np.ndarray] | None],
+    reference: dict[int, np.ndarray],
+    lens: Lens,
+    scales: np.ndarray = FOCAL_SCALES,
+    min_angle: float = np.radians(1.0),
+) -> dict:
+    """Focal check: the image rotation of frame pairs against an independent rotation angle.
+
+    `tracks`: tracked points of pairs `(f, f + gap)` spread over the episode (`rotation_tracks`);
+    `reference[k]`: the reference angle of each pair shifted by `k` frames (gyro `|∫ω dt|` or a
+    published camera rotation; angles are frame independent, so no camera-IMU alignment is
+    needed). The lag is the `k` whose reference correlates best with the image angles under
+    `lens`; then the focal scale `s` (focal `s · f`, centre kept) that minimises the median relative
+    angle error over pairs turning more than `min_angle`. Pairs must be chosen without looking at
+    either angle (spread frames): picking the fastest reference turns biases the ratio.
+
+    Returns lag, correlation, scale, implied focal, median relative error at `s` and at 1, and the
+    pair count. A plausibility check, not a calibration: the Kabsch angle also takes up the parallax
+    of a translating head, so near scenes inflate the image angle. On ee4c2f1e (scene 0.2–0.6 m)
+    it reads 1.2–1.3× although stereo-triangulated features moved by the published pose (rotation
+    and translation, lag 0) land within 0.7–1.5 px with the recorded K; on 22310db8-stereo (far
+    scenes) it reads 1.01–1.05. Trust it only on far scenes.
+    """
+    from dataclasses import replace
+
+    image = np.array([np.nan if t is None else rotation_angle(t, lens) for t in tracks])
+    correlation = {}
+    for k, ref in reference.items():
+        ok = np.isfinite(image) & np.isfinite(ref) & (ref > min_angle)
+        correlation[k] = float(np.corrcoef(image[ok], ref[ok])[0, 1]) if ok.sum() >= 5 else np.nan
+    if not np.isfinite(list(correlation.values())).any():
+        return {"lag": None, "scale": float("nan"), "focal_px": float("nan"), "pairs": 0}
+    lag = max((k for k in correlation if np.isfinite(correlation[k])), key=correlation.get)
+    ref = reference[lag]
+    keep = [
+        i
+        for i, t in enumerate(tracks)
+        if t is not None and np.isfinite(ref[i]) and ref[i] > min_angle
+    ]
+    costs = []
+    for s in scales:
+        candidate = replace(lens, fx=lens.fx * s, fy=lens.fy * s)
+        rel = [abs(rotation_angle(tracks[i], candidate) - ref[i]) / ref[i] for i in keep]
+        costs.append(float(np.median(rel)))
+    best = int(np.argmin(costs))
+    at_one = int(np.argmin(np.abs(scales - 1.0)))
+    return {
+        "lag": int(lag),
+        "correlation": correlation[lag],
+        "scale": float(scales[best]),
+        "focal_px": float(lens.fx * scales[best]),
+        "median_rel_angle_error_best": costs[best],
+        "median_rel_angle_error_given": costs[at_one],
+        "pairs": len(keep),
+    }
+
+
+def head_angle(world_from_head: np.ndarray) -> Callable[[int, int], float]:
+    """Rotation angle (rad) of the head between frames `i` and `j` (NaN outside or untracked)."""
+
+    def angle(i: int, j: int) -> float:
+        if i < 0 or j >= len(world_from_head):
+            return float("nan")
+        r = world_from_head[i, :3, :3].T @ world_from_head[j, :3, :3]
+        return float(np.arccos(np.clip((np.trace(r) - 1) / 2, -1, 1)))
+
+    return angle
+
+
+def gyro_angle(gyro: np.ndarray, times: np.ndarray) -> Callable[[int, int], float]:
+    """`|∫ω dt|` (rad, trapezoid) of per-frame angular rates [T, 3] between frames `i` and `j`."""
+
+    def angle(i: int, j: int) -> float:
+        if i < 0 or j >= len(gyro):
+            return float("nan")
+        w = gyro[i : j + 1]
+        step = np.diff(times[i : j + 1])[:, None]
+        return float(np.linalg.norm(((w[1:] + w[:-1]) / 2 * step).sum(0)))
+
+    return angle
+
+
+def content_box(images: Sequence[np.ndarray], threshold: int = 24) -> dict[str, int]:
+    """First/last rows and columns holding picture (a pixel above `threshold` in any image)."""
+    brightest = np.max([image.max(-1) for image in images], 0)
+    rows = np.flatnonzero(brightest.max(1) > threshold)
+    cols = np.flatnonzero(brightest.max(0) > threshold)
+    if len(rows) == 0:
+        return {"top": -1, "bottom": -1, "left": -1, "right": -1}
+    return {
+        "top": int(rows[0]),
+        "bottom": int(rows[-1]),
+        "left": int(cols[0]),
+        "right": int(cols[-1]),
     }

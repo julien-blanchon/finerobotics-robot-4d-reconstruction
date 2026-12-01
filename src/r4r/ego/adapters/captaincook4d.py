@@ -18,6 +18,10 @@ Upstream (CaptainCook4D downloader `metadata/download_links.json`, pinned by the
 - Intrinsics: not published (the PV frame zips hold only JPEGs). `PV_LENS` is a self-calibration
   from these hands against MediaPipe on the sample episodes (see `PV_LENS_NOTE`).
 
+Time: against MediaPipe the hands fit best 1 or 2 frames later (+1/+2, gaining ~1 px, changing
+between episodes): not a stable lag, so none is applied; flagged in the hand feature info
+(`HAND_QA`).
+
 GoPro roots (gopro_360p, gopro_4k) have no pose, hands or calibration anywhere: not handled here.
 Recordings without `is_spatial_enabled` (about 40 of 335) have no hands; without pv_pose, no pose.
 """
@@ -49,6 +53,10 @@ CACHE = (
 LEFT, RIGHT = 4, 8
 HAND_OFFSETS = (61, 997)  # byte offsets of the left and right hand blocks in the si payload
 JOINT_FLOATS = 9
+HAND_QA = {
+    "lag": "flagged, not applied: best +1/+2 frames vs MediaPipe, unstable across episodes",
+    "reprojection_px_512": [14, 26],
+}
 # HL2 PV at 512×288 (self-calibrated, see the module docstring); HoloAssist's recorded HL2 PV K
 # at the same delivered size is 389.4/389.9/254.5/135.7.
 PV_LENS = Lens(
@@ -189,5 +197,6 @@ def load(root: Root, episode: int) -> EgoEpisode:
         cameras=(Camera(key=KEY, lens=PV_LENS, source=PV_LENS_SOURCE, head_from_camera=np.eye(4)),),
         hands=hands,
         hand_source="upstream:hl2ss spatial input, OpenXR 26 world joints (sync)",
+        hand_qa=HAND_QA,
         notes=notes,
     )

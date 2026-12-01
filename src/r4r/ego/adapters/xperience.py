@@ -9,7 +9,11 @@
   (`source/repository` None). Camera pose NaN.
 - Hands: `observation.hand_pose.*` (= `publisher.observation.hand_joints` [2, 21, 3]), camera frame,
   metres, all 21 joints, from the upstream hand mocap (gloves) re-expressed in the camera;
-  `hand_valid` per side.
+  `hand_valid` per side. Published as is (`HAND_QA` in the feature info): against MediaPipe on
+  the samples they sit 41–58 px (median, 512 px) off the hands in the image, a per-frame
+  placement error of the mocap relative to the camera (hand size right, no lag within ±3 s, no
+  per-episode rigid transform removes it). Not refitted to 2D detections: that would make the
+  MediaPipe check circular.
 """
 
 from __future__ import annotations
@@ -21,6 +25,11 @@ from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego.source import Root, column, episode_rows, info
 
 KEY = "head"
+HAND_QA = {
+    "placement_error_px_512": [41, 58],
+    "note": "upstream mocap hands vs the image: per-frame placement error (median 41-58 px at "
+    "512 px on 5 samples vs MediaPipe), not a lag, focal or fixed extrinsic; published as is",
+}
 COLUMNS = (
     *hand_pose.COLUMNS,
     "publisher.observation.camera_pose_valid",
@@ -47,6 +56,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
         hands=hands,
         hand_source="publisher:observation.hand_pose camera frame (upstream hand mocap, 21 joints)",
+        hand_qa=HAND_QA,
         notes={
             "pose": "NaN: camera_pose is SLAM world→body, needs the per-device cam01/T_c0_b of an unknown upstream episode",
             "camera_pose_valid": float(

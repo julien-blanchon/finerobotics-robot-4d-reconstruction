@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from r4r.ego import lens as lenses
-from r4r.ego.frames import episode_from_world, to_pose7
+from r4r.ego.frames import apply, episode_from_world, to_pose7
 from r4r.ego.hands import Hands, end_effectors, fit_mano, wrist_pose
 
 if TYPE_CHECKING:
     from r4r.ego.mano import ManoModel
 
 HAND_PREFIX = "publisher.observation.hand_unified"
+BODY = "publisher.observation.body_unified.joints"
 # The spec form of each publisher lens model
 SPEC_MODEL: dict[lenses.Model, lenses.Model] = {
     "pinhole": "pinhole",
@@ -42,6 +43,8 @@ class Camera:
     # 4×4 in the source world for a camera fixed in the scene (an exo rig camera); then
     # `head_from_camera` is None and its pose is constant in the episode frame
     world_from_camera: np.ndarray | None = None
+    # Extra facts for the video feature's `camera.calibration` (e.g. a self-calibration's spread)
+    calibration_info: dict | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -62,6 +65,12 @@ class EgoEpisode:
         None  # [T, 2, 21, 2] publisher 2D joints, main camera, delivered pixels
     )
     notes: dict = field(default_factory=dict)
+    # Publisher body joints [T, J, 3] in the source world (metres), `body_joints` their names
+    body: np.ndarray | None = None
+    body_joints: tuple[str, ...] = ()
+    body_source: str = ""
+    # Known quality limits of the publisher hands, kept in the hand feature info (`qa`)
+    hand_qa: dict | None = None
 
     @property
     def length(self) -> int:
@@ -72,7 +81,10 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
     """Per-frame spec columns (float32 arrays [T, ...]) and the episode's metadata."""
     t = episode.length
     head_ok = np.isfinite(episode.world_from_head).all((-1, -2))
-    meta: dict = {"dataset": episode.dataset, "episode": episode.episode, "notes": episode.notes}
+    notes = {
+        k: v for k, v in episode.notes.items() if not k.startswith("_")
+    }  # "_": arrays for checks
+    meta: dict = {"dataset": episode.dataset, "episode": episode.episode, "notes": notes}
     columns: dict[str, np.ndarray] = {}
 
     if head_ok.any():
@@ -82,6 +94,15 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
         world_to_episode = np.full((4, 4), np.nan)
         episode_from_head = np.full((t, 4, 4), np.nan)
     columns["observation.base.pose"] = to_pose7(episode_from_head)
+    if episode.body is not None:
+        # Episode frame (the body is not bound to a camera); NaN with the head pose's world
+        columns[BODY] = apply(world_to_episode, episode.body)
+        meta["body"] = {
+            "joints": list(episode.body_joints),
+            "frame": "episode",
+            "source": episode.body_source,
+            "valid_fraction": float(np.isfinite(columns[BODY]).all((-1, -2)).mean()),
+        }
     meta["episode_from_world"] = world_to_episode.tolist()
     meta["base"] = {
         "link": "head",
@@ -113,6 +134,7 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
                 "height": camera.lens.height,
                 "source": camera.source,
                 "fit_residual_px": residual,
+                **(camera.calibration_info or {}),
             },
             "link": "head"
             if camera.head_from_camera is not None
@@ -153,6 +175,7 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
         "source": episode.hand_source,
         "valid_fraction": hands.valid.mean(0).tolist(),
         "mano_fit_mm": _stats(fit_error[np.isfinite(fit_error)]),
+        **({"qa": episode.hand_qa} if episode.hand_qa else {}),
     }
     columns = {k: v.astype(np.bool_ if v.dtype == bool else np.float32) for k, v in columns.items()}
     return columns, meta

@@ -22,10 +22,16 @@ from r4r.ego import source, verify
 from r4r.ego.adapters import (
     axis,
     captaincook4d,
+    dreamzero,
+    egosuite,
     egoverse,
     holoassist,
     hrdexdb,
+    hubego,
     human1m,
+    openaoe,
+    rekadaily,
+    robocap,
     stera,
     stereo550,
     touchscale,
@@ -41,11 +47,49 @@ MANO_PATH = EGO / "models/MANO_RIGHT.pkl"
 DETECTOR_PATH = EGO / "models/hand_landmarker.task"
 DETECTION_FRAMES = 40
 OVERLAY_FRAMES = 6
+ROTATION_PAIRS = 120  # frame pairs of the rotation focal check
+ROTATION_GAP = 3  # frames between the two images of a pair
+ROTATION_LAGS = range(-4, 5)
 
 _H1M = "finerobotics/human-1m-100k"
 _H1M2 = "finerobotics/human-1m-100k-part2"
 _H1M_REV = "291b09f9e104cc5ec4112ea7cc73ebff2d6ea4a6"
 _H1M2_REV = "367dfc5415d9c2cf40df62654275a040613159a3"
+_H1M3 = source.Root(
+    repo="finerobotics/human-1m-100k-part3",
+    root="datasets/ee4c2f1e-stereo-720p",
+    revision="9a0dc3c5d678dbf398056bf500ec02baa7f85198",
+)
+_H1M_SELF = {
+    "22310db8-mono-1080p": ("finerobotics/human-1m-100k-part2", _H1M2_REV, (30_200, 50_000)),
+    "dc2746cb-mono-1080p": ("finerobotics/human-1m-100k-part2", _H1M2_REV, (40_000, 115_000)),
+    "d0d4ed55-mono-1080p": (
+        "finerobotics/human-1m-100k-part3",
+        "9a0dc3c5d678dbf398056bf500ec02baa7f85198",
+        (100_000, 600_000),
+    ),
+    "d0d4ed55-stereo-1200p": ("finerobotics/human-1m-100k-part2", _H1M2_REV, (1_000, 6_000)),
+    "d0d4ed55-stereo-wrist-720p": (
+        "finerobotics/human-1m-100k-part4",
+        "6aa898ce62b1325f337b81405d988cfb7ba55b57",
+        (120_000, 520_000),
+    ),
+}
+_HUBEGO = source.Root(
+    repo="finerobotics/hubego-100k",
+    root="datasets/hubego-100k",
+    revision="9700aa864b7c634e08e190dcfd199a022bdea351",
+)
+_DREAMZERO = source.Root(
+    repo="finerobotics/dreamzero-egoverse-360-pretrain",
+    root="datasets/dreamzero-egoverse-360-pretrain",
+    revision="fbd63a579f369974478e4d1a71aec58444fb8772",
+)
+_REKA = source.Root(
+    repo="finerobotics/rekadaily-10k",
+    root="datasets/rekadaily-10k",
+    revision="9303b80296ba2f26f41da83b1f1b3c5a12cd46eb",
+)
 type Adapter = Callable[[source.Root, int], EgoEpisode]
 SAMPLES: dict[str, tuple[Adapter, list[tuple[source.Root, int]]]] = {
     "human-1m-100k": (
@@ -86,12 +130,69 @@ SAMPLES: dict[str, tuple[Adapter, list[tuple[source.Root, int]]]] = {
             for e in (1_200, 3_100, 5_000, 7_300, 9_500)
         ],
     ),
+    "robocap-10k": (
+        robocap.load,
+        [
+            (source.Root(repo="finerobotics/robocap-10k", root="datasets/robocap-10k"), e)
+            # episode-calibrated; device-calibrated (×3, rig = device median); calibration "none"
+            for e in (151_157, 420_000, 700_000, 980_559, 1_300_000)
+        ],
+    ),
+    "egosuite": (
+        egosuite.load,
+        [
+            (source.Root(repo="finerobotics/egosuite", root=f"datasets/{r}"), e)
+            for r, e in (
+                ("egostand-fps30", 130_000),
+                ("egostand-body-fps30", 12_000),
+                ("egostand-fps36", 2_500),
+                ("egopro-fps30-schemaC", 11_000),
+                ("egopro-fps30-schemaA", 2_800),
+            )
+        ],
+    ),
+    "openaoe-2000h": (
+        openaoe.load,
+        [
+            (source.Root(repo="finerobotics/openaoe-2000h", root="datasets/openaoe-2000h"), e)
+            # aoe_ clip resampled 30→26 (HONOR); Xiaomi 1280×720; Apple; vivo; OPPO
+            for e in (805, 3_000, 8_217, 14_000, 18_056)
+        ],
+    ),
     "holoassist": (
         holoassist.load,
         [
             (source.Root(repo="finerobotics/holoassist", root="datasets/holoassist"), e)
             for e in (0, 300, 600, 900, 1_150)
         ],
+    ),
+    # ee4c2f1e: principal points across the device range (cx 399, 700, 882 of 1280) and the root
+    "human-1m-100k-ee4c2f1e": (
+        human1m.load,
+        [(_H1M3, e) for e in (3_722, 28_706, 4_493, 120_000, 300_000)],
+    ),
+    # roots without intrinsics: two episodes each, none used by the self-calibration
+    "human-1m-100k-self": (
+        human1m.load,
+        [
+            (source.Root(repo=repo, root=f"datasets/{name}", revision=revision), e)
+            for name, (repo, revision, episodes) in _H1M_SELF.items()
+            for e in episodes
+        ],
+    ),
+    # devices: iPhone 13 / 14 Pro Max ultra-wide, Galaxy S22 / S23 FE ultra-wide, iPhone wide
+    "hubego-100k": (
+        hubego.load,
+        [(_HUBEGO, e) for e in (71_597, 69_349, 85_580, 73_271, 2_856)],
+    ),
+    "dreamzero-egoverse-360-pretrain": (
+        dreamzero.load,
+        [(_DREAMZERO, e) for e in (21, 5_495, 14_072, 23_556, 34_738)],
+    ),
+    # sources 2704×1520 GoPro-like, 1920×1440 (4:3), 1080×1920 stored portrait, 1170×2532, 480×360
+    "rekadaily-10k": (
+        rekadaily.load,
+        [(_REKA, e) for e in (0, 33, 1_145, 214, 210)],
     ),
 }
 _EGOVERSE = "finerobotics/egoverse"
@@ -189,12 +290,31 @@ def _verify(
     """2D error, lag, self-calibration, trajectory and intrinsics of one converted episode; overlays written."""
     main = episode.cameras[0]
     t, width = episode.length, main.lens.width
-    projected = verify.project_hands(main.lens, episode.hands.joints)
     frames = np.array(verify.inner_frames(t, DETECTION_FRAMES))
     images = source.frames(root, episode.episode, main.key, frames.tolist())
+    common = {
+        "frames_checked": len(frames),
+        "video_time": _video_time(root, episode),
+        "trajectory": verify.trajectory(
+            from_pose7(columns["observation.base.pose"].astype(np.float64)), episode.fps
+        ),
+        "intrinsics": {c.key: verify.intrinsics(c.lens) for c in episode.cameras},
+        "rotation_focal": _rotation_check(root, episode),
+    }
+    name = f"{episode.dataset}__ep{episode.episode}"
+    projected = verify.project_hands(main.lens, episode.hands.joints)
+    if not np.isfinite(main.lens.fx) or not np.isfinite(projected[frames]).any():
+        picks = np.linspace(0, len(frames) - 1, OVERLAY_FRAMES).round().astype(int)
+        common["content_box"] = verify.content_box([images[i] for i in picks])
+        verify.save(
+            overlays / f"{name}__{main.key}.png",
+            [
+                verify.draw(images[i], np.full((2, 21, 2), np.nan), None, f"{name} f{frames[i]}")
+                for i in picks
+            ],
+        )
+        return common
     detections = [detector(image) for image in images]
-    if not np.isfinite(projected[frames]).any():
-        return _verify_without_hands(root, episode, columns, frames, images, detections, overlays)
     lag = verify.fit_lag(lambda f: projected[verify.inner(f, t)], frames, detections, width)
 
     errors, signed, points, pixels = [], [], [], []
@@ -209,8 +329,7 @@ def _verify(
     errors_lag = [
         verify.match_errors(p, d, width) for p, d in zip(shifted, detections, strict=True)
     ]
-    result = {
-        "frames_checked": len(frames),
+    result = common | {
         "hands_projected": int(np.isfinite(projected[frames]).all(-1).any(-1).sum()),
         "hands_matched": len(signed),
         "reprojection_px": verify_stats(np.stack(errors)),
@@ -221,11 +340,6 @@ def _verify(
             "confident": lag.confident,
             "curve": dict(zip(lag.offsets, lag.median_px, strict=True)),
         },
-        "trajectory": verify.trajectory(
-            from_pose7(columns["observation.base.pose"].astype(np.float64)), episode.fps
-        ),
-        "intrinsics": {c.key: verify.intrinsics(c.lens) for c in episode.cameras},
-        "video_time": source.video_span(root, episode.episode, main.key),
     }
     if main.lens.model == "pinhole" and points:
         result["self_calibration"] = verify.self_calibrate(
@@ -239,7 +353,6 @@ def _verify(
         result["vs_publisher_2d_px"] = verify_stats(np.linalg.norm(both, axis=-1))
 
     picks = np.linspace(0, len(frames) - 1, OVERLAY_FRAMES).round().astype(int)
-    name = f"{episode.dataset}__ep{episode.episode}"
     verify.save(
         overlays / f"{name}__{main.key}.png",
         [
@@ -248,6 +361,8 @@ def _verify(
         ],
     )
     for camera in episode.cameras[1:]:
+        if not np.isfinite(camera.lens.fx):
+            continue
         if camera.head_from_camera is not None:
             camera_from_main = invert(camera.head_from_camera)
         elif camera.world_from_camera is not None:
@@ -275,46 +390,46 @@ def _verify(
     return result
 
 
-def _verify_without_hands(
-    root: source.Root,
-    episode: EgoEpisode,
-    columns: dict[str, np.ndarray],
-    frames: np.ndarray,
-    images: list[np.ndarray],
-    detections: list[np.ndarray],
-    overlays: Path,
-) -> dict:
-    """Checks of an episode without projectable hands: trajectory, intrinsics, video time; overlays of inner frames."""
-    picks = np.linspace(0, len(frames) - 1, OVERLAY_FRAMES).round().astype(int)
-    name = f"{episode.dataset}__ep{episode.episode}"
-    empty = np.full((2, 21, 2), np.nan)
-    for camera in episode.cameras:
-        some = frames[picks].tolist()
-        views = (
-            [images[i] for i in picks]
-            if camera is episode.cameras[0]
-            else source.frames(root, episode.episode, camera.key, some)
-        )
-        dets = [detections[i] for i in picks] if camera is episode.cameras[0] else None
-        verify.save(
-            overlays / f"{name}__{camera.key}.png",
-            [
-                verify.draw(
-                    v, empty, None if dets is None else dets[j], f"{name} {camera.key} f{f}"
-                )
-                for j, (v, f) in enumerate(zip(views, some, strict=True))
-            ],
-        )
+def _video_time(root: source.Root, episode: EgoEpisode) -> dict:
+    """Video span of the episode against its rows: frames covered by `[from, to)` vs row count."""
+    meta = source.episode_meta(root, episode.episode)
+    key = f"videos/observation.images.{episode.cameras[0].key}"
+    span = float(meta[f"{key}/to_timestamp"]) - float(meta[f"{key}/from_timestamp"])
+    frames = span * episode.fps
     return {
-        "frames_checked": len(frames),
-        "hands_projected": 0,
-        "detections": int(sum(len(d) for d in detections)),
-        "trajectory": verify.trajectory(
-            from_pose7(columns["observation.base.pose"].astype(np.float64)), episode.fps
-        ),
-        "intrinsics": {c.key: verify.intrinsics(c.lens) for c in episode.cameras},
-        "video_time": source.video_span(root, episode.episode, episode.cameras[0].key),
+        "video_frames": frames,
+        "rows": episode.length,
+        "aligned": bool(abs(frames - episode.length) < 0.5),
     }
+
+
+def _rotation_check(root: source.Root, episode: EgoEpisode) -> dict | None:
+    """Focal check of the main lens: image rotation of spread frame pairs vs head pose or gyro."""
+    main = episode.cameras[0]
+    tracked = np.isfinite(episode.world_from_head).all((-1, -2))
+    if not np.isfinite(main.lens.fx):
+        return None
+    if tracked.mean() > 0.5:
+        angle, reference = verify.head_angle(episode.world_from_head), "head pose"
+    elif "_imu" in episode.notes:
+        imu, times = episode.notes["_imu"], episode.notes["_capture_time_s"]
+        angle, reference = verify.gyro_angle(imu[:, 3:6], times), "gyro"
+    else:
+        return None
+    starts = verify.inner_frames(episode.length - ROTATION_GAP - max(ROTATION_LAGS), ROTATION_PAIRS)
+    if len(starts) < 10:
+        return None
+    wanted = sorted(set(starts) | {f + ROTATION_GAP for f in starts})
+    images = dict(zip(wanted, source.frames(root, episode.episode, main.key, wanted), strict=True))
+    tracks = verify.rotation_tracks(
+        [images[f] for f in starts], [images[f + ROTATION_GAP] for f in starts]
+    )
+    angles = {
+        k: np.array([angle(f + k, f + ROTATION_GAP + k) for f in starts]) for k in ROTATION_LAGS
+    }
+    return {"reference": reference, "gap_frames": ROTATION_GAP} | verify.focal_from_rotation(
+        tracks, angles, main.lens
+    )
 
 
 def verify_stats(errors: np.ndarray) -> dict[str, float]:

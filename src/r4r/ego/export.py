@@ -627,8 +627,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
     for name, s in stats.items():
         found = s.result()
-        if found is not None:
-            out_stats[name] = found
+        if found is None:  # no value anywhere in the root (a hand the source never has): nulls
+            empty = np.full(features[name][0] if features[name][0] != [1] else [1], np.nan)
+            found = {k: _nulls(empty) for k in ("min", "max", "mean", "std",
+                                                *(f"q{round(q * 100):02d}" for q in QUANTILES))}  # fmt: skip
+            found["count"] = [0]
+        out_stats[name] = found
     (out / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
     summary = {
         "family": family,

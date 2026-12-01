@@ -146,46 +146,78 @@ def _json(value: object) -> object:
     return str(value)
 
 
-def convert_file(
-    root: Root, family: str, relative: str, mano: ManoModel, dest: Path, log: Callable = print
-) -> dict:
-    """One data file with the unified features (module doc, 1.); returns its summary."""
+def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
+    """The episodes of a data file and their row spans; refuses a file already converted or
+    whose frames are not 0..length-1 in file order."""
+    source = pq.read_table(root.path(relative), columns=["episode_index", "frame_index"])
+    names = pq.read_schema(root.path(relative)).names
+    if any(c.startswith(("observation.base.", "observation.ee.", "observation.camera.", HAND_PREFIX))
+           for c in names):  # fmt: skip
+        raise ValueError(f"{relative}: already holds unified features (export from the source)")
+    spans = _spans(source["episode_index"].to_numpy(), relative)
+    frames = source["frame_index"].to_numpy()
+    for number, (start, stop) in spans.items():
+        if not np.array_equal(frames[start:stop], np.arange(stop - start)):
+            raise ValueError(f"{relative} episode {number}: frame_index is not 0..length-1")
+    return spans
+
+
+def convert_episode(
+    root: Root, family: str, number: int, count: int, mano: ManoModel
+) -> tuple[dict[str, np.ndarray] | None, dict]:
+    """One episode's columns (None when it failed) and its `meta/episodes` values (`r4r/error`
+    with the reason on a failure), plus `_meta`: the conversion metadata."""
     import time
 
     began = time.time()
-    load = adapter(family)
+    try:
+        episode = adapter(family)(root, number)
+        if episode.length != count:
+            raise ValueError(f"adapter gave {episode.length} frames, the file has {count}")
+        columns, meta = convert(episode, mano)
+        return columns, _episode_columns(meta) | {"_meta": meta, "_s": time.time() - began}
+    except Exception as error:  # one episode must not stop its file: NaN, with why
+        return None, {"r4r/error": f"{type(error).__name__}: {error}"[:300], "_s": time.time() - began}
+
+
+def convert_file(
+    root: Root, family: str, relative: str, mano: ManoModel, dest: Path, log: Callable = print
+) -> dict:
+    """One data file with the unified features (module doc, 1.), its episodes one after the
+    other; returns its summary."""
+    import time
+
+    began = time.time()
+    results = {}
+    for number, (start, stop) in file_episodes(root, relative).items():
+        results[number] = convert_episode(root, family, number, stop - start, mano)
+        log(_line(relative, number, stop - start, results[number][1]))
+    return write_file(root, relative, results, dest, time.time() - began)
+
+
+def _line(relative: str, number: int, count: int, row: dict) -> str:
+    if row.get("r4r/error"):
+        return f"{relative} ep {number}: FAILED {row['r4r/error']}"
+    return f"{relative} ep {number}: {count} frames, {row['_s']:.1f} s"
+
+
+def write_file(
+    root: Root, relative: str, results: dict[int, tuple[dict | None, dict]], dest: Path,
+    seconds: float,
+) -> dict:  # fmt: skip
+    """The data file with its episodes' columns (`results`: `convert_episode` per episode; a
+    failed one NaN, bool false), its `.parts` rows and summary; returns the summary."""
     source = pq.read_table(root.path(relative))
-    if any(c.startswith(("observation.base.", "observation.ee.", "observation.camera.", HAND_PREFIX))
-           for c in source.column_names):  # fmt: skip
-        raise ValueError(f"{relative}: already holds unified features (export from the source)")
-    order = source["episode_index"].to_numpy()
-    spans = _spans(order, relative)
-    frames = source["frame_index"].to_numpy()
-    done: dict[int, dict[str, np.ndarray]] = {}
-    rows: dict[int, dict[str, object]] = {}
+    spans = _spans(source["episode_index"].to_numpy(), relative)
+    if set(results) != set(spans):
+        raise ValueError(f"{relative}: results for {len(results)} of {len(spans)} episodes")
+    done = {n: c for n, (c, _) in results.items() if c is not None}
+    infos = {n: r["_meta"] for n, (_, r) in results.items() if "_meta" in r}
+    rows = {n: {k: v for k, v in r.items() if not k.startswith("_")} for n, (_, r) in results.items()}
     features: dict[str, tuple[tuple[int, ...], str]] = {}
-    infos: dict[int, dict] = {}
-    for number, (start, stop) in spans.items():
-        count = stop - start
-        t0 = time.time()
-        try:
-            if not np.array_equal(frames[start:stop], np.arange(count)):
-                raise ValueError("frame_index is not 0..length-1 in file order")
-            episode = load(root, number)
-            if episode.length != count:
-                raise ValueError(f"adapter gave {episode.length} frames, the file has {count}")
-            columns, meta = convert(episode, mano)
-            done[number] = columns
-            rows[number] = _episode_columns(meta)
-            infos[number] = meta
-            for name, value in columns.items():
-                features.setdefault(
-                    name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32")
-                )
-            log(f"{relative} ep {number}: {count} frames, {time.time() - t0:.1f} s")
-        except Exception as error:  # one episode must not stop its file: NaN, with why
-            rows[number] = {"r4r/error": f"{type(error).__name__}: {error}"[:300]}
-            log(f"{relative} ep {number}: FAILED {rows[number]['r4r/error']}")
+    for columns in done.values():
+        for name, value in columns.items():
+            features.setdefault(name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32"))
     table = source
     stats: dict[int, dict[str, object]] = {n: {} for n in spans}
     for name, (shape, dtype) in features.items():
@@ -213,8 +245,8 @@ def convert_file(
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
         "features": {n: [list(s), d] for n, (s, d) in features.items()},
-        "seconds": round(time.time() - began, 1),
-        "frames_per_s": round(table.num_rows / max(time.time() - began, 1e-6), 1),
+        "seconds": round(seconds, 1),
+        "episode_seconds": round(sum(r.get("_s", 0.0) for _, r in results.values()), 1),
         "infos": {str(n): _shared(m) for n, m in list(infos.items())[:1]},
         "calibrations": {
             str(n): {c: v["calibration"] for c, v in m["cameras"].items()}

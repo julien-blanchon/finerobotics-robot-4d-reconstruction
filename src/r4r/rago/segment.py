@@ -140,6 +140,8 @@ def main() -> None:
         out[f"e{episode}_width"] = np.array(masks.shape[-1])
         left[setup] -= 1
         if not left[setup]:
+            # a setup name may hold a folder (merged roots: "<task root>/<setup>")
+            (folder / f"{setup}.npz").parent.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(folder / f"{setup}.npz", **arrays.pop(setup))
             print(f"{setup}: {len(todo[setup])} episodes, {time.perf_counter() - start:.1f} s")
 

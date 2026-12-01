@@ -38,6 +38,8 @@ class Camera:
     lens: lenses.Lens
     source: str  # recorded | upstream | spec | self | estimated
     head_from_camera: np.ndarray | None  # 4×4; None: not rigid on the head (a wrist camera)
+    # Extra facts for the video feature's `camera.calibration` (e.g. a self-calibration's spread)
+    calibration_info: dict | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -123,6 +125,7 @@ def convert(episode: EgoEpisode, mano: ManoModel) -> tuple[dict[str, np.ndarray]
                 "height": camera.lens.height,
                 "source": camera.source,
                 "fit_residual_px": residual,
+                **(camera.calibration_info or {}),
             },
             "link": "head" if camera.head_from_camera is not None else None,
             "link_from_camera": None

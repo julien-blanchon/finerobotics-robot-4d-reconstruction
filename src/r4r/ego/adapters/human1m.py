@@ -50,6 +50,28 @@ SELF_K: dict[str, dict[str, tuple[float, float, float, float]]] = {
 }
 # Vendors whose NaN hand masks still carry real hands (all-zero hands stay invalid)
 NAN_MASK_MEANS_UNSTATED = ("d0d4ed55", "dc2746cb")
+# Per-root spread of the self-calibration (square-pixel focal fitted per episode, delivered px;
+# `selfcal__*.json`) and the episodes whose device is far off the root K
+SELF_K_SPREAD: dict[str, dict] = {
+    "22310db8-mono-1080p": {"focal_range": [193.3, 204.0], "focal_std": 3.4, "outliers": {}},
+    "dc2746cb-mono-1080p": {
+        "focal_range": [192.5, 206.2],
+        "focal_std": 4.1,
+        "outliers": {"24258": 373.6, "145548": 250.7},
+    },
+    "d0d4ed55-mono-1080p": {
+        "focal_range": [190.0, 205.5],
+        "focal_std": 4.4,
+        "outliers": {"376448": 144.7, "600000": 156.5},
+    },
+    "d0d4ed55-stereo-1200p": {"focal_range": [180.1, 211.2], "focal_std": 10.6, "outliers": {}},
+    "d0d4ed55-stereo-wrist-720p": {
+        "focal_range": [160.4, 198.3],
+        "focal_std": 11.2,
+        "outliers": {},
+        "note": "free fits are anisotropic (fy/fx 0.85-0.9); one square focal kept",
+    },
+}
 COLUMNS = (
     "publisher.observation.state.hand_left_cam",
     "publisher.observation.state.hand_right_cam",
@@ -142,7 +164,25 @@ def load(root: Root, episode: int, self_k: dict | None = None) -> EgoEpisode:
             meta.get(f"source/camera_intrinsics/{key}"), key, width, height, dataset, self_k
         )
         mount = {main: np.eye(4), "main_right": left_from_right}.get(key)
-        cameras.append(Camera(key=key, lens=lens, source=lens_source, head_from_camera=mount))
+        info_block = None
+        if lens_source == "self":
+            info_block = {
+                "self_calibration": {
+                    "method": "published 3D camera-frame hands vs MediaPipe 2D, 12 episodes, "
+                    "one K per root (r4r.ego.selfcal)",
+                    "meaning": "the focal of the publisher's 3D hands, not a lens calibration",
+                    **SELF_K_SPREAD.get(dataset, {}),
+                }
+            }
+        cameras.append(
+            Camera(
+                key=key,
+                lens=lens,
+                source=lens_source,
+                head_from_camera=mount,
+                calibration_info=info_block,
+            )
+        )
 
     position = column(rows, "publisher.observation.state.camera_position", 3)
     rotation = quat_to_matrix(

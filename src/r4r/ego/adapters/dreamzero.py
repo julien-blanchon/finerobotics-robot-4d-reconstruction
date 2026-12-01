@@ -9,6 +9,9 @@ each episode is an EgoVerse mecka clip (reports/g2.md):
   difference, ±1 frame is 2–4× worse);
 - no twin (~2.6 % of clips: their uid is not in the finerobotics mecka root): the mecka K (constant
   over all 41,610 mecka episodes, per-episode stats min = max) with hands NaN;
+- distortion 0 checked: straight-edge fits (`rago.plumb`, focal held, 24 episodes × 3 frames,
+  mecka twice and DreamZero once) give k1 -0.002 to -0.019, k2 ≈ 0, chain residual 0.38 → 0.38 px:
+  the edges are already straight; the wide view (104° HFOV) only looks bent;
 - mecka (`finerobotics/egoverse` `datasets/mecka`): a constant pinhole in
   `observation.hand_pose.camera` `[fx fy cx cy W H]` (delivered 512×288, distortion 0); hands in
   the camera frame (OpenCV, metres) as `observation.hand_pose.<side>_<joint>` with only the wrist

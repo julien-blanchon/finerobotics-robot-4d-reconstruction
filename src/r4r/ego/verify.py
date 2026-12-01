@@ -385,7 +385,11 @@ def focal_from_rotation(
     either angle (spread frames): picking the fastest reference turns biases the ratio.
 
     Returns lag, correlation, scale, implied focal, median relative error at `s` and at 1, and the
-    pair count. A plausibility check (parallax and stabilisation bias it), not a calibration.
+    pair count. A plausibility check, not a calibration: the Kabsch angle also takes up the parallax
+    of a translating head, so near scenes inflate the image angle. On ee4c2f1e (scene 0.2–0.6 m)
+    it reads 1.2–1.3× although stereo-triangulated features moved by the published pose (rotation
+    and translation, lag 0) land within 0.7–1.5 px with the recorded K; on 22310db8-stereo (far
+    scenes) it reads 1.01–1.05. Trust it only on far scenes.
     """
     from dataclasses import replace
 

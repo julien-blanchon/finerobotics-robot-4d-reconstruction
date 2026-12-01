@@ -43,6 +43,11 @@ overlays under `/tmp/blanchon1/ego/`). Target format: [`ego-spec.md`](ego-spec.m
 groot-x-embodiment-sim (sim G1), humanoid-everyday g1/h1 (teleop; h1 has r4r), vitra-teledata
 (teleop; geometry twin calibrated).
 
+## Scope now (user, 2026-12-01)
+
+Only data that is available or easy to get: no SLAM, no ViDiHand2, no learned-calibration passes for
+now. Missing head poses and hands stay NaN (listed above) until those passes are decided.
+
 ## Common tools to build
 
 1. Lens fitting (double sphere, radtan, Aria) → spec form + residual.

@@ -221,6 +221,7 @@ rw-rl/so101,stale_state,to_remove,1
 rw-rl/so101,too_short,to_remove,1
 sharpadex/sharpadex,duplicate_copy,"flagged (duplicate, kept)",345
 sharpadex/sharpadex,stale_state,to_remove,3
+soft-yubi-100h/soft-yubi-100h,black_camera,"flagged (top blank by source, episode kept)",5212
 soft-yubi-100h/soft-yubi-100h,black_video,to_remove,25
 soft-yubi-100h/soft-yubi-100h,duplicate_copy,"flagged (duplicate, kept)",215
 soft-yubi-100h/soft-yubi-100h,too_short,to_remove,8

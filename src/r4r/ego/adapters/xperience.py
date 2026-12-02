@@ -64,7 +64,9 @@ def upstream() -> pd.DataFrame:
 def world_from_camera(pose7: np.ndarray, valid: np.ndarray, t_c0_b: np.ndarray) -> np.ndarray:
     """Camera poses [T, 4, 4] from the SLAM world→body rows [T, 7] (xyzw), NaN where not valid."""
     body_from_world = from_pose7(np.where(valid[:, None], pose7, np.nan))
-    return invert(t_c0_b @ body_from_world)
+    out = invert(t_c0_b @ body_from_world)
+    out[~np.isfinite(body_from_world).all((-1, -2))] = np.nan
+    return out
 
 
 def load(root: Root, episode: int) -> EgoEpisode:

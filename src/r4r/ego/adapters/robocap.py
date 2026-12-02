@@ -33,7 +33,7 @@ from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego.frames import FLU_FROM_OPENCV, from_pose7, invert, transform
 from r4r.ego.hands import hand_valid, to_openpose, unify
 from r4r.ego.lens import Lens
-from r4r.ego.source import Root, column, episode_meta, episode_rows, filesystem, frames, info
+from r4r.ego.source import Root, column, episode_meta, episode_rows, frames, info
 
 DETECTOR = Path("/tmp/blanchon1/ego/models/hand_landmarker.task")
 SELF_CAL_FRAMES = 60
@@ -82,7 +82,7 @@ def device_median(extrinsics: np.ndarray) -> tuple[np.ndarray, dict[str, float]]
 @functools.cache
 def _episode_calibrations(root: Root) -> pd.DataFrame:
     """Device id and per-camera extrinsics of every episode-calibrated episode of the root."""
-    files = sorted(filesystem().glob(root.path("meta/episodes/chunk-*/file-*.parquet")))
+    files = sorted(root.fs().glob(root.path("meta/episodes/chunk-*/file-*.parquet")))
     wanted = [
         "source/device_id",
         "source/calibration",
@@ -90,7 +90,7 @@ def _episode_calibrations(root: Root) -> pd.DataFrame:
     ]
     parts = []
     for name in files:
-        table = pq.read_table(name, columns=wanted, filesystem=filesystem()).to_pandas()
+        table = pq.read_table(name, columns=wanted, filesystem=root.fs()).to_pandas()
         parts.append(table[table["source/calibration"] == "episode"])
     return pd.concat(parts, ignore_index=True)
 

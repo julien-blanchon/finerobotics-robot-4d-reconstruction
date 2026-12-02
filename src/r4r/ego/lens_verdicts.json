@@ -18,7 +18,8 @@
   "hand_self_calibration": "K fitted to publisher 3D hands vs MediaPipe (only independent when the hands come from another sensor)",
   "lens_fit_residual": "spec-form fit vs the publisher model",
   "lens_validity": "published polynomial invertible over the whole raster",
-  "vio_rotation_transfer": "matched features between frames i and i+2 predicted through K R K^-1 with R the VIO head rotation (far-scene rotation check; weak at small angles)"
+  "vio_rotation_transfer": "matched features between frames i and i+2 predicted through K R K^-1 with R the VIO head rotation (far-scene rotation check; weak at small angles)",
+  "anamorphic_raster_check": "fx/fy of the delivered raster vs the capture aspect: a 4:3 sensor squeezed into 16:9 gives fx/fy = 4/3 with fy\u00b7(H/2) spanning the 4:3 vertical field; frames inspected for the squeeze"
  },
  "cameras": {
   "finerobotics/human-1m-100k": {
@@ -1314,13 +1315,15 @@
     "head": {
      "verification": "plausible",
      "verification_methods": [
+      "anamorphic_raster_check",
       "plumb_line_scan",
       "visual_inspection"
      ],
      "error_px": 10.0,
      "references": [
       "https://huggingface.co/papers/2607.14183",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens)"
      ]
     }
    }

@@ -376,6 +376,14 @@ def write_file(
             source = source.drop_columns([name])
             filled.append(name)
             continue
+        both = np.isfinite(theirs) & np.isfinite(ours) if ours.shape == theirs.shape else None
+        if (name.endswith(".intrinsics") and both is not None and both.any()
+                and np.array_equal(ours[both], theirs[both])):  # fmt: skip
+            # equal wherever both have a value (a failed episode is NaN in ours; a delivered gap
+            # stays a gap): kept as delivered (coordinator 2026-12-02: partial stays untouched)
+            kept.append(name)
+            features.pop(name)
+            continue
         if ours.shape != theirs.shape or not np.array_equal(ours, theirs, equal_nan=True):
             diff = np.nanmax(np.abs(ours - theirs)) if ours.shape == theirs.shape else "shape"
             raise ValueError(f"{relative}: delivered {name} differs from the export's ({diff})")

@@ -365,6 +365,15 @@ def rotation_tracks(
     return out
 
 
+def rotation_matrix(tracks: tuple[np.ndarray, np.ndarray], lens: Lens) -> np.ndarray:
+    """`camera_second_from_camera_first`: the rotation best mapping the first rays onto the second (Kabsch)."""
+    a, _ = lens.unproject(tracks[0])
+    b, _ = lens.unproject(tracks[1])
+    ok = np.isfinite(a).all(-1) & np.isfinite(b).all(-1)
+    u, _, vt = np.linalg.svd(b[ok].T @ a[ok])
+    return u @ np.diag([1.0, 1.0, np.linalg.det(u @ vt)]) @ vt
+
+
 def rotation_angle(tracks: tuple[np.ndarray, np.ndarray], lens: Lens) -> float:
     """Angle (rad) of the rotation best mapping the first rays onto the second (Kabsch)."""
     a, _ = lens.unproject(tracks[0])
@@ -470,4 +479,57 @@ def content_box(images: Sequence[np.ndarray], threshold: int = 24) -> dict[str, 
         "bottom": int(rows[-1]),
         "left": int(cols[0]),
         "right": int(cols[-1]),
+    }
+
+
+def straight_lines(
+    images: Sequence[np.ndarray], lens: Lens, min_length: int = 100, band: float = 2.0,
+    k1s: np.ndarray | None = None,
+) -> dict:  # fmt: skip
+    """Straight-line check of a pinhole lens: per long edge segment (Canny + Hough), the radial
+    `k1` (added to the lens's own) that makes its edge pixels straightest after undistortion;
+    the median over segments and the corner displacement (px) it implies. A lens whose distortion is
+    right has median `k1` ≈ 0 (`error_px`: the corner displacement of that median)."""
+    k1s = np.linspace(-0.3, 0.3, 61) if k1s is None else k1s
+    found = []
+    for image in images:
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        edges = cv2.Canny(gray, 60, 160)
+        lines = cv2.HoughLinesP(edges, 1, np.pi / 360, 60, minLineLength=min_length, maxLineGap=4)
+        ys, xs = np.nonzero(edges)
+        pts = np.stack([xs, ys], 1).astype(float)
+        for x0, y0, x1, y1 in ([] if lines is None else lines[:, 0]):
+            a, b = np.array([x0, y0], float), np.array([x1, y1], float)
+            d = (b - a) / np.linalg.norm(b - a)
+            rel = pts - a
+            along = rel @ d
+            across = rel @ np.array([-d[1], d[0]])
+            keep = (np.abs(across) < band) & (along > 0) & (along < np.linalg.norm(b - a))
+            if keep.sum() < min_length * 0.6:
+                continue
+            seg = pts[keep]
+            costs = []
+            for k in k1s:
+                mx = (seg[:, 0] - lens.cx) / lens.fx
+                my = (seg[:, 1] - lens.cy) / lens.fy
+                r2 = mx * mx + my * my
+                # undistort approximately: divide by the added radial factor (small k)
+                s = 1 + k * r2
+                u = np.stack([mx / s, my / s], 1)
+                u = u - u.mean(0)
+                _, _, vt = np.linalg.svd(u, full_matrices=False)
+                t, n = u @ vt[0], u @ vt[1]
+                length = float(np.ptp(t))
+                c2 = np.polyfit(t, n, 2)[0]
+                costs.append(abs(c2) * length)  # sagitta / length (x4): scale free
+            found.append(float(k1s[int(np.argmin(costs))]))
+    if not found:
+        return {"segments": 0, "k1_median": None, "error_px": None}
+    k1 = float(np.median(found))
+    corner = np.hypot(max(lens.cx, lens.width - 1 - lens.cx) / lens.fx, max(lens.cy, lens.height - 1 - lens.cy) / lens.fy)
+    return {
+        "segments": len(found),
+        "k1_median": k1,
+        "k1_iqr": [float(np.percentile(found, 25)), float(np.percentile(found, 75))],
+        "error_px": float(abs(k1) * corner**3 * lens.fx),
     }

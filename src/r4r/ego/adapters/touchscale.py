@@ -75,7 +75,8 @@ def head_attitude(root: Root, episode: int, rows, lens: Lens) -> tuple[np.ndarra
     record = {"source": "imu", "sensor": "head IMU (Orbbec Gemini 345Lg), 6-axis, per frame as delivered",
               "yaw": "relative: the head forward at the first frame (gyro integration, no magnetometer)",
               "position": "unknown (NaN)", "camera_from_imu": "identity (kalibr T_cam_imu within 0.5 deg)",
-              "filter": "Mahony kp 1.0"}  # fmt: skip
+              "filter": "Mahony kp 1.0", "rate": "30 Hz: the delivered per-frame IMU columns (upstream 200 Hz in the shards)",
+              "vs_200hz_deg": "<= 0.2 on a typical episode, <= 0.8 on the fastest head of shard 0"}  # fmt: skip
     if ok.sum() < 10 or not ok[:10].all():
         record["error"] = "IMU missing"
         return out, record

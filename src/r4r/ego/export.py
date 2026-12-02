@@ -53,7 +53,7 @@ EGO_VIDEO_KEYS = ("camera.lens", "camera.calibrated", "camera.calibration", "cam
 
 # root-level keys of an orientation-only head (`EgoEpisode.orientation`); the rest (lag_s, fit
 # figures) is per episode, in `r4r/record` base.orientation
-ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu")
+ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu", "filter", "rate", "vs_200hz_deg")
 
 
 def previous_ego(info: dict) -> set[str]:

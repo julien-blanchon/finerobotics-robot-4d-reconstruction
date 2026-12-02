@@ -198,7 +198,7 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
            if columns and f"{HAND_PREFIX}.mano.valid" in columns else {}),
         "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
         "r4r/hands/valid_fraction": [float(x) for x in meta["hands"]["valid_fraction"]],
-        "r4r/record": json.dumps(meta, default=_json, allow_nan=True),
+        "r4r/record": dumps(meta),
     }
     for cam, c in meta["cameras"].items():
         link = c.get("link_from_camera")
@@ -216,6 +216,27 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
             f"r4r/camera/{cam}/fit_residual_px": float(c["calibration"]["fit_residual_px"]),
         }
     return out
+
+
+def finite(value: object) -> object:
+    """`value` with every NaN/±Infinity float (also inside numpy values, lists, dicts) as None:
+    strict JSON (the viewer's parser refuses NaN; 2026-12-02)."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite(v) for v in value]
+    return value
+
+
+def dumps(value: object, **kwargs) -> str:
+    """Strict JSON: NaN/Infinity as null (`finite`), refused if any remains."""
+    return json.dumps(finite(json.loads(json.dumps(value, default=_json, allow_nan=True))), allow_nan=False, **kwargs)
 
 
 def _json(value: object) -> object:
@@ -353,7 +374,7 @@ def write_file(
         "hands": {str(n): {k: m["hands"][k] for k in ("camera", "source")} for n, m in infos.items()},
         "notes": {str(n): m.get("notes", {}) for n, m in list(infos.items())[:1]},
     }
-    (dest / PARTS / f"{name}.json").write_text(json.dumps(summary, default=_json) + "\n")
+    (dest / PARTS / f"{name}.json").write_text(dumps(summary) + "\n")
     return summary
 
 
@@ -725,7 +746,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
     } | provenance
     (out / "meta").mkdir(parents=True, exist_ok=True)
-    (out / "meta" / "info.json").write_text(json.dumps(new_info, indent=2) + "\n")
+    (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")
     old_stats = Path(root.path("meta/stats.json"))
     out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
     for name, s in stats.items():
@@ -736,7 +757,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
                                                 *(f"q{round(q * 100):02d}" for q in QUANTILES))}  # fmt: skip
             found["count"] = [0]
         out_stats[name] = found
-    (out / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+    (out / "meta" / "stats.json").write_text(dumps(out_stats) + "\n")
     summary = {
         "family": family,
         "files": len(files),

@@ -874,7 +874,7 @@ def _calibration(calib: list[dict]) -> dict | None:
     if not calib:
         return None
     first = calib[0]
-    same = all(np.allclose(c["params"], first["params"], equal_nan=True) for c in calib)
+    same = all(np.allclose(np.asarray(c["params"], float), np.asarray(first["params"], float), equal_nan=True) for c in calib)  # null (strict JSON) as NaN
     return {
         "model": first["model"],
         "params": first["params"] if same else None,

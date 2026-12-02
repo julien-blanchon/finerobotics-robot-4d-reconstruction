@@ -156,8 +156,11 @@ def load(root: Root, episode: int) -> EgoEpisode:
     world_from_head = np.full((length, 4, 4), np.nan)
     pose_notes: dict = {"pose": "none in the EgoVerse store"}
     source = "upstream"
+    if record is not None and record["total_frames"] != length + 1:  # zarr reprocessed: not aligned
+        pose_notes = {"pose": f"none: EgoVerse zarr {record['prefix']} has {record['total_frames']} frames, "
+                              f"this clip {length} (+1 expected; reprocessed upstream)"}  # fmt: skip
+        record = None
     if record is not None:
-        assert record["total_frames"] == length + 1, (uid, record["total_frames"], length)
         world_from_head, pose_notes = head_track(record, 0, length)
         k = recorded_lens(record, width, height, "mecka")
         if k is not None:

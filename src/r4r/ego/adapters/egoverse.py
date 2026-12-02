@@ -122,8 +122,8 @@ def device_of(prefix: str) -> str:
 
 
 @functools.cache
-def uid_pieces(root: Root) -> dict[int, tuple[str, int]]:
-    """Episode -> (source uid, frame offset in that source episode): pieces by episode_index."""
+def uid_pieces(root: Root) -> dict[int, tuple[str, int, int]]:
+    """Episode -> (source uid, frame offset in it, the uid's summed length): pieces by episode_index."""
     rows = []
     for name, _, _ in _episode_files(root):
         t = pq.read_table(name, columns=["episode_index", "source/episode_uid", "length"],
@@ -132,15 +132,16 @@ def uid_pieces(root: Root) -> dict[int, tuple[str, int]]:
     return pieces(rows)
 
 
-def pieces(rows: list[tuple[int, str, int]]) -> dict[int, tuple[str, int]]:
-    """(episode_index, uid, length) -> {episode_index: (uid, offset)}: a uid's pieces follow
-    each other in episode_index order (checked: lengths sum to the zarr's total_frames)."""
+def pieces(rows: list[tuple[int, str, int]]) -> dict[int, tuple[str, int, int]]:
+    """(episode_index, uid, length) -> {episode_index: (uid, offset, total)}: a uid's pieces
+    follow each other in episode_index order; `total` is their summed length (equal to the
+    zarr's total_frames when the zarr is the one the root was made from)."""
     out: dict[int, tuple[str, int]] = {}
     seen: dict[str, int] = {}
     for index, uid, length in sorted(rows):
         out[index] = (uid, seen.get(uid, 0))
         seen[uid] = seen.get(uid, 0) + int(length)
-    return out
+    return {index: (uid, offset, seen[uid]) for index, (uid, offset) in out.items()}
 
 
 def jumps(world_from_head: np.ndarray, exempt: np.ndarray) -> np.ndarray:
@@ -197,13 +198,28 @@ def load(root: Root, episode: int) -> EgoEpisode:
     lens, lens_notes = hand_pose.lens(rows)
     t = len(rows)
     found = device(lens.fx, lens.fy)
-    uid, offset = uid_pieces(root)[episode]
+    uid, offset, expected = uid_pieces(root)[episode]
     assert uid == str(meta.get("source/episode_uid")), (uid, meta.get("source/episode_uid"))
     record = egoverse_store.lookup(uid)
     world_from_head = np.full((t, 4, 4), np.nan)
     source = "recorded"
     pose_notes: dict = {}
-    if record is not None:
+    if record is not None and record["total_frames"] != expected:
+        # 48 Aria zarrs were reprocessed after the root was made (frame counts differ by -46..+79):
+        # rows and zarr frames no longer correspond, so no pose (the recorded K still applies)
+        pose_notes["pose"] = (f"none: EgoVerse zarr {record['prefix']} has {record['total_frames']} frames, "
+                              f"this source episode {expected} (reprocessed upstream; frames not aligned)")  # fmt: skip
+        dev = device_of(record["prefix"])
+        k = recorded_lens(record, lens.width, lens.height, dev)
+        if k is not None:
+            lens_notes["delivered_k"] = [lens.fx, lens.fy, lens.cx, lens.cy]
+            lens = lens.with_vector(np.array([*k, 0.0, 0.0, 0.0]))
+            source = "upstream" if dev == "aria" else "recorded"
+        if dev != found:
+            pose_notes["device_corrected"] = dev
+        found = dev
+        record = None
+    elif record is not None:
         if device_of(record["prefix"]) != found:
             pose_notes["device_corrected"] = device_of(record["prefix"])
             pose_notes["device_corrected_reason"] = (
@@ -221,7 +237,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         source = "upstream" if found == "aria" else "recorded"
         pose_notes |= {"egoverse_prefix": record["prefix"], "frame_offset": offset, "lag_s": 0.0,
                        "pose": "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"}  # fmt: skip
-    elif found == "aria":
+    elif found == "aria" and "delivered_k" not in lens_notes:
         lens_notes["delivered_k"] = [lens.fx, lens.fy, lens.cx, lens.cy]
         lens = lens.with_vector(np.array([*ARIA_LENS, 0.0, 0.0, 0.0]))
         source = "upstream"
@@ -248,7 +264,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         notes={
             "device": found,
             "upstream_episode_uid": uid,
-            "pose": "none in the EgoVerse store" if record is None else "",
+            "pose": "none in the EgoVerse store",
             **pose_notes,
             **lens_notes,
             "base_qa": QA,

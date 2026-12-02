@@ -7,6 +7,7 @@ read through row-group filters, and frames are decoded from byte ranges of the s
 from __future__ import annotations
 
 import functools
+import io
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -196,7 +197,50 @@ _CDN: dict[str, tuple[float, str, int]] = {}
 CDN_TTL_S = 900.0
 
 
-def cdn_open(path: str, block_size: int = 2**22):  # noqa: ANN201 (a binary file object)
+class _RangeFile(io.RawIOBase):
+    """A read-only seekable view of a URL through HTTP range GETs (httpx, retried)."""
+
+    def __init__(self, url: str, size: int) -> None:
+        self.url, self.size, self.position = url, size, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.position
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        base = {0: 0, 1: self.position, 2: self.size}[whence]
+        self.position = max(0, base + offset)
+        return self.position
+
+    def readinto(self, buffer) -> int:  # noqa: ANN001
+        import time
+
+        import httpx
+
+        if self.position >= self.size or len(buffer) == 0:
+            return 0
+        last = min(self.size, self.position + len(buffer)) - 1
+        for attempt in range(6):
+            try:
+                reply = httpx.get(self.url, headers={"Range": f"bytes={self.position}-{last}"}, timeout=120)
+                reply.raise_for_status()
+                break
+            except httpx.HTTPError:
+                if attempt == 5:
+                    raise
+                time.sleep(2.0 * 2**attempt)
+        data = reply.content
+        buffer[: len(data)] = data
+        self.position += len(data)
+        return len(data)
+
+
+def cdn_open(path: str, block_size: int = 2**22) -> io.BufferedReader:
     """Open `datasets/<repo>@<revision>/<file>` for range reads without Hub API calls: one
     `/resolve/` request (the resolvers quota, 20k / 5 min, not the shared 3k API quota) gives the
     file's CDN URL and size, cached per process for 15 min; reads are ranged GETs on the CDN.
@@ -204,32 +248,30 @@ def cdn_open(path: str, block_size: int = 2**22):  # noqa: ANN201 (a binary file
     import os
     import time
 
-    import fsspec
-    import requests
+    import httpx
 
     now = time.time()
     hit = _CDN.get(path)
     if hit is None or now - hit[0] > CDN_TTL_S:
         kind, rest = path.split("/", 1)
-        repo_rev, file = rest.split("/", 2)[:2], rest.split("/", 2)[2]
-        repo, revision = "/".join(repo_rev).split("@")
-        url = f"https://huggingface.co/{kind}/{repo}/resolve/{revision}/{file}"
+        owner, name_rev, file = rest.split("/", 2)
+        name, revision = name_rev.split("@")
+        url = f"https://huggingface.co/{kind}/{owner}/{name}/resolve/{revision}/{file}"
         token = os.environ.get("HF_TOKEN")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         for attempt in range(8):
-            reply = requests.head(url, headers=headers, allow_redirects=False, timeout=60)
+            reply = httpx.head(url, headers=headers, follow_redirects=False, timeout=60)
             if reply.status_code != 429:
                 break
             time.sleep(min(60.0, 5.0 * 2**attempt))
         if reply.status_code == 404:
             raise FileNotFoundError(path)
         if reply.status_code not in (301, 302, 307):
-            reply.raise_for_status()
             raise OSError(f"{path}: resolve gave {reply.status_code} without a redirect")
         location = reply.headers["location"]
         if location.startswith("/"):  # a relative redirect (renamed repo): resolve it once more
-            location = requests.head(f"https://huggingface.co{location}", headers=headers,
-                                     allow_redirects=False, timeout=60).headers["location"]  # fmt: skip
+            location = httpx.head(f"https://huggingface.co{location}", headers=headers,
+                                  follow_redirects=False, timeout=60).headers["location"]  # fmt: skip
         size = int(reply.headers.get("x-linked-size") or reply.headers["content-length"])
         hit = _CDN[path] = (now, location, size)
-    return fsspec.filesystem("http").open(hit[1], "rb", block_size=block_size, size=hit[2])
+    return io.BufferedReader(_RangeFile(hit[1], hit[2]), buffer_size=block_size)

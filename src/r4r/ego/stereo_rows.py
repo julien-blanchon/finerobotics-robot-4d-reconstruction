@@ -132,9 +132,9 @@ class RangeFile(io.RawIOBase):
 
 
 def decode(
-    container, starts_indices: Sequence[tuple[float, int]], fps: float
+    container, starts_indices: Sequence[tuple[float, int]], fps: float, fmt: str = "gray"
 ) -> dict[float, np.ndarray]:  # noqa: ANN001
-    """Grey frames (uint8 [H, W]) at times `start + index / fps` from an open av container, in time order."""
+    """Frames (uint8 [H, W] grey, or `fmt` e.g. rgb24) at times `start + index / fps` from an open av container, in time order."""
     stream = container.streams.video[0]
     out: dict[float, np.ndarray] = {}
     targets = sorted({round(s + i / fps, 6) for s, i in starts_indices})
@@ -146,7 +146,7 @@ def decode(
             frames = container.decode(stream)
         for frame in frames:
             if frame.time is not None and frame.time >= target - 0.5 / fps:
-                out[target] = frame.to_ndarray(format="gray")
+                out[target] = frame.to_ndarray(format=fmt)
                 last = frame.time
                 break
     return out

@@ -323,7 +323,7 @@ def write_file(
     for columns in done.values():
         for name, value in columns.items():
             features.setdefault(name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32"))
-    kept = []
+    kept, filled = [], []
     for name in [n for n in features if n in source.column_names]:
         # a delivered column of the same name (TouchScale's, RoboCap's camera intrinsics): kept
         # as delivered when the export's values equal it, else the file is refused
@@ -333,6 +333,12 @@ def write_file(
             for n, (a, b) in spans.items()
         ]).reshape(source.num_rows, -1).astype(np.float32)  # fmt: skip
         theirs = _flat_column(source[name], source.num_rows).astype(np.float32)
+        if name.endswith(".intrinsics") and not np.isfinite(theirs).any() and np.isfinite(ours).any():
+            # delivered unknown (NaN in every row): filled with the export's (coordinator
+            # 2026-12-02: human-1m self-calibrated K); finalize refuses a root filled only in part
+            source = source.drop_columns([name])
+            filled.append(name)
+            continue
         if ours.shape != theirs.shape or not np.array_equal(ours, theirs, equal_nan=True):
             diff = np.nanmax(np.abs(ours - theirs)) if ours.shape == theirs.shape else "shape"
             raise ValueError(f"{relative}: delivered {name} differs from the export's ({diff})")
@@ -359,6 +365,7 @@ def write_file(
         "file": relative,
         "pieces": pieces,
         "kept_delivered": kept,
+        "filled_delivered": filled,
         "rows": table.num_rows,
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
@@ -653,6 +660,10 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     lacking = [s["file"] for s in summaries if set(s["features"]) != set(features)]
     if lacking:
         raise SystemExit(f"{len(lacking)} files lack some features (all episodes failed?): {lacking[:5]}")
+    for name in {n for x in summaries for n in x.get("filled_delivered", [])}:
+        partial = [x["file"] for x in summaries if name not in x.get("filled_delivered", [])]
+        if partial:
+            raise SystemExit(f"{name}: delivered all-NaN filled in some files, not in {partial[:3]}: held")
     episodes_total = sum(x["episodes"] for x in summaries)
     failed_total = sum(len(x["failed"]) for x in summaries)
     if not features:
@@ -678,6 +689,8 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         table = pq.read_table(source)
         if redo:
             table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
+        refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
+        table = table.drop_columns([c for c in table.column_names if any(c.startswith(f"stats/{n}/") for n in refilled)])
         clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")

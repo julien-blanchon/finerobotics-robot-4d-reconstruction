@@ -39,6 +39,17 @@ UPSTREAM = "HubLabs/HubEgo-100K"
 DEVICE_FROM_CAMERA = np.array([[0.0, -1, 0], [-1, 0, 0], [0, 0, -1]])
 GRAVITY_TOLERANCE_DEG = 2.0  # attitude vs recorded gravity: larger median -> orientation NaN
 MAX_GAP_S = 0.05  # a frame without a motion sample this close: NaN
+# lens verdict: reports/lens-audit.json + the stabilisation check (2026-12-02). No capture-stabilisation
+# field in the MCAP meta_json; electronic stabilisation would damp the image roll against the gyro,
+# but on 8 episodes (iOS + Android) the optical-axis roll follows the gyro 1:1 (corr 0.91-0.998,
+# slope 0.93-1.19): stabilisation off, no ~10 % crop. Pitch/yaw slopes (focal-sensitive) median
+# 0.94 / 1.04, parallax-noisy.
+LENS_CHECK = {"verification": "plausible",
+              "verification_methods": ["device field of view (spec)", "plumb_line_scan", "gyro_rotation_focal",
+                                       "stabilisation off: image roll vs gyro 1:1 on 8 episodes"],
+              "error_px": 10.0,
+              "references": ["https://arxiv.org/abs/2611.21938", "/tmp/blanchon1/ego/reports/lens-audit.md",
+                             "upstream MCAP meta_json device block (no stabilisation field)"]}  # fmt: skip
 WINDOW_S = 40.0  # video seconds (middle of the episode) for the lag fit
 COLUMNS = ("publisher.observation.imu", "publisher.observation.capture_time_s")
 
@@ -130,7 +141,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         gravity_aligned=True,
         metric=False,
         orientation=orientation,
-        cameras=(Camera(key=KEY, lens=lens, source="spec", head_from_camera=np.eye(4)),),
+        cameras=(Camera(key=KEY, lens=lens, source="spec", head_from_camera=np.eye(4), calibration_info=LENS_CHECK),),
         hands=no_hands(t),
         hand_source="none",
         notes={

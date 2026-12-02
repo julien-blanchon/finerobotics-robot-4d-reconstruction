@@ -266,6 +266,10 @@ def cdn_open(path: str, block_size: int = 2**22) -> io.BufferedReader:
             time.sleep(min(60.0, 5.0 * 2**attempt))
         if reply.status_code == 404:
             raise FileNotFoundError(path)
+        if reply.status_code == 200:  # a small file kept in git (not xet/LFS): served directly
+            whole = httpx.get(url, headers=headers, follow_redirects=True, timeout=120)
+            whole.raise_for_status()
+            return io.BufferedReader(io.BytesIO(whole.content))
         if reply.status_code not in (301, 302, 307):
             raise OSError(f"{path}: resolve gave {reply.status_code} without a redirect")
         location = reply.headers["location"]

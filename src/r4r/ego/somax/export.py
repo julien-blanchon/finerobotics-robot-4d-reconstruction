@@ -35,11 +35,18 @@ INPUTS = [HAND + "joints", HAND + "joint_valid", HAND + "valid"]
 
 
 def column(values: np.ndarray) -> pa.Array:
-    """`[T, *shape]` as LeRobot stores it: a scalar for `[1]`, else nested fixed-size lists."""
+    """`[T, *shape]` as LeRobot stores it: nested fixed-size lists for 1-2 dims, variable-length
+    nested lists for 3+ (HF datasets' Array3D storage)."""
     kind = {np.dtype(bool): pa.bool_(), np.dtype(np.int32): pa.int32()}.get(values.dtype, pa.float32())
     flat = pa.array(values.reshape(-1), kind)
     for size in reversed(values.shape[1:]):
         flat = pa.FixedSizeListArray.from_arrays(flat, size)
+    if len(values.shape) >= 4:  # 3+ dims (hand_pose [2, 24, 3]): variable-length nested lists, as
+        # r4r.ego.export: a 3-level fixed-size list segfaults LeRobot's filtered load (2026-12-01/02)
+        def var(t: pa.DataType) -> pa.DataType:
+            return pa.list_(var(t.value_type)) if pa.types.is_fixed_size_list(t) else t
+
+        flat = flat.cast(var(flat.type))
     return flat
 
 

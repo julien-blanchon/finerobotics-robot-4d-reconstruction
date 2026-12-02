@@ -53,6 +53,8 @@ class RangeFile(io.RawIOBase):
             self.cdn = r.headers.get("Location") or self.url
             if self.cdn.startswith("/"):
                 self.cdn = HUB + self.cdn
+            # a plain (non-LFS) file is served by the Hub itself: the ranges need the token too
+            self.auth = {"Authorization": f"Bearer {token}"} if self.cdn.startswith(HUB) else {}
             size = r.headers.get("X-Linked-Size") or r.headers.get("Content-Length")
             self.size = int(size)
             return
@@ -68,7 +70,9 @@ class RangeFile(io.RawIOBase):
         for attempt in range(8):
             try:
                 r = self._session().get(
-                    self.cdn, headers={"Range": f"bytes={start}-{end}"}, follow_redirects=True
+                    self.cdn,
+                    headers={"Range": f"bytes={start}-{end}", **self.auth},
+                    follow_redirects=True,
                 )
                 if r.status_code in (401, 403):  # signed URL expired
                     self._resolve()

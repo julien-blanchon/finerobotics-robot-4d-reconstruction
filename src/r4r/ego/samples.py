@@ -245,7 +245,6 @@ SAMPLES |= {
                 source.Root(
                     repo="finerobotics/captaincook4d",
                     root="datasets/human-egocentric--hololens_sync_pv_video",
-                    revision="1cfb1154d0b2b04b78eea6fc8b2fb1fa1afec4d3",
                 ),
                 e,
             )

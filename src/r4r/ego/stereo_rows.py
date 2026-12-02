@@ -16,6 +16,7 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+import av
 import numpy as np
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ class RangeFile(io.RawIOBase):
         return done
 
 
-def decode(
+def decode(  # noqa: C901
     container, starts_indices: Sequence[tuple[float, int]], fps: float, fmt: str = "gray"
 ) -> dict[float, np.ndarray]:  # noqa: ANN001
     """Frames (uint8 [H, W] grey, or `fmt` e.g. rgb24) at times `start + index / fps` from an open av container, in time order."""
@@ -140,15 +141,22 @@ def decode(
     targets = sorted({round(s + i / fps, 6) for s, i in starts_indices})
     last = None
     for target in targets:
-        if last is None or target - last > 1.0:
-            # backward seek: the last keyframe at or before the target
-            container.seek(int(max(target - 0.5 / fps, 0.0) / stream.time_base), stream=stream)
-            frames = container.decode(stream)
-        for frame in frames:
-            if frame.time is not None and frame.time >= target - 0.5 / fps:
-                out[target] = frame.to_ndarray(format=fmt)
-                last = frame.time
+        for back in (0.5 / fps, 1.0, 3.0):  # a corrupt packet near the keyframe: seek further back
+            try:
+                if back > 0.5 / fps or last is None or target - last > 1.0:
+                    # backward seek: the last keyframe at or before the target
+                    container.seek(int(max(target - back, 0.0) / stream.time_base), stream=stream)
+                    frames = container.decode(stream)
+                for frame in frames:
+                    if frame.time is not None and frame.time >= target - 0.5 / fps:
+                        out[target] = frame.to_ndarray(format=fmt)
+                        last = frame.time
+                        break
                 break
+            except av.error.InvalidDataError:
+                last = None
+    return out
+
     return out
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import av
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from fsspec.implementations.local import LocalFileSystem
@@ -80,9 +81,13 @@ def episode_meta(root: Root, episode: int) -> pd.Series:
     """The episodes-table row of `episode`."""
     for name, first, last in _episode_files(root):
         if first <= episode <= last:
-            table = pq.read_table(
-                name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
-            )
+            if root.local is not None:  # a local copy: the file (bar `stats/*`) read once per process
+                whole = _local_episodes(name)
+                table = whole.filter(pc.equal(whole["episode_index"], episode))
+            else:
+                table = pq.read_table(
+                    name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+                )
             return table.to_pandas().iloc[0]
     message = f"episode {episode} not in {root}"
     raise KeyError(message)
@@ -95,10 +100,30 @@ def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None)
         f"data/chunk-{int(meta['data/chunk_index']):03d}/file-{int(meta['data/file_index']):03d}.parquet"
     )
     wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
-    table = pq.read_table(
-        name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
-    )
+    if root.local is not None:  # a local copy: the file read once per process, episodes sliced
+        whole, spans = _local_table(name, None if wanted is None else tuple(wanted))
+        start, stop = spans[episode]
+        table = whole.slice(start, stop - start)
+    else:
+        table = pq.read_table(
+            name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+        )
     return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
+
+
+@functools.lru_cache(maxsize=2)
+def _local_episodes(path: str) -> pa.Table:
+    names = [n for n in pq.read_schema(path).names if not n.startswith("stats/")]
+    return pq.read_table(path, columns=names)
+
+
+@functools.lru_cache(maxsize=2)  # the adapter's columns of one file per process (egoverse aria OOM)
+def _local_table(path: str, columns: tuple[str, ...] | None) -> tuple[pa.Table, dict[int, tuple[int, int]]]:
+    table = pq.read_table(path, columns=None if columns is None else list(columns))
+    order = table["episode_index"].to_numpy()
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    starts, stops = [0, *cuts.tolist()], [*cuts.tolist(), len(order)]
+    return table, {int(order[a]): (a, b) for a, b in zip(starts, stops, strict=True)}
 
 
 def column(rows: pd.DataFrame, name: str, width: int | None = None) -> np.ndarray:

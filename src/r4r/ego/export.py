@@ -66,7 +66,14 @@ def adapter(family: str) -> Callable[[Root, int], EgoEpisode]:
     import importlib
 
     module = FAMILY_MODULES.get(family, family)
-    return importlib.import_module(f"r4r.ego.adapters.{module}").load
+    load = importlib.import_module(f"r4r.ego.adapters.{module}").load
+    if module == "robocap":  # the published K only: self-calibrating the rest (~4 %) is a later pass
+        return importlib.import_module("r4r.ego.adapters.robocap").load_published
+    if module == "touchscale":  # the upstream K cross-check (samples) reads upstream per episode
+        import functools
+
+        return functools.partial(load, check_upstream=False)
+    return load
 
 
 # -- 1. one data file ----------------------------------------------------------------------
@@ -82,8 +89,10 @@ def _spans(order: np.ndarray, name: str) -> dict[int, tuple[int, int]]:
 
 
 def column(values: np.ndarray) -> pa.Array:
-    """`[T, *shape]` values as LeRobot stores a feature: a scalar for `[1]`, else nested
-    fixed-size lists; float32, or bool for a bool feature."""
+    """`[T, *shape]` values as LeRobot stores a feature: a scalar for `[1]`, nested fixed-size
+    lists for one or two dimensions, variable-length nested lists for three or more (HF
+    datasets' Array3D storage: a 3-level fixed-size list segfaults `Dataset.from_parquet` with
+    LeRobot's episode filter over files of several row groups, 2026-12-01); float32, or bool."""
     kind = pa.bool_() if values.dtype == np.bool_ else pa.float32()
     shape = values.shape[1:]
     flat = pa.array(values.reshape(-1), kind)
@@ -91,7 +100,57 @@ def column(values: np.ndarray) -> pa.Array:
         return flat
     for size in reversed(shape):
         flat = pa.FixedSizeListArray.from_arrays(flat, size)
-    return flat
+    return variable_lists(flat) if len(shape) >= 3 else flat
+
+
+def variable_lists(array: pa.Array | pa.ChunkedArray) -> pa.Array | pa.ChunkedArray:
+    """Nested fixed-size lists cast to variable-length nested lists (same values)."""
+
+    def var(kind: pa.DataType) -> pa.DataType:
+        if pa.types.is_fixed_size_list(kind) or pa.types.is_list(kind):
+            return pa.list_(var(kind.value_type))
+        return kind
+
+    return array.cast(var(array.type))
+
+
+def retype_file(source: Path, target: Path) -> list[str]:
+    """`source` written to `target` with every 3-level fixed-size list column as variable-length
+    lists (`column`), row groups kept; every column checked equal to the source (values, nulls;
+    the retyped ones through `variable_lists`). Returns the retyped columns ([]: nothing to do,
+    `target` not written)."""
+    handle = pq.ParquetFile(source)
+    schema = handle.schema_arrow
+    names = [f.name for f in schema if needs_retype(f.type)]
+    if not names:
+        return []
+    fields = [pa.field(f.name, variable_lists(pa.array([], f.type)).type) if f.name in names else f for f in schema]
+    new_schema = pa.schema(fields, metadata=schema.metadata)
+    partial = target.with_name(f".{target.name}.partial")
+    with pq.ParquetWriter(partial, new_schema, compression="zstd") as writer:
+        for i in range(handle.num_row_groups):
+            group = handle.read_row_group(i)
+            for name in names:
+                group = group.set_column(group.column_names.index(name), name, variable_lists(group[name]))
+            writer.write_table(group, row_group_size=group.num_rows)
+    before, after = pq.read_table(source), pq.read_table(partial)
+    if before.num_rows != after.num_rows or before.column_names != after.column_names:
+        raise ValueError(f"{source}: rows or columns changed by the retype")
+    for name in before.column_names:
+        expected = variable_lists(before[name]) if name in names else before[name]
+        if not same(after[name], expected):
+            raise ValueError(f"{source}: column {name} changed by the retype")
+    partial.rename(target)
+    return names
+
+
+def needs_retype(kind: pa.DataType) -> bool:
+    """A column of three or more nested fixed-size list levels (see `column`)."""
+    depth = 0
+    while pa.types.is_fixed_size_list(kind):
+        depth += 1
+        kind = kind.value_type
+    return depth >= 3
 
 
 def episode_stats(value: np.ndarray) -> dict[str, list]:
@@ -107,12 +166,31 @@ def episode_stats(value: np.ndarray) -> dict[str, list]:
             "max": np.nanmax(flat, 0) if len(flat) else flat.sum(0) * np.nan,
             "mean": np.nanmean(flat, 0),
             "std": np.nanstd(flat, 0),
-            **{f"q{round(q * 100):02d}": np.nanquantile(flat, q, 0) for q in QUANTILES},
+            **dict(zip((f"q{round(q * 100):02d}" for q in QUANTILES), _nanquantiles(flat, QUANTILES), strict=True)),
         }
     out = {k: _nulls(v.reshape(shape) if tuple(shape) != (1,) else v) for k, v in found.items()}
     # frames with a value (any component finite): a hand the source never has (HRDexDB's left)
     # is NaN in its components only, and the root's statistics weigh each component apart
     out["count"] = [int(np.isfinite(flat).any(1).sum())]
+    return out
+
+
+def _nanquantiles(flat: np.ndarray, qs) -> list[np.ndarray]:  # noqa: ANN001
+    """`np.nanquantile(flat, q, 0)` (linear) for every q, vectorised over the columns: one sort
+    (NaN last) instead of numpy's per-column loop (3 s of a 12 s data file, 2026-12-02)."""
+    ordered = np.sort(flat, 0)
+    count = np.isfinite(flat).sum(0)
+    columns = np.arange(flat.shape[1])
+    out = []
+    for q in qs:
+        pos = q * np.maximum(count - 1, 0)
+        lo = np.floor(pos).astype(np.int64)
+        hi = np.minimum(lo + 1, np.maximum(count - 1, 0))
+        frac = pos - lo
+        a, b = ordered[lo, columns], ordered[hi, columns]
+        value = a + (b - a) * frac
+        value = np.where(frac == 0, a, value)
+        out.append(np.where(count > 0, value, np.nan))
     return out
 
 
@@ -133,11 +211,13 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
     link `world`: its pose in the episode frame, as output-spec.md says)."""
     out: dict[str, object] = {
         "r4r/error": None,
+        **({"r4r/hands/scale_factor": [float(x) for x in meta["notes"]["hand_scale_factor"]]}
+           if "hand_scale_factor" in meta.get("notes", {}) else {}),
         **({"r4r/hands/mano_fit_mm": float(meta["hands"]["mano_fit_mm"]["median"])}
            if columns and f"{HAND_PREFIX}.mano.valid" in columns else {}),
         "r4r/base/tracked_fraction": float(meta["base"]["tracked_fraction"]),
         "r4r/hands/valid_fraction": [float(x) for x in meta["hands"]["valid_fraction"]],
-        "r4r/record": json.dumps(meta, default=_json, allow_nan=True),
+        "r4r/record": dumps(meta),
     }
     for cam, c in meta["cameras"].items():
         link = c.get("link_from_camera")
@@ -157,6 +237,39 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
     return out
 
 
+# Roots whose delivered `observation.camera.<cam>.intrinsics` (the publisher's double-sphere
+# fx fy cx cy, scaled) are replaced by the spec KB4 fit (coordinator 2026-12-02)
+REPLACE_INTRINSICS = {
+    "finerobotics/human-1m-100k:datasets/22310db8-stereo-1200p",
+    "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p",
+    "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p-b",
+}
+REPLACED_NOTE = ("replaced by the r4r-ego export: was the publisher's double-sphere fx fy cx cy scaled to the "
+                 "delivered raster; now the spec KB4 fit (pairs with observation.camera.<cam>.distortion); the "
+                 "double-sphere model and parameters are in the video feature's camera.calibration")
+
+
+def finite(value: object) -> object:
+    """`value` with every NaN/±Infinity float (also inside numpy values, lists, dicts) as None:
+    strict JSON (the viewer's parser refuses NaN; 2026-12-02)."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite(v) for v in value]
+    return value
+
+
+def dumps(value: object, **kwargs) -> str:
+    """Strict JSON: NaN/Infinity as null (`finite`), refused if any remains."""
+    return json.dumps(finite(json.loads(json.dumps(value, default=_json, allow_nan=True))), allow_nan=False, **kwargs)
+
+
 def _json(value: object) -> object:
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -170,8 +283,10 @@ def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
     whose frames are not 0..length-1 in file order."""
     source = pq.read_table(root.path(relative), columns=["episode_index", "frame_index"])
     names = pq.read_schema(root.path(relative)).names
-    if any(c.startswith(("observation.base.", "observation.ee.", "observation.camera.", HAND_PREFIX))
-           for c in names):  # fmt: skip
+    # a delivered `observation.camera.<cam>.intrinsics` (TouchScale, RoboCap) is allowed: kept when
+    # it equals the export's (`write_file`)
+    if any(c.startswith(("observation.base.", "observation.ee.", HAND_PREFIX))
+           or (c.startswith("observation.camera.") and c.endswith((".pose", ".distortion"))) for c in names):  # fmt: skip
         raise ValueError(f"{relative}: already holds unified features (export from the source)")
     spans = _spans(source["episode_index"].to_numpy(), relative)
     frames = source["frame_index"].to_numpy()
@@ -239,6 +354,41 @@ def write_file(
     for columns in done.values():
         for name, value in columns.items():
             features.setdefault(name, (value.shape[1:], "bool" if value.dtype == np.bool_ else "float32"))
+    kept, filled = [], []
+    for name in [n for n in features if n in source.column_names]:
+        # a delivered column of the same name (TouchScale's, RoboCap's camera intrinsics): kept
+        # as delivered when the export's values equal it, else the file is refused
+        shape, dtype = features[name]
+        ours = np.concatenate([
+            done[n][name] if n in done else _empty(shape, dtype, b - a)
+            for n, (a, b) in spans.items()
+        ]).reshape(source.num_rows, -1).astype(np.float32)  # fmt: skip
+        theirs = _flat_column(source[name], source.num_rows).astype(np.float32)
+        if name.endswith(".intrinsics") and f"{root.repo}:{root.root}" in REPLACE_INTRINSICS:
+            # delivered publisher double-sphere fx fy cx cy: replaced by the spec KB4 fit that pairs
+            # with the new distortion column (coordinator 2026-12-02, these roots only)
+            source = source.drop_columns([name])
+            filled.append(name)
+            continue
+        if name.endswith(".intrinsics") and not np.isfinite(theirs).any() and np.isfinite(ours).any():
+            # delivered unknown (NaN in every row): filled with the export's (coordinator
+            # 2026-12-02: human-1m self-calibrated K); finalize refuses a root filled only in part
+            source = source.drop_columns([name])
+            filled.append(name)
+            continue
+        both = np.isfinite(theirs) & np.isfinite(ours) if ours.shape == theirs.shape else None
+        if (name.endswith(".intrinsics") and both is not None and both.any()
+                and np.array_equal(ours[both], theirs[both])):  # fmt: skip
+            # equal wherever both have a value (a failed episode is NaN in ours; a delivered gap
+            # stays a gap): kept as delivered (coordinator 2026-12-02: partial stays untouched)
+            kept.append(name)
+            features.pop(name)
+            continue
+        if ours.shape != theirs.shape or not np.array_equal(ours, theirs, equal_nan=True):
+            diff = np.nanmax(np.abs(ours - theirs)) if ours.shape == theirs.shape else "shape"
+            raise ValueError(f"{relative}: delivered {name} differs from the export's ({diff})")
+        kept.append(name)
+        features.pop(name)
     table = source
     stats: dict[int, dict[str, object]] = {n: {} for n in spans}
     for name, (shape, dtype) in features.items():
@@ -259,6 +409,8 @@ def write_file(
     summary = {
         "file": relative,
         "pieces": pieces,
+        "kept_delivered": kept,
+        "filled_delivered": filled,
         "rows": table.num_rows,
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
@@ -274,7 +426,7 @@ def write_file(
         "hands": {str(n): {k: m["hands"][k] for k in ("camera", "source")} for n, m in infos.items()},
         "notes": {str(n): m.get("notes", {}) for n, m in list(infos.items())[:1]},
     }
-    (dest / PARTS / f"{name}.json").write_text(json.dumps(summary, default=_json) + "\n")
+    (dest / PARTS / f"{name}.json").write_text(dumps(summary) + "\n")
     return summary
 
 
@@ -288,12 +440,50 @@ def _limit_bytes(root: Root) -> int:
     return int(float(info.get("data_files_size_in_mb", 100)) * 2**20 * 0.97)
 
 
+def _stream_pieces(
+    table: pa.Table, spans: list[tuple[int, int]], dest: Path, relative: str, limit: int
+) -> list[dict] | None:
+    """`_write_pieces` in one pass: episodes streamed into the current piece, a new piece begun
+    when the next episode would pass `limit` at the bytes per row written so far (the file size
+    grows by a row group per episode). None (two-pass fallback) when a piece ends over `limit`."""
+    (dest / PIECES).mkdir(parents=True, exist_ok=True)
+    episodes = table["episode_index"]
+    out, k, writer, path, rows, first = [], 0, None, "", 0, 0
+
+    def close() -> None:
+        writer.close()
+        out.append({"path": path, "rows": rows, "bytes": (dest / path).stat().st_size,
+                    "first_episode": int(episodes[first].as_py()), "last_episode": int(episodes[first + rows - 1].as_py())})  # fmt: skip
+
+    for start, stop in spans:
+        if writer is not None:
+            written = (dest / path).stat().st_size
+            if written + (written / rows) * (stop - start) * 1.05 > limit:
+                close()
+                writer, k = None, k + 1
+        if writer is None:
+            path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
+            writer = pq.ParquetWriter(dest / path, table.schema, compression="zstd")
+            rows, first = 0, start
+        writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
+        rows += stop - start
+    close()
+    if any(piece["bytes"] > limit for piece in out) and not (len(out) == 1 and len(spans) == 1):
+        for piece in out:
+            (dest / piece["path"]).unlink()
+        return None
+    return out
+
+
 def _write_pieces(
     table: pa.Table, spans: list[tuple[int, int]], dest: Path, relative: str, limit: int
 ) -> list[dict]:
     """The converted file as one or more pieces (`.pieces/<chunk>-<file>-<k>.parquet`), cut at
     episode boundaries so that each stays within `limit` bytes (one row group per episode);
     `finalize` names them. Returns each piece's path, rows and first/last episode."""
+    streamed = _stream_pieces(table, spans, dest, relative, limit)
+    if streamed is not None:
+        return streamed
     whole = dest / PIECES / f".{part_name(relative)}.whole.parquet"
     whole.parent.mkdir(parents=True, exist_ok=True)
     with pq.ParquetWriter(whole, table.schema, compression="zstd") as writer:
@@ -317,19 +507,30 @@ def _write_pieces(
     groups.append(current)
     episodes = table["episode_index"]
     out = []
+    if len(groups) == 1:  # the whole file is the one piece: no second write
+        path = f"{PIECES}/{part_name(relative)}-000.parquet"
+        whole.rename(dest / path)
+        return [{"path": path, "rows": table.num_rows, "bytes": (dest / path).stat().st_size,
+                 "first_episode": int(episodes[0].as_py()), "last_episode": int(episodes[-1].as_py())}]  # fmt: skip
     for k, group in enumerate(groups):
         path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
-        piece = handle.read_row_groups(group)
         with pq.ParquetWriter(dest / path, table.schema, compression="zstd") as writer:
             for i in group:
                 start, stop = spans[i]
                 writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
         first, last = spans[group[0]][0], spans[group[-1]][1] - 1
-        out.append({"path": path, "rows": piece.num_rows, "bytes": (dest / path).stat().st_size,
+        out.append({"path": path, "rows": sum(meta.row_group(i).num_rows for i in group), "bytes": (dest / path).stat().st_size,
                     "first_episode": int(episodes[first].as_py()),
                     "last_episode": int(episodes[last].as_py())})  # fmt: skip
     whole.unlink()
     return out
+
+
+def _flat_column(column: pa.ChunkedArray, rows: int) -> np.ndarray:
+    flat = column.combine_chunks()
+    while pa.types.is_fixed_size_list(flat.type) or pa.types.is_list(flat.type):
+        flat = flat.flatten()
+    return np.asarray(flat.to_numpy(zero_copy_only=False), np.float64).reshape(rows, -1)
 
 
 def same(a: pa.ChunkedArray | pa.Array, b: pa.ChunkedArray | pa.Array) -> bool:
@@ -370,7 +571,8 @@ def _shared(meta: dict) -> dict:
         "cameras": {
             c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
         },
-        "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")},
+        "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
+        | ({"qa": meta["notes"]["base_qa"]} if meta.get("notes", {}).get("base_qa") else {}),
         "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},
         **({"body": {k: v for k, v in meta["body"].items() if k != "valid_fraction"}}
            if "body" in meta else {}),
@@ -463,6 +665,7 @@ def feature_info(
             "available": any(b["available"] for b in bases),
             "gravity_aligned": all(b["gravity_aligned"] for b in bases),
             "metric": all(b["metric"] for b in bases),
+            **({"qa": shared["base"]["qa"]} if shared.get("base", {}).get("qa") else {}),
         }
     if name.startswith("observation.camera."):
         cam = name.split(".")[2]
@@ -511,7 +714,11 @@ def feature_info(
     return {}
 
 
-def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True) -> dict:
+MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
+
+
+def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
+             allow_failed: bool = False) -> dict:  # fmt: skip
     """`meta/` of the export from every data file's part (module doc, 2.)."""
     from r4r import episodes_parquet
 
@@ -541,6 +748,16 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     lacking = [s["file"] for s in summaries if set(s["features"]) != set(features)]
     if lacking:
         raise SystemExit(f"{len(lacking)} files lack some features (all episodes failed?): {lacking[:5]}")
+    for name in {n for x in summaries for n in x.get("filled_delivered", [])}:
+        partial = [x["file"] for x in summaries if name not in x.get("filled_delivered", [])]
+        if partial:
+            raise SystemExit(f"{name}: delivered all-NaN filled in some files, not in {partial[:3]}: held")
+    episodes_total = sum(x["episodes"] for x in summaries)
+    failed_total = sum(len(x["failed"]) for x in summaries)
+    if not features:
+        raise SystemExit(f"no ego feature: every episode failed ({failed_total} of {episodes_total})")
+    if failed_total > max(1, MAX_FAILED * episodes_total) and not allow_failed:
+        raise SystemExit(f"{failed_total} of {episodes_total} episodes failed (> {MAX_FAILED:.0%}): held")
     added = pa.concat_tables(
         [pq.read_table(parts / f"{part_name(f)}.parquet") for f in files], promote_options="permissive"
     ).sort_by("episode_index")
@@ -552,8 +769,16 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
+    # a root whose earlier export failed every episode (openaoe 2026-12-01: no feature, only the
+    # r4r_ego block and these two columns) is exported again over them
+    redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
+                                                       "publisher.observation.hand_unified")) for n in info["features"])  # fmt: skip
     for source in sources:
         table = pq.read_table(source)
+        if redo:
+            table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
+        refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
+        table = table.drop_columns([c for c in table.column_names if any(c.startswith(f"stats/{n}/") for n in refilled)])
         clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")
@@ -600,13 +825,18 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         old = feats[key].get("info") or {}
         replaced[key] = {k: old[k] for k in ours if k in old and old[k] != ours[k]}
         feats[key]["info"] = {**old, **ours}
+    replaced_features = {}
     for name, (shape, dtype) in features.items():
+        before = info["features"].get(name)
         feats[name] = {
             "dtype": dtype,
             "shape": shape,
             "names": _names(name, shape),
             "info": feature_info(name, shape, summaries, feats, mano_fitted),
         }
+        if before is not None and f"{root.repo}:{root.root}" in REPLACE_INTRINSICS and name.endswith(".intrinsics"):
+            feats[name]["info"] = {**(feats[name]["info"] or {}), "note": REPLACED_NOTE}
+            replaced_features[name] = before
     total = sum(s["rows"] for s in summaries)
     if total != int(info["total_frames"]):
         raise SystemExit(f"{total} rows written, info says {info['total_frames']}")
@@ -620,16 +850,21 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "failed_episodes": failed[:200],
         "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
+        **({"replaced_features": replaced_features} if replaced_features else {}),
     } | provenance
     (out / "meta").mkdir(parents=True, exist_ok=True)
-    (out / "meta" / "info.json").write_text(json.dumps(new_info, indent=2) + "\n")
+    (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")
     old_stats = Path(root.path("meta/stats.json"))
     out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
     for name, s in stats.items():
         found = s.result()
-        if found is not None:
-            out_stats[name] = found
-    (out / "meta" / "stats.json").write_text(json.dumps(out_stats) + "\n")
+        if found is None:  # no value anywhere in the root (a hand the source never has): nulls
+            empty = np.full(features[name][0] if features[name][0] != [1] else [1], np.nan)
+            found = {k: _nulls(empty) for k in ("min", "max", "mean", "std",
+                                                *(f"q{round(q * 100):02d}" for q in QUANTILES))}  # fmt: skip
+            found["count"] = [0]
+        out_stats[name] = found
+    (out / "meta" / "stats.json").write_text(dumps(out_stats) + "\n")
     summary = {
         "family": family,
         "files": len(files),
@@ -671,7 +906,7 @@ def _calibration(calib: list[dict]) -> dict | None:
     if not calib:
         return None
     first = calib[0]
-    same = all(np.allclose(c["params"], first["params"], equal_nan=True) for c in calib)
+    same = all(np.allclose(np.asarray(c["params"], float), np.asarray(first["params"], float), equal_nan=True) for c in calib)  # null (strict JSON) as NaN
     return {
         "model": first["model"],
         "params": first["params"] if same else None,

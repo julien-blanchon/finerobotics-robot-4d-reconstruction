@@ -166,12 +166,31 @@ def episode_stats(value: np.ndarray) -> dict[str, list]:
             "max": np.nanmax(flat, 0) if len(flat) else flat.sum(0) * np.nan,
             "mean": np.nanmean(flat, 0),
             "std": np.nanstd(flat, 0),
-            **{f"q{round(q * 100):02d}": np.nanquantile(flat, q, 0) for q in QUANTILES},
+            **dict(zip((f"q{round(q * 100):02d}" for q in QUANTILES), _nanquantiles(flat, QUANTILES), strict=True)),
         }
     out = {k: _nulls(v.reshape(shape) if tuple(shape) != (1,) else v) for k, v in found.items()}
     # frames with a value (any component finite): a hand the source never has (HRDexDB's left)
     # is NaN in its components only, and the root's statistics weigh each component apart
     out["count"] = [int(np.isfinite(flat).any(1).sum())]
+    return out
+
+
+def _nanquantiles(flat: np.ndarray, qs) -> list[np.ndarray]:  # noqa: ANN001
+    """`np.nanquantile(flat, q, 0)` (linear) for every q, vectorised over the columns: one sort
+    (NaN last) instead of numpy's per-column loop (3 s of a 12 s data file, 2026-12-02)."""
+    ordered = np.sort(flat, 0)
+    count = np.isfinite(flat).sum(0)
+    columns = np.arange(flat.shape[1])
+    out = []
+    for q in qs:
+        pos = q * np.maximum(count - 1, 0)
+        lo = np.floor(pos).astype(np.int64)
+        hi = np.minimum(lo + 1, np.maximum(count - 1, 0))
+        frac = pos - lo
+        a, b = ordered[lo, columns], ordered[hi, columns]
+        value = a + (b - a) * frac
+        value = np.where(frac == 0, a, value)
+        out.append(np.where(count > 0, value, np.nan))
     return out
 
 
@@ -395,12 +414,50 @@ def _limit_bytes(root: Root) -> int:
     return int(float(info.get("data_files_size_in_mb", 100)) * 2**20 * 0.97)
 
 
+def _stream_pieces(
+    table: pa.Table, spans: list[tuple[int, int]], dest: Path, relative: str, limit: int
+) -> list[dict] | None:
+    """`_write_pieces` in one pass: episodes streamed into the current piece, a new piece begun
+    when the next episode would pass `limit` at the bytes per row written so far (the file size
+    grows by a row group per episode). None (two-pass fallback) when a piece ends over `limit`."""
+    (dest / PIECES).mkdir(parents=True, exist_ok=True)
+    episodes = table["episode_index"]
+    out, k, writer, path, rows, first = [], 0, None, "", 0, 0
+
+    def close() -> None:
+        writer.close()
+        out.append({"path": path, "rows": rows, "bytes": (dest / path).stat().st_size,
+                    "first_episode": int(episodes[first].as_py()), "last_episode": int(episodes[first + rows - 1].as_py())})  # fmt: skip
+
+    for start, stop in spans:
+        if writer is not None:
+            written = (dest / path).stat().st_size
+            if written + (written / rows) * (stop - start) * 1.05 > limit:
+                close()
+                writer, k = None, k + 1
+        if writer is None:
+            path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
+            writer = pq.ParquetWriter(dest / path, table.schema, compression="zstd")
+            rows, first = 0, start
+        writer.write_table(table.slice(start, stop - start), row_group_size=stop - start)
+        rows += stop - start
+    close()
+    if any(piece["bytes"] > limit for piece in out) and not (len(out) == 1 and len(spans) == 1):
+        for piece in out:
+            (dest / piece["path"]).unlink()
+        return None
+    return out
+
+
 def _write_pieces(
     table: pa.Table, spans: list[tuple[int, int]], dest: Path, relative: str, limit: int
 ) -> list[dict]:
     """The converted file as one or more pieces (`.pieces/<chunk>-<file>-<k>.parquet`), cut at
     episode boundaries so that each stays within `limit` bytes (one row group per episode);
     `finalize` names them. Returns each piece's path, rows and first/last episode."""
+    streamed = _stream_pieces(table, spans, dest, relative, limit)
+    if streamed is not None:
+        return streamed
     whole = dest / PIECES / f".{part_name(relative)}.whole.parquet"
     whole.parent.mkdir(parents=True, exist_ok=True)
     with pq.ParquetWriter(whole, table.schema, compression="zstd") as writer:
@@ -424,6 +481,11 @@ def _write_pieces(
     groups.append(current)
     episodes = table["episode_index"]
     out = []
+    if len(groups) == 1:  # the whole file is the one piece: no second write
+        path = f"{PIECES}/{part_name(relative)}-000.parquet"
+        whole.rename(dest / path)
+        return [{"path": path, "rows": table.num_rows, "bytes": (dest / path).stat().st_size,
+                 "first_episode": int(episodes[0].as_py()), "last_episode": int(episodes[-1].as_py())}]  # fmt: skip
     for k, group in enumerate(groups):
         path = f"{PIECES}/{part_name(relative)}-{k:03d}.parquet"
         with pq.ParquetWriter(dest / path, table.schema, compression="zstd") as writer:

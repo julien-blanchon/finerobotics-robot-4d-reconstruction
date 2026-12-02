@@ -44,6 +44,56 @@ if TYPE_CHECKING:
     from r4r.ego.source import Root
 
 FORMAT = "r4r-ego/1"
+EGO_FEATURE_PREFIXES = ("observation.base.", "observation.camera.", "observation.ee.",
+                        "publisher.observation.hand_unified", "publisher.observation.body_unified")  # fmt: skip
+# the video features' keys an ego export writes (`finalize`)
+EGO_VIDEO_KEYS = ("camera.lens", "camera.calibrated", "camera.calibration", "camera.pose_key",
+                  "camera.intrinsics_key", "camera.distortion_key", "camera.extrinsics_frame", "camera.link")  # fmt: skip
+
+
+# root-level keys of an orientation-only head (`EgoEpisode.orientation`); the rest (lag_s, fit
+# figures) is per episode, in `r4r/record` base.orientation
+ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu")
+
+
+def previous_ego(info: dict) -> set[str]:
+    """The features an earlier ego export of this root wrote (a redo replaces them): ego-named
+    features carrying our info block (`frame` / `layout`); a delivered column of an ego name
+    (TouchScale's head intrinsics, info `{}`) is not one."""
+    if "r4r_ego" not in info:
+        return set()
+    return {
+        n for n, f in info["features"].items()
+        if n.startswith(EGO_FEATURE_PREFIXES) and {"frame", "layout"} & set(f.get("info") or {})
+    }  # fmt: skip
+
+
+def delivered_info(info: dict) -> dict:
+    """`meta/info.json` as delivered, before an earlier ego export (features, video `camera.*`
+    keys from `r4r_ego.replaced_video_info`, no `r4r_ego`); unchanged for a root never exported."""
+    if "r4r_ego" not in info:
+        return info
+    out = json.loads(json.dumps(info))
+    ours = previous_ego(info)
+    out["features"] = {n: f for n, f in out["features"].items() if n not in ours}
+    replaced = info["r4r_ego"].get("replaced_video_info", {})
+    for key, f in out["features"].items():
+        if f.get("dtype") == "video" and isinstance(f.get("info"), dict):
+            kept = {k: v for k, v in f["info"].items() if k not in EGO_VIDEO_KEYS}
+            f["info"] = kept | replaced.get(key, {})
+    for name, before in info["r4r_ego"].get("replaced_features", {}).items():
+        out["features"][name] = before
+    del out["r4r_ego"]
+    return out
+
+
+def previous_episode_columns(columns: list[str], info: dict) -> list[str]:
+    """`meta/episodes` columns an earlier ego export wrote (`r4r/*`, its features' stats)."""
+    if "r4r_ego" not in info:
+        return []
+    ours = previous_ego(info)
+    return [c for c in columns
+            if c.startswith("r4r/") or (c.startswith("stats/") and c.split("/")[1] in ours)]  # fmt: skip
 PARTS = ".parts"
 QUANTILES = (0.01, 0.10, 0.50, 0.90, 0.99)  # LeRobot's (as r4r.merge)
 POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
@@ -282,7 +332,11 @@ def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
     """The episodes of a data file and their row spans; refuses a file already converted or
     whose frames are not 0..length-1 in file order."""
     source = pq.read_table(root.path(relative), columns=["episode_index", "frame_index"])
-    names = pq.read_schema(root.path(relative)).names
+    from r4r.ego.source import info as root_info
+
+    # an earlier ego export's columns are replaced by a redo (`write_file`)
+    earlier = previous_ego(root_info(root))
+    names = [n for n in pq.read_schema(root.path(relative)).names if n not in earlier]
     # a delivered `observation.camera.<cam>.intrinsics` (TouchScale, RoboCap) is allowed: kept when
     # it equals the export's (`write_file`)
     if any(c.startswith(("observation.base.", "observation.ee.", HAND_PREFIX))
@@ -344,6 +398,10 @@ def write_file(
     """The data file with its episodes' columns (`results`: `convert_episode` per episode; a
     failed one NaN, bool false), its `.parts` rows and summary; returns the summary."""
     source = pq.read_table(root.path(relative))
+    from r4r.ego.source import info as root_info
+
+    # a redo over an earlier ego export: its columns go, the delivered ones stay
+    source = source.drop_columns(sorted(previous_ego(root_info(root)) & set(source.column_names)))
     spans = _spans(source["episode_index"].to_numpy(), relative)
     if set(results) != set(spans):
         raise ValueError(f"{relative}: results for {len(results)} of {len(spans)} episodes")
@@ -572,6 +630,9 @@ def _shared(meta: dict) -> dict:
             c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
         },
         "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
+        | ({"position": False, "orientation": {k: v for k, v in meta["base"]["orientation"].items()
+                                               if k in ORIENTATION_SHARED}}
+           if meta["base"].get("position") is False else {})
         | ({"qa": meta["notes"]["base_qa"]} if meta.get("notes", {}).get("base_qa") else {}),
         "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},
         **({"body": {k: v for k, v in meta["body"].items() if k != "valid_fraction"}}
@@ -665,12 +726,17 @@ def feature_info(
             "available": any(b["available"] for b in bases),
             "gravity_aligned": all(b["gravity_aligned"] for b in bases),
             "metric": all(b["metric"] for b in bases),
+            **({"position": False, "orientation": shared["base"]["orientation"]}
+               if shared.get("base", {}).get("position") is False else {}),
             **({"qa": shared["base"]["qa"]} if shared.get("base", {}).get("qa") else {}),
         }
     if name.startswith("observation.camera."):
         cam = name.split(".")[2]
         lens = shared.get("cameras", {}).get(cam, {}).get("lens")
-        return {"frame": "episode", "camera": f"observation.images.{cam}", "lens": lens}
+        out = {"frame": "episode", "camera": f"observation.images.{cam}", "lens": lens}
+        if name.endswith(".pose") and shared.get("base", {}).get("position") is False:
+            out["position"] = False  # orientation-only head: x y z NaN, the quaternion finite
+        return out
     if name.startswith("observation.ee."):
         side = name.split(".")[2]
         out = {"frame": "episode", "ee.type": "hand", "ee.side": side, "source": hands.get("source")}
@@ -722,10 +788,16 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     """`meta/` of the export from every data file's part (module doc, 2.)."""
     from r4r import episodes_parquet
 
-    info = json.loads(Path(root.path("meta/info.json")).read_text())
+    exported = json.loads(Path(root.path("meta/info.json")).read_text())
+    info = delivered_info(exported)  # a redo replaces an earlier ego export's features
     parts = out / PARTS
     sources = sorted(Path(root.path("meta/episodes")).glob("chunk-*/file-*.parquet"))
-    episodes = pa.concat_tables([pq.read_table(p) for p in sources])
+
+    def read_episodes(path: Path) -> pa.Table:
+        table = pq.read_table(path)
+        return table.drop_columns(previous_episode_columns(table.column_names, exported))
+
+    episodes = pa.concat_tables([read_episodes(p) for p in sources])
     files = sorted(
         {
             info["data_path"].format(chunk_index=int(c), file_index=int(f))
@@ -774,7 +846,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
                                                        "publisher.observation.hand_unified")) for n in info["features"])  # fmt: skip
     for source in sources:
-        table = pq.read_table(source)
+        table = read_episodes(source)
         if redo:
             table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
         refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
@@ -814,7 +886,8 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         shared = next((i["cameras"].get(cam, {}) for p in summaries for i in p["infos"].values()), {})
         ours = {
             "camera.lens": shared.get("lens"),
-            "camera.calibrated": bool(calib),
+            # a camera whose every episode has source "none" (no intrinsics anywhere) is not calibrated
+            "camera.calibrated": any(c["source"] != "none" for c in calib),
             "camera.calibration": _calibration(calib),
             "camera.pose_key": f"observation.camera.{cam}.pose",
             "camera.intrinsics_key": f"observation.camera.{cam}.intrinsics",
@@ -856,6 +929,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")
     old_stats = Path(root.path("meta/stats.json"))
     out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
+    out_stats = {k: v for k, v in out_stats.items() if k not in previous_ego(exported)}
     for name, s in stats.items():
         found = s.result()
         if found is None:  # no value anywhere in the root (a hand the source never has): nulls

@@ -60,6 +60,23 @@ Lost tracking: NaN for those frames (as a UMI's lost tracker). No extra validity
   `self` (self-calibration from the video or from 3D hands vs 2D detections), `estimated`
   (learned estimator).
 
+### Reliable values for every dataset (user requirement, 2026-12-02)
+
+Every published camera must carry intrinsics and distortion we can stand behind, and say how sure we are:
+
+- **Source order:** device-recorded or upstream calibration first; then ground truth from outside the dataset
+  (dataset cards, papers, project pages, upstream code, device datasheets, known factory calibrations such as
+  Aria, ARKit, HoloLens 2, RealSense, ZED, GoPro lens profiles), only when the delivered video is not
+  cropped, resized or stabilised in a way that breaks them; self-calibration last.
+- **Verification:** at least one check independent of the source, run on inner frames of sampled episodes:
+  straight-line residual after undistortion, stereo epipolar error and baseline vs spec, far-scene
+  image-vs-head (or gyro) rotation, reprojection of 3D data that was not built with the same K,
+  cross-dataset agreement for the same device, calibration footage when it exists.
+- **Recorded verdict** in `camera.calibration`: `verification` (`verified` | `plausible` | `suspect` |
+  `unknown`), `verification_methods` (list), `error_px` (estimate at 512 px wide) and `references`
+  (URLs / files). `suspect` values are fixed or published NaN with the reason; never silently kept.
+- The audit behind these verdicts: `/tmp/blanchon1/ego/reports/lens-audit.{md,json}` (2026-12-02).
+
 ## Time
 
 Everything at each video frame's timestamp. Streams at another rate take the nearest real sample

@@ -141,13 +141,18 @@ Flags: `sparse_input` 1 (< 15 valid joints, e.g. wrist + 5 tips sources), `high_
 shape fit: β = 0, scale from the hand's reach), `chirality` 128 (the observed palm is mirrored
 against the hand's side). `sparse_input` and `default_shape` describe the input, not the fit: a
 wrist + 5 tips source (EgoVerse aria/mecka, DreamZero) has both on every fitted frame (flags 65), so its
-`flagged_fraction` is 1. Fit quality is `flags & ~65` (EgoVerse: 0–0.4 % of hand-frames).
+version-1 `flagged_fraction` is 1. Fit quality is `flags & ~65` (EgoVerse: 0–0.4 % of hand-frames).
 
 Feature info (every somax feature): `model`, `soma_x` (`commit`, `hf_repo`, `hf_revision`,
 `license`), `convention` (the call above), `frame: camera`, `hands: [left, right]`, `fit`
 (definition, prior weight, LM iterations), `flags`, `thresholds`. `meta/info.json` gains an
 `r4r_somax` provenance block; `meta/episodes` per-episode stats and `r4r/somax/{valid_fraction,
-fit_rms_mm, flagged_fraction}` ([left, right]).
+fit_rms_mm, flagged_fraction, input_flags}` ([left, right]; null when the hand was never fitted).
+`flagged_fraction` is the fraction of fitted frames with a fit-quality flag (`flags & ~65`);
+`input_flags` is the OR of the input bits (`sparse_input`, `default_shape`) over fitted frames. Each
+somax feature's info carries `episode_meta` with these meanings. Roots converted before 2026-12-02
+16:40 UTC have `episode_meta` without `input_flags` (version 1): their `flagged_fraction` counts any
+flag, input bits included (a later meta-only sweep updates them).
 
 Fit (`r4r.ego.somax`): shape once per episode and hand (20 identity coefficients + log scale from
 the median bone lengths, unit Gaussian prior on β); pose per frame: palm Kabsch, a swing pass

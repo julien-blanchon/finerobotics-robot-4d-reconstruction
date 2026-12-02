@@ -27,11 +27,22 @@ from r4r.ego.export import (PARTS, _check_delivered, _layout, _spans, _Stats, _w
                             variable_lists)
 
 from .calibrate import arrays
-from .hands import COLUMNS, Options, definition_for, feature_info, fit_episodes
+from .hands import COLUMNS, FLAGS, Options, definition_for, feature_info, fit_episodes
 
 HAND = "publisher.observation.hand_unified."
 PREFIX = HAND + "somax."
 FORMAT = "r4r-ego-somax/1"
+INPUT_FLAGS = FLAGS["sparse_input"] | FLAGS["default_shape"]  # 65: about the input, not the fit
+EPISODE_META_VERSION = 2
+EPISODE_META = {  # meta/episodes r4r/somax/* ([left, right]; null when the hand was never fitted)
+    1: {"valid_fraction": "fitted frames / frames with the hand valid and any valid joint",
+        "fit_rms_mm": "median fit_rms_mm over fitted frames",
+        "flagged_fraction": "fitted frames with any flag (input bits sparse_input / default_shape included)"},
+    2: {"valid_fraction": "fitted frames / frames with the hand valid and any valid joint",
+        "fit_rms_mm": "median fit_rms_mm over fitted frames",
+        "flagged_fraction": "fitted frames with a fit-quality flag (flags & ~65: sparse_input and default_shape excluded)",
+        "input_flags": "bitwise OR of the input flags (sparse_input 1, default_shape 64) over fitted frames"},
+}
 INPUTS = [HAND + "joints", HAND + "joint_valid", HAND + "valid"]
 
 
@@ -80,7 +91,8 @@ def convert_file(root: Path, relative: str, dest: Path, family: str, options: Op
             row |= {
                 "r4r/somax/valid_fraction": [float(fitted[:, s].sum() / max(has[:, s].sum(), 1)) for s in (0, 1)],
                 "r4r/somax/fit_rms_mm": [float(np.nanmedian(out["fit_rms_mm"][fitted[:, s], s])) if fitted[:, s].any() else None for s in (0, 1)],
-                "r4r/somax/flagged_fraction": [float((out["flags"][fitted[:, s], s] > 0).mean()) if fitted[:, s].any() else None for s in (0, 1)],
+                "r4r/somax/flagged_fraction": [float(((out["flags"][fitted[:, s], s] & ~INPUT_FLAGS) > 0).mean()) if fitted[:, s].any() else None for s in (0, 1)],
+                "r4r/somax/input_flags": [int(np.bitwise_or.reduce(out["flags"][fitted[:, s], s] & INPUT_FLAGS)) if fitted[:, s].any() else None for s in (0, 1)],
             }  # fmt: skip
         rows.append(row)
     for name in COLUMNS:
@@ -95,7 +107,7 @@ def convert_file(root: Path, relative: str, dest: Path, family: str, options: Op
     summary = {
         "file": relative, "pieces": pieces, "rows": table.num_rows, "episodes": len(spans),
         "failed": [], "hand_frames": hand_frames, "definition": definition.name,
-        "fit_s": round(t_fit, 2), "seconds": round(time.time() - began, 2),
+        "fit_s": round(t_fit, 2), "seconds": round(time.time() - began, 2), "episode_meta": EPISODE_META_VERSION,
     }  # fmt: skip
     (dest / PARTS / f"{name}.json").write_text(json.dumps(summary) + "\n")
     return summary
@@ -141,8 +153,11 @@ def finalize(root: Path, out: Path, family: str, provenance: dict, options: Opti
             cols = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
             for row in table.select(cols).to_pylist():
                 s.add({c.split("/")[-1]: v for c, v in row.items()})
+    versions = {s.get("episode_meta", 1) for s in summaries}
+    if len(versions) != 1:  # parts converted by different bundles: one meaning per root
+        raise SystemExit(f"parts mix episode-meta versions {sorted(versions)}: reconvert the old ones")
     definition = definition_for(family, info["features"][HAND + "joints"].get("info", {}).get("source"))
-    shared = feature_info(definition, options)
+    shared = feature_info(definition, options) | {"episode_meta": EPISODE_META[versions.pop()]}
     new_info = json.loads(json.dumps(info))
     for name, (shape, dtype) in COLUMNS.items():
         if PREFIX + name in new_info["features"]:

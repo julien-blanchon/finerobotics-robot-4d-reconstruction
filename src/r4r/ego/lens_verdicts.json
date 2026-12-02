@@ -169,11 +169,13 @@
      "verification": "plausible",
      "verification_methods": [
       "hand_reprojection_heldout",
-      "plumb_line_scan"
+      "plumb_line_scan",
+      "hand_self_calibration"
      ],
      "error_px": 5.3,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens): per-collector self-calibration (publisher.collector_id; published 3D hands vs MediaPipe, 2 episodes per collector): 360 of 1953 collectors (21.7k episodes, 490 h) whose focal is > 5 % off the root K and stable get their own K (focal p5/p50/p95 188/246/382 px); 84 unstable off-K collectors (5.96k episodes) keep the root K, per-episode suspect; held-out third episode of 40 collectors: median 16.4 px with the root K -> 6.6 px with their own K (own better 40/40)"
      ]
     }
    },
@@ -214,7 +216,8 @@
      ],
      "error_px": 5.6,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens): per-collector self-calibration over all 1750 collectors gives no held-out gain (6.50 vs 6.42 px, own K better for 45 %): the root K is kept; the outliers are single episodes inside normal collectors (e.g. two episodes of collector …e08eca17 fit focal 367/379 px vs 198 for the root; episodes 376448 and 600000 are listed in camera.calibration.self_calibration)"
      ]
     }
    },

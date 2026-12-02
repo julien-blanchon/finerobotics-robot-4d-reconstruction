@@ -94,10 +94,77 @@ back of the hand, (pinky MCP − wrist) × (index MCP − wrist) for the right h
 the MANO-fitted samples (Stera, HoloAssist, Human-1M) it is a fixed rotation of MANO's root frame
 for each hand (mean |axis dot| ≥ 0.99, left against the mirrored model).
 
-**Parametric layer: SOMA-X, later** (user decisions 2026-12-01). The published export has no
-parametric hand columns: the `mano.*` rows above are not written (the core can still fit MANO
-for the samples; the fit was ~99 % of the export's compute). A separate batched fitter adds
-`publisher.observation.hand_unified.somax.*` in a second pass, next to the columns above.
+**Parametric layer: SOMA-X** (user decisions 2026-12-01). The published export has no MANO
+columns: the `mano.*` rows above are not written (the core can still fit MANO for the samples;
+the fit was ~99 % of the export's compute). A second pass (`jupiter/hf/ego_somax.py`,
+`r4r.ego.somax`) adds `publisher.observation.hand_unified.somax.*` next to the columns above.
+
+### SOMA-X hands: `…hand_unified.somax.*`
+
+The native SOMA-X hand (NVlabs/SOMA-X `SOMAHandLayer`, `identity_model_type="soma"`, 25 joints,
+mid LOD 2,859 vertices; code and assets Apache-2.0, `nvidia/SOMA-X` on the Hub) fitted to the
+unified joints, per frame and hand, in the **same camera frame** as `joints`. The parameters are
+exactly `SOMAHandLayer`'s inputs, so a viewer (or SOMA-X itself) poses the mesh with no fitting
+code:
+
+```python
+layer = SOMAHandLayer(hand_type="left" | "right", identity_model_type="soma")   # side = hand axis
+layer.prepare_identity(shape[None], global_scale=scale)
+out = layer.pose(torch.cat([global_orient[None, None], hand_pose[None]], 1),
+                 global_translation=transl[None])          # absolute_pose=False (default)
+out["joints"], out["vertices"]                               # camera frame, metres
+```
+
+| Feature | Shape | dtype | Meaning |
+|---|---|---|---|
+| `somax.global_orient` | [2, 3] | float32 | `poses[:, 0]`: wrist rotation, axis-angle (rad) |
+| `somax.hand_pose` | [2, 24, 3] | float32 | `poses[:, 1:]`: joints 1–24 (Thumb1 … PinkyEnd), relative to SOMA's T-pose joint orient; the 5 End joints 0 |
+| `somax.shape` | [2, 20] | float32 | native SOMA identity coefficients (SD units), one value per episode and hand |
+| `somax.scale` | [2] | float32 | `global_scale`, one value per episode and hand |
+| `somax.transl` | [2, 3] | float32 | `global_translation` = the wrist joint (m) |
+| `somax.valid` | [2] | bool | fitted (hand valid, ≥ 4 valid joints); every other somax value NaN (flags 0) when false |
+| `somax.fit_rms_mm` | [2] | float32 | RMS distance of the fitted keypoints to the valid unified joints (mm) |
+| `somax.fit_max_mm` | [2] | float32 | largest such distance (mm) |
+| `somax.flags` | [2] | int32 | bitmask below; 0 = nothing suspicious |
+
+Joint map (unified 21 → SOMA 25): `[0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 19,
+21, 22, 23, 24]`; SOMA's metacarpal joints `Index1`, `Middle1`, `Ring1`, `Pinky1` (5, 10, 15,
+20) are not observed. A source's joints are not SOMA's (MediaPipe's wrist landmark is not SOMA's
+radiocarpal joint, OpenXR's thumb CMC sits elsewhere, …): per source a constant offset per
+keypoint in its SOMA joint's frame (`r4r/ego/somax/calibration.json`, calibrated on the samples)
+turns SOMA joints into that source's keypoints; `fit_rms_mm` is measured against those.
+
+Flags: `sparse_input` 1 (< 15 valid joints, e.g. wrist + 5 tips sources), `high_residual` 2
+(rms > 15 mm or max > 30 mm), `implausible_pose` 4 (a joint > 4 σ from SOMA's pose prior),
+`bone_outlier` 8 (an observed bone > 25 % off the fitted hand's), `temporal_jump` 16 (wrist turns
+> 90° between consecutive frames), `not_converged` 32, `default_shape` 64 (too few frames for a
+shape fit: β = 0, scale from the hand's reach), `chirality` 128 (the observed palm is mirrored
+against the hand's side).
+
+Feature info (every somax feature): `model`, `soma_x` (`commit`, `hf_repo`, `hf_revision`,
+`license`), `convention` (the call above), `frame: camera`, `hands: [left, right]`, `fit`
+(definition, prior weight, LM iterations), `flags`, `thresholds`. `meta/info.json` gains an
+`r4r_somax` provenance block; `meta/episodes` per-episode stats and `r4r/somax/{valid_fraction,
+fit_rms_mm, flagged_fraction}` ([left, right]).
+
+Fit (`r4r.ego.somax`): shape once per episode and hand (20 identity coefficients + log scale from
+the median bone lengths, unit Gaussian prior on β); pose per frame: palm Kabsch, a swing pass
+down the fingers from the prior's mean pose, two Levenberg–Marquardt steps with the exact
+lever-arm Jacobian, a per-joint Gaussian prior from SOMA-X's own pose PCA, per-frame
+accept/reject, solved by the per-finger block structure (Schur complement on the wrist). Finger
+twist is not observable from points: it comes from the prior. No MANO file or MANO-derived data is
+used for the published values.
+
+Viewer asset (`somax_hand_viewer.json` + `.bin`, Apache-2.0 `LICENSE` and `NOTICE` alongside):
+both hands' bind mesh `V0 [V, 3]` and identity basis `Vd [20, V, 3]`, faces, top-k skin weights
+and joint indices, bind joints `B0`, `Bd`, zero-pose joints `Z0`, `Zd`, the wrist T-pose orient
+`O0` and bind-from-zero-pose rotations `Q [25, 3, 3]`. LBS (`r4r.ego.somax.viewer_asset.lbs`, the
+header's `formula`): `R_j = exp(r_j)`; `v = s (V0 + Vd·β)`, `b = s (B0 + Bd·β)`, `z = s (Z0 + Zd·β)`;
+`G_0 = O0ᵀ R_0 O0`, `G_j = G_parent O0ᵀ R_j O0`; `P_0 = t + z_0`, `P_j = P_parent + G_parent (z_j −
+z_parent)`; `v'_i = Σ_k w_ik (G_J Q_J (v_i − b_J) + P_J)`, `J = joints[i, k]`. Equal to
+`SOMAHandLayer.pose` within 0.2 mm (joints) and 0.4 mm (vertices) for identity coefficients
+of typical size (β_k ~ N(0, 1)); the identity is linearised: worst case 1.6 mm (joints) and 2.4 mm
+(vertices) for β_k ~ N(0, 2²); the fit clips β_k to ±3.
 
 **One layout for every hand source.** A future ViDiHand2 pass publishes `observation.hands.*` with
 exactly the names, shapes, dtypes and conventions of `publisher.observation.hand_unified.*`

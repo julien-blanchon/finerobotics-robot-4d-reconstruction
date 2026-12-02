@@ -237,6 +237,18 @@ def _episode_columns(meta: dict, columns: dict[str, np.ndarray] | None = None) -
     return out
 
 
+# Roots whose delivered `observation.camera.<cam>.intrinsics` (the publisher's double-sphere
+# fx fy cx cy, scaled) are replaced by the spec KB4 fit (coordinator 2026-12-02)
+REPLACE_INTRINSICS = {
+    "finerobotics/human-1m-100k:datasets/22310db8-stereo-1200p",
+    "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p",
+    "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p-b",
+}
+REPLACED_NOTE = ("replaced by the r4r-ego export: was the publisher's double-sphere fx fy cx cy scaled to the "
+                 "delivered raster; now the spec KB4 fit (pairs with observation.camera.<cam>.distortion); the "
+                 "double-sphere model and parameters are in the video feature's camera.calibration")
+
+
 def finite(value: object) -> object:
     """`value` with every NaN/±Infinity float (also inside numpy values, lists, dicts) as None:
     strict JSON (the viewer's parser refuses NaN; 2026-12-02)."""
@@ -352,6 +364,12 @@ def write_file(
             for n, (a, b) in spans.items()
         ]).reshape(source.num_rows, -1).astype(np.float32)  # fmt: skip
         theirs = _flat_column(source[name], source.num_rows).astype(np.float32)
+        if name.endswith(".intrinsics") and f"{root.repo}:{root.root}" in REPLACE_INTRINSICS:
+            # delivered publisher double-sphere fx fy cx cy: replaced by the spec KB4 fit that pairs
+            # with the new distortion column (coordinator 2026-12-02, these roots only)
+            source = source.drop_columns([name])
+            filled.append(name)
+            continue
         if name.endswith(".intrinsics") and not np.isfinite(theirs).any() and np.isfinite(ours).any():
             # delivered unknown (NaN in every row): filled with the export's (coordinator
             # 2026-12-02: human-1m self-calibrated K); finalize refuses a root filled only in part
@@ -799,13 +817,18 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         old = feats[key].get("info") or {}
         replaced[key] = {k: old[k] for k in ours if k in old and old[k] != ours[k]}
         feats[key]["info"] = {**old, **ours}
+    replaced_features = {}
     for name, (shape, dtype) in features.items():
+        before = info["features"].get(name)
         feats[name] = {
             "dtype": dtype,
             "shape": shape,
             "names": _names(name, shape),
             "info": feature_info(name, shape, summaries, feats, mano_fitted),
         }
+        if before is not None and f"{root.repo}:{root.root}" in REPLACE_INTRINSICS and name.endswith(".intrinsics"):
+            feats[name]["info"] = {**(feats[name]["info"] or {}), "note": REPLACED_NOTE}
+            replaced_features[name] = before
     total = sum(s["rows"] for s in summaries)
     if total != int(info["total_frames"]):
         raise SystemExit(f"{total} rows written, info says {info['total_frames']}")
@@ -819,6 +842,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "failed_episodes": failed[:200],
         "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
+        **({"replaced_features": replaced_features} if replaced_features else {}),
     } | provenance
     (out / "meta").mkdir(parents=True, exist_ok=True)
     (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")

@@ -62,14 +62,18 @@ def _limit(info: dict) -> int:
     return int(float(info.get("data_files_size_in_mb", 100)) * 2**20 * 0.97)
 
 
-def convert_file(root: Path, relative: str, dest: Path, family: str, options: Options | None = None) -> dict:
-    """Module doc, 1. `root`: the local root (its `meta/info.json` and the data file)."""
+def convert_file(root: Path, relative: str, dest: Path, family: str, options: Options | None = None,
+                 replace: bool = False) -> dict:  # fmt: skip
+    """Module doc, 1. `root`: the local root (its `meta/info.json` and the data file). `replace`: the
+    file's somax.* columns (an earlier pass, stale after a pose redo) are dropped and fitted again."""
     began = time.time()
     options = options or Options()
     info = json.loads((root / "meta/info.json").read_text())
     source = pq.read_table(root / relative)
     if missing := [c for c in INPUTS if c not in source.column_names]:
         raise ValueError(f"{relative}: no {missing} (not an ego export)")
+    if replace:
+        source = source.drop_columns([c for c in source.column_names if c.startswith(PREFIX)])
     if clash := [c for c in source.column_names if c.startswith(PREFIX)]:
         raise ValueError(f"{relative}: already has {clash[:3]}")
     spans = _spans(source["episode_index"].to_numpy(), relative)
@@ -113,8 +117,10 @@ def convert_file(root: Path, relative: str, dest: Path, family: str, options: Op
     return summary
 
 
-def finalize(root: Path, out: Path, family: str, provenance: dict, options: Options | None = None) -> dict:
-    """Module doc, 2. `root`: the local root's `meta/` at the pinned revision."""
+def finalize(root: Path, out: Path, family: str, provenance: dict, options: Options | None = None,
+             replace: bool = False) -> dict:  # fmt: skip
+    """Module doc, 2. `root`: the local root's `meta/` at the pinned revision. `replace`: the root's
+    somax features, episode fields and stats from an earlier pass are dropped first."""
     from r4r import episodes_parquet
 
     options = options or Options()
@@ -137,6 +143,8 @@ def finalize(root: Path, out: Path, family: str, provenance: dict, options: Opti
     stats = {PREFIX + n: _Stats() for n in COLUMNS}
     for src in sources:
         table = pq.read_table(src)
+        if replace:
+            table = table.drop_columns([c for c in table.column_names if is_somax_meta(c)])
         if clash := [c for c in added.column_names if c != "episode_index" and c in table.column_names]:
             raise SystemExit(f"{src.name} already has {clash[:3]}")
         extra = added.take(pa.array([where[int(e)] for e in table["episode_index"].to_pylist()], pa.int64()))
@@ -159,6 +167,8 @@ def finalize(root: Path, out: Path, family: str, provenance: dict, options: Opti
     definition = definition_for(family, info["features"][HAND + "joints"].get("info", {}).get("source"))
     shared = feature_info(definition, options) | {"episode_meta": EPISODE_META[versions.pop()]}
     new_info = json.loads(json.dumps(info))
+    if replace:
+        new_info["features"] = {k: v for k, v in new_info["features"].items() if not k.startswith(PREFIX)}
     for name, (shape, dtype) in COLUMNS.items():
         if PREFIX + name in new_info["features"]:
             raise SystemExit(f"{PREFIX + name} already in info.json")
@@ -185,6 +195,11 @@ def finalize(root: Path, out: Path, family: str, provenance: dict, options: Opti
                "convert_s": round(sum(s["seconds"] for s in summaries), 1)}  # fmt: skip
     (parts / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     return summary
+
+
+def is_somax_meta(column: str) -> bool:
+    """A meta/episodes column this pass writes (r4r/somax/*, stats/<somax feature>/*)."""
+    return column.startswith(("r4r/somax/", f"stats/{PREFIX}"))
 
 
 CONTENT = {

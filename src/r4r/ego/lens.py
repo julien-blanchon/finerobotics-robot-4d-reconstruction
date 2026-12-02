@@ -314,6 +314,23 @@ def fit(rich: Lens, model: Model, step: float = FIT_STEP) -> tuple[Lens, float]:
     return fitted, float(np.max(np.where(ok, error, np.inf)))
 
 
+# Fits already made in this process, by the rich lens's exact bits (model, `fx fy cx cy *coeffs`,
+# raster) and the target: per-episode calibrations repeat (human-1m 22310db8: ~18x per meta file)
+_FIT_CACHE: dict[tuple, tuple[Lens, float]] = {}
+FIT_CACHE_SIZE = 65536
+
+
+def fit_cached(rich: Lens, model: Model, step: float = FIT_STEP) -> tuple[Lens, float]:
+    """`fit`, memoised per process on the exact parameter bits (the same result, bit for bit)."""
+    key = (rich.model, rich.vector.tobytes(), rich.width, rich.height, model, float(step))
+    hit = _FIT_CACHE.get(key)
+    if hit is None:
+        if len(_FIT_CACHE) >= FIT_CACHE_SIZE:
+            _FIT_CACHE.clear()
+        hit = _FIT_CACHE[key] = fit(rich, model, step)
+    return hit
+
+
 def _levenberg_marquardt(residual: object, x: np.ndarray, steps: int = LM_STEPS) -> np.ndarray:
     """Minimise `‖residual(x)‖²` (forward-difference Jacobian, adaptive damping)."""
     assert callable(residual)

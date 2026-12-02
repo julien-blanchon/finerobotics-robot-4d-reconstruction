@@ -115,7 +115,7 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
 
     meta["cameras"] = {}
     for camera in episode.cameras:
-        spec_lens, residual = lenses.fit(camera.lens, SPEC_MODEL[camera.lens.model])
+        spec_lens, residual = lenses.fit_cached(camera.lens, SPEC_MODEL[camera.lens.model])
         intrinsics, distortion = spec_lens.spec()
         columns[f"observation.camera.{camera.key}.intrinsics"] = np.tile(intrinsics, (t, 1))
         columns[f"observation.camera.{camera.key}.distortion"] = np.tile(distortion, (t, 1))

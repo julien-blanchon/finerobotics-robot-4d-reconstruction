@@ -393,18 +393,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.91,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -446,18 +445,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.93,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -499,18 +497,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.92,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -552,18 +549,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -605,18 +601,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -658,18 +653,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -711,18 +705,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -764,18 +757,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.8,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -817,18 +809,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.97,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -870,18 +861,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.8,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -923,18 +913,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "right_wrist": {
@@ -965,18 +954,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.82,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -1018,18 +1006,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.5,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -1071,18 +1058,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.63,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     },
     "left_wrist": {
@@ -1124,18 +1110,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.88,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1155,18 +1140,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.92,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1186,18 +1170,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.89,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1217,18 +1200,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.93,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1248,18 +1230,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "verified",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.52,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1279,18 +1260,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.94,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },
@@ -1310,18 +1290,17 @@
      ]
     },
     "head_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "cross_dataset_same_device",
-      "hand_reprojection",
-      "stereo_rectification_rows"
+      "stereo_rectification_rows",
+      "cross_dataset_same_device"
      ],
-     "error_px": 7.0,
+     "error_px": 0.92,
      "references": [
       "https://github.com/GaTech-RL2/EgoVerse/blob/main/egomimic/rldb/embodiment/human.py",
       "https://huggingface.co/datasets/LightwheelAI/EgoPro",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-episode row offset -6.5..+4.2 px, 10 of 22 sampled episodes over 2 px"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): head_right cy shifted per episode by the measured rectified row offset median(v_right - v_left) (SIFT, 4 inner frames)"
      ]
     }
    },

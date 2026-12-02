@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from r4r.ego.source import Root
 
 FORMAT = "r4r-ego/1"
+SOMAX_PREFIX = "publisher.observation.hand_unified.somax."
 EGO_FEATURE_PREFIXES = ("observation.base.", "observation.camera.", "observation.ee.",
                         "publisher.observation.hand_unified", "publisher.observation.body_unified")  # fmt: skip
 # the video features' keys an ego export writes (`finalize`)
@@ -65,6 +66,7 @@ def previous_ego(info: dict) -> set[str]:
     return {
         n for n, f in info["features"].items()
         if n.startswith(EGO_FEATURE_PREFIXES) and {"frame", "layout"} & set(f.get("info") or {})
+        and not n.startswith(SOMAX_PREFIX)  # the SOMA-X pass's columns are not this export's
     }  # fmt: skip
 
 
@@ -93,7 +95,8 @@ def previous_episode_columns(columns: list[str], info: dict) -> list[str]:
         return []
     ours = previous_ego(info)
     return [c for c in columns
-            if c.startswith("r4r/") or (c.startswith("stats/") and c.split("/")[1] in ours)]  # fmt: skip
+            if (c.startswith("r4r/") and not c.startswith("r4r/somax/"))
+            or (c.startswith("stats/") and c.split("/")[1] in ours)]  # fmt: skip
 PARTS = ".parts"
 QUANTILES = (0.01, 0.10, 0.50, 0.90, 0.99)  # LeRobot's (as r4r.merge)
 POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]

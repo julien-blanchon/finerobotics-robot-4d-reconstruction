@@ -739,7 +739,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     missing = [f for f in files if not (parts / f"{part_name(f)}.json").exists()]
     if missing:
         raise SystemExit(f"{len(missing)} of {len(files)} data files not converted: {missing[:5]}")
-    summaries = [json.loads((parts / f"{part_name(f)}.json").read_text()) for f in files]
+    # every part read 32 at a time: they are symlinks into the bucket mount (0.42 s per serial read,
+    # 0.025 s at 32 threads; h1m 22310db8's 38k files serially would outlast the 12 h finalize, 2026-12-02)
+    import concurrent.futures as cf
+
+    pool = cf.ThreadPoolExecutor(32)
+    summaries = list(pool.map(lambda f: json.loads((parts / f"{part_name(f)}.json").read_text()), files))
     features: dict[str, list] = {}
     for s in summaries:
         for name, spec in s["features"].items():
@@ -761,8 +766,9 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     # the parts are read per meta/episodes file, not all at once: human-1m's 12-14 GB of parts
     # OOM-killed 32 GB finalize jobs (part3, part4, 2026-12-02); one schema for all (permissive)
     part_of = {f: parts / f"{part_name(f)}.parquet" for f in files}
-    schema = pa.unify_schemas([pq.read_schema(part_of[f]) for f in files], promote_options="permissive")
-    part_episodes = sorted(e for f in files for e in pq.read_table(part_of[f], columns=["episode_index"])["episode_index"].to_pylist())
+    schema = pa.unify_schemas(list(pool.map(lambda f: pq.read_schema(part_of[f]), files)), promote_options="permissive")
+    part_episodes = sorted(e for t in pool.map(lambda f: pq.read_table(part_of[f], columns=["episode_index"]), files)
+                           for e in t["episode_index"].to_pylist())  # fmt: skip
     if part_episodes != sorted(episodes["episode_index"].to_pylist()):
         raise SystemExit("the parts' episodes differ from meta/episodes")
     converted_total = len(part_episodes)
@@ -774,8 +780,8 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     def added_for(numbers: list[int]) -> pa.Table:
         """The parts' rows of these episodes, in the unified schema, sorted by episode."""
         tables = []
-        for f in sorted({file_of[e] for e in numbers}):
-            t = pq.read_table(part_of[f])
+        group = sorted({file_of[e] for e in numbers})
+        for t in pool.map(lambda f: pq.read_table(part_of[f]), group):
             # only differing columns cast: a whole-table cast fails validation on the list<null>
             # stats columns parquet hands back (egosuite egopro-fps30-schemaA, 2026-12-02)
             columns = [pa.nulls(t.num_rows, field.type) if field.name not in t.column_names

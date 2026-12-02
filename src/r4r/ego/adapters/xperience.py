@@ -46,6 +46,16 @@ from r4r.ego.source import Root, column, episode_rows, info
 
 KEY = "head"
 UPSTREAM = Path(__file__).resolve().parents[1] / "data" / "xperience-10m.upstream.parquet"
+LENS_VERDICT = {  # lens audit 2026-12-02
+    "verification": "plausible",
+    "verification_methods": ["plumb_line_scan"],
+    "error_px": 2.0,
+    "references": [
+        "https://huggingface.co/datasets/ropedia-ai/xperience-10m",
+        "https://huggingface.co/datasets/ropedia-ai/xperience-10m/discussions/11",
+        "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+    ],
+}
 COLUMNS = (
     *hand_pose.COLUMNS,
     "publisher.observation.camera_pose",
@@ -87,7 +97,15 @@ def load(root: Root, episode: int) -> EgoEpisode:
         world_up=np.array([0.0, 0.0, 1.0]),
         gravity_aligned=True,
         metric=True,
-        cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
+        cameras=(
+            Camera(
+                key=KEY,
+                lens=lens,
+                source="upstream",
+                head_from_camera=np.eye(4),
+                calibration_info=LENS_VERDICT,
+            ),
+        ),
         hands=hands,
         hand_source="publisher:observation.hand_pose camera frame (upstream hand mocap, 21 joints)",
         notes={

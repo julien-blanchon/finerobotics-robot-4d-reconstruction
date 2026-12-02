@@ -15,8 +15,8 @@ Upstream (CaptainCook4D downloader `metadata/download_links.json`, pinned by the
 - The pickles name `hl2ss.unpack_si`; they are read with a restricted unpickler (numpy arrays,
   bytearrays, and a stub for that class only). A file is either one pickled dict or a stream of
   pickled `(timestamp, value)` records (both occur).
-- Intrinsics: not published (the PV frame zips hold only JPEGs). `PV_LENS` is a self-calibration
-  from these hands against MediaPipe on the sample episodes (see `PV_LENS_NOTE`).
+- Intrinsics: not published (the PV frame zips hold only JPEGs). `PV_LENS`: focal from these hands
+  against MediaPipe on the sample episodes, principal point HoloAssist's (see `PV_LENS_NOTE`).
 
 Time: against MediaPipe the hands fit best 1 or 2 frames later (+1/+2, gaining ~1 px, changing
 between episodes): not a stable lag, so none is applied; flagged in the hand feature info
@@ -69,20 +69,33 @@ HAND_QA = {
     "lag": "flagged, not applied: best +1/+2 frames vs MediaPipe, unstable across episodes",
     "reprojection_px_512": [14, 26],
 }
-# HL2 PV at 512×288 (self-calibrated, see the module docstring); HoloAssist's recorded HL2 PV K
-# at the same delivered size is 389.4/389.9/254.5/135.7.
+# HL2 PV at 512×288: the focal is the hand self-calibration (HL2 hands, from the head-tracking
+# cameras, against MediaPipe; square pixels, 380–386 on 5 recordings), 2–3 % shorter than
+# HoloAssist's recorded HL2 PV K (389.4/389.9/254.5/135.7), whose principal point is kept.
+# CaptainCook4D's own per-device hl2ss PV calibration is referenced by their loader, not published.
 PV_LENS = Lens(
     model="pinhole",
-    fx=389.4,
-    fy=389.9,
+    fx=383.0,
+    fy=383.0,
     cx=254.5,
     cy=135.7,
     coeffs=(0.0, 0.0, 0.0),
     width=512,
     height=288,
 )
-PV_LENS_SOURCE = "spec"
-PV_LENS_NOTE = "HoloAssist's recorded HL2 PV K at 512×288 (same device and PV mode aspect)"
+PV_LENS_SOURCE = "self"
+PV_LENS_NOTE = "focal: HL2 hands vs MediaPipe self-fit (380-386, square); principal point: HoloAssist's HL2 PV K"
+PV_VERDICT = {
+    "verification": "plausible",
+    "verification_methods": ["hand_self_calibration", "cross_dataset_same_device", "plumb_line_scan"],
+    "error_px": 6.0,
+    "references": [
+        "https://learn.microsoft.com/en-us/windows/mixed-reality/develop/advanced-concepts/locatable-camera-overview",
+        "https://github.com/CaptainCook4D/datacollection/blob/main/backend/app/post_processing/sequence_loader.py",
+        "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+    ],
+    "self_calibration": {"focal_px": [380, 386], "episodes": 5, "principal_point": "HoloAssist HL2 PV K"},
+}
 
 
 class _Stub:
@@ -223,7 +236,15 @@ def load(root: Root, episode: int) -> EgoEpisode:
         world_up=np.array([0.0, 1.0, 0.0]),
         gravity_aligned=True,
         metric=True,
-        cameras=(Camera(key=KEY, lens=PV_LENS, source=PV_LENS_SOURCE, head_from_camera=np.eye(4)),),
+        cameras=(
+            Camera(
+                key=KEY,
+                lens=PV_LENS,
+                source=PV_LENS_SOURCE,
+                head_from_camera=np.eye(4),
+                calibration_info=PV_VERDICT,
+            ),
+        ),
         hands=hands,
         hand_source="upstream:hl2ss spatial input, OpenXR 26 world joints (sync)",
         hand_qa=HAND_QA,

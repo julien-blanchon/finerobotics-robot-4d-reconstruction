@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import io
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -39,7 +40,14 @@ WARMUP_S = 3.0  # IMU seconds before the episode for the filter to settle
 MAX_GAP_S = 0.02
 # camera_from_imu per device (rows: camera axes in the IMU frame), fitted from gyro vs image rotation
 # (`fit` = pairs, median residual deg at lag 0 frames); scripts in the 2026-12-02 handoff
-CAMERA_FROM_IMU: dict[str, dict] = {}
+CAMERA_FROM_IMU: dict[str, dict] = {
+    "stera001": {"camera_from_imu": [[0.99972, -0.02363, 0.00286], [0.0228, 0.98524, 0.16963], [-0.00683, -0.16952, 0.9855]], "lag_frames": -0.13, "pairs": 3247, "median_residual_deg": 0.646, "sessions": ["stera001_lewpd13hn2ib", "stera001_cxfn86v6tsey", "stera001_5tb2d0gdz582"]},
+    "stera002": {"camera_from_imu": [[0.99955, -0.02565, -0.01531], [0.02704, 0.99471, 0.09908], [0.01269, -0.09945, 0.99496]], "lag_frames": -0.05, "pairs": 3231, "median_residual_deg": 0.741, "sessions": ["stera002_jhubzmwqpts8", "stera002_c1gaiu0roqas_c4baaa", "stera002_ivpxxd7bq2rr"]},
+    "stera003": {"camera_from_imu": [[0.99974, -0.01972, 0.01156], [0.01732, 0.98354, 0.17987], [-0.01492, -0.17963, 0.98362]], "lag_frames": 0.72, "pairs": 2774, "median_residual_deg": 1.25, "sessions": ["stera003_q0cin5v2pjo0", "stera003_f89o2pt2vun4", "stera003_ujkozjci6ugt"]},
+    "stera005": {"camera_from_imu": [[0.99882, 0.04858, 3e-05], [-0.04801, 0.98702, 0.15328], [0.00741, -0.1531, 0.98818]], "lag_frames": -0.05, "pairs": 2732, "median_residual_deg": 1.029, "sessions": ["stera005_a6vdykd5xque", "stera005_s62z7jp64j4j", "stera005_nqcuhsm52bkj"]},
+    "stera006": {"camera_from_imu": [[0.99751, -0.06985, 0.00978], [0.06774, 0.98743, 0.14283], [-0.01963, -0.14182, 0.9897]], "lag_frames": -0.02, "pairs": 3902, "median_residual_deg": 1.991, "sessions": ["stera006_jlzf0rgue6rw", "stera006_woy0e9e48g48", "stera006_75ux9sxzxpst"]},
+    "stera010": {"camera_from_imu": [[0.99986, 0.0041, -0.01622], [-0.00111, 0.98366, 0.18005], [0.01669, -0.18001, 0.98352]], "lag_frames": 1.35, "pairs": 3745, "median_residual_deg": 0.761, "sessions": ["stera010_0n5lz5p00mh9", "stera010_ouhe0xz0vbyu", "stera010_qaahzfsagbf3"]},
+}  # fmt: skip
 
 
 @functools.lru_cache(maxsize=4)
@@ -62,7 +70,7 @@ def head_attitude(path: str, revision: str, device: str, times: np.ndarray) -> t
     record = {"source": "imu", "sensor": "session IMU (imu_synced.csv, 6-axis ~180 Hz)",
               "yaw": "relative: the head forward at the first frame (gyro integration, no magnetometer)",
               "position": "unknown (NaN)", "camera_from_imu": "fitted per device (gyro vs image rotation)",
-              "filter": f"Mahony kp 1.0, {WARMUP_S:.0f} s warm-up", "lag_s": 0.0}  # fmt: skip
+              "filter": f"Mahony kp 1.0, {WARMUP_S:.0f} s warm-up", "rate": "~180 Hz (upstream session IMU)"}  # fmt: skip
     out = np.full((len(times), 3, 3), np.nan)
     data = session_imu(path, revision)
     if data is None:
@@ -75,10 +83,11 @@ def head_attitude(path: str, revision: str, device: str, times: np.ndarray) -> t
     if window.sum() < 20 or t[window][-1] < times[0]:
         return out, record | {"error": "the IMU does not cover the episode"}
     world_from_imu = imu.mahony(t[window], force[window], gyro[window])
-    index, near = imu.nearest(t[window], times, MAX_GAP_S)
+    lag_s = float(fit.get("lag_frames", 0.0)) / 30.0  # the device's IMU-vs-video lag (fitted), removed
+    index, near = imu.nearest(t[window], times + lag_s, MAX_GAP_S)
     imu_from_camera = np.asarray(fit["camera_from_imu"]).T
     out[near] = world_from_imu[index[near]] @ imu_from_camera
-    return out, record | {"device_fit": {k: v for k, v in fit.items() if k != "camera_from_imu"}}
+    return out, record | {"lag_s": lag_s, "device_fit": {k: v for k, v in fit.items() if k != "camera_from_imu"}}
 
 
 FIELD = 0.8  # the KB4 is fitted inside this fraction of the radtan's fold radius
@@ -152,9 +161,16 @@ def kb4_lens(radtan: Lens) -> tuple[Lens, dict]:
     return _kb4((radtan.fx, radtan.fy, radtan.cx, radtan.cy, *radtan.coeffs), radtan.width, radtan.height)
 
 
+SESSIONS_FILE = Path(__file__).parent / "data" / "stereo550_sessions.json"
+
+
 @functools.cache
 def sessions(revision: str) -> dict[str, str]:
-    """Upstream folder `<user>/<session>` of each session id."""
+    """Upstream folder `<user>/<session>` of each session id (`data/stereo550_sessions.json` for
+    its revision: no Hub listing per process; else listed, 26 API calls)."""
+    saved = json.loads(SESSIONS_FILE.read_text()) if SESSIONS_FILE.exists() else {}
+    if saved.get("revision") == revision:
+        return saved["sessions"]
     base = f"datasets/{UPSTREAM}@{revision}"
     out = {}
     for user in filesystem().ls(base, detail=True):

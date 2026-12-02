@@ -197,6 +197,15 @@ _CDN: dict[str, tuple[float, str, int]] = {}
 CDN_TTL_S = 900.0
 
 
+@functools.cache
+def _client():  # noqa: ANN202 (httpx.Client)
+    """One pooled HTTP client per process; a short connect timeout (a stuck connect is retried
+    rather than waited on for minutes: seen on a CDN edge from a login node and an HF job)."""
+    import httpx
+
+    return httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=False)
+
+
 class _RangeFile(io.RawIOBase):
     """A read-only seekable view of a URL through HTTP range GETs (httpx, retried)."""
 
@@ -217,6 +226,17 @@ class _RangeFile(io.RawIOBase):
         self.position = max(0, base + offset)
         return self.position
 
+    def readall(self) -> bytes:
+        """The rest of the file in 16 MiB requests (RawIOBase's default reads 8 KiB at a time)."""
+        parts = []
+        while self.position < self.size:
+            chunk = bytearray(min(2**24, self.size - self.position))
+            got = self.readinto(chunk)
+            if not got:
+                break
+            parts.append(bytes(chunk[:got]))
+        return b"".join(parts)
+
     def readinto(self, buffer) -> int:  # noqa: ANN001
         import time
 
@@ -225,15 +245,15 @@ class _RangeFile(io.RawIOBase):
         if self.position >= self.size or len(buffer) == 0:
             return 0
         last = min(self.size, self.position + len(buffer)) - 1
-        for attempt in range(6):
+        for attempt in range(8):
             try:
-                reply = httpx.get(self.url, headers={"Range": f"bytes={self.position}-{last}"}, timeout=120)
+                reply = _client().get(self.url, headers={"Range": f"bytes={self.position}-{last}"})
                 reply.raise_for_status()
                 break
             except httpx.HTTPError:
-                if attempt == 5:
+                if attempt == 7:
                     raise
-                time.sleep(2.0 * 2**attempt)
+                time.sleep(min(30.0, 1.0 * 2**attempt))
         data = reply.content
         buffer[: len(data)] = data
         self.position += len(data)
@@ -260,22 +280,25 @@ def cdn_open(path: str, block_size: int = 2**22) -> io.BufferedReader:
         token = os.environ.get("HF_TOKEN")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         for attempt in range(8):
-            reply = httpx.head(url, headers=headers, follow_redirects=False, timeout=60)
+            try:
+                reply = _client().head(url, headers=headers)
+            except httpx.HTTPError:
+                time.sleep(min(30.0, 2.0 * 2**attempt))
+                continue
             if reply.status_code != 429:
                 break
             time.sleep(min(60.0, 5.0 * 2**attempt))
         if reply.status_code == 404:
             raise FileNotFoundError(path)
         if reply.status_code == 200:  # a small file kept in git (not xet/LFS): served directly
-            whole = httpx.get(url, headers=headers, follow_redirects=True, timeout=120)
+            whole = _client().get(url, headers=headers, follow_redirects=True)
             whole.raise_for_status()
             return io.BufferedReader(io.BytesIO(whole.content))
         if reply.status_code not in (301, 302, 307):
             raise OSError(f"{path}: resolve gave {reply.status_code} without a redirect")
         location = reply.headers["location"]
         if location.startswith("/"):  # a relative redirect (renamed repo): resolve it once more
-            location = httpx.head(f"https://huggingface.co{location}", headers=headers,
-                                  follow_redirects=False, timeout=60).headers["location"]  # fmt: skip
+            location = _client().head(f"https://huggingface.co{location}", headers=headers).headers["location"]
         size = int(reply.headers.get("x-linked-size") or reply.headers["content-length"])
         hit = _CDN[path] = (now, location, size)
     return io.BufferedReader(_RangeFile(hit[1], hit[2]), buffer_size=block_size)

@@ -17,7 +17,8 @@
   "independent_3d_reprojection": "3D data from another sensor (HL2 hand tracking, studio MANO) projected with the K",
   "hand_self_calibration": "K fitted to publisher 3D hands vs MediaPipe (only independent when the hands come from another sensor)",
   "lens_fit_residual": "spec-form fit vs the publisher model",
-  "lens_validity": "published polynomial invertible over the whole raster"
+  "lens_validity": "published polynomial invertible over the whole raster",
+  "vio_rotation_transfer": "matched features between frames i and i+2 predicted through K R K^-1 with R the VIO head rotation (far-scene rotation check; weak at small angles)"
  },
  "cameras": {
   "finerobotics/human-1m-100k": {
@@ -1377,13 +1378,15 @@
     "ego_right": {
      "verification": "plausible",
      "verification_methods": [
+      "stereo_epipolar_error",
       "independent_3d_reprojection",
       "plumb_line_scan"
      ],
-     "error_px": 4.0,
+     "error_px": 3.0,
      "references": [
       "https://github.com/snuvclab/HRDexDB",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens)"
      ]
     },
     "exo_0": {
@@ -1453,14 +1456,17 @@
   "finerobotics/axis-v1": {
    "ego-human-native": {
     "top_head": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
-      "plumb_line_scan",
-      "visual_inspection"
+      "hand_self_calibration",
+      "vio_rotation_transfer",
+      "plumb_line_scan"
      ],
-     "error_px": 15.0,
+     "error_px": 8.0,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "https://huggingface.co/datasets/axisrobotics/axis-ego-samples",
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens)"
      ]
     }
    }

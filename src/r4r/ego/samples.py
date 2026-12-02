@@ -83,7 +83,7 @@ _HUBEGO = source.Root(
 _DREAMZERO = source.Root(
     repo="finerobotics/dreamzero-egoverse-360-pretrain",
     root="datasets/dreamzero-egoverse-360-pretrain",
-    revision="fbd63a579f369974478e4d1a71aec58444fb8772",
+    revision="971c21a32faf5f2341485709baf439497773b76d",  # SOMA-X squash 2026-12-02
 )
 _REKA = source.Root(
     repo="finerobotics/rekadaily-10k",

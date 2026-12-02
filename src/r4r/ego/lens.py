@@ -112,7 +112,8 @@ class Lens:
     def spec(self) -> tuple[np.ndarray, np.ndarray]:
         """Spec columns: `intrinsics [fx fy cx cy]`, `distortion [k1 k2 k3 0|k4]` (pinhole/kb4 only)."""
         assert self.model in ("pinhole", "kb4"), self.model
-        distortion = np.zeros(4)
+        # an unknown lens (NaN focal) has unknown distortion, its unused 4th slot included
+        distortion = np.full(4, np.nan) if not np.isfinite(self.fx) else np.zeros(4)
         distortion[: len(self.coeffs)] = self.coeffs
         return np.array([self.fx, self.fy, self.cx, self.cy]), distortion
 

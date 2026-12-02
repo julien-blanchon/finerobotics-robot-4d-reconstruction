@@ -45,6 +45,22 @@ Two facts per dataset, in the feature info of `observation.base.pose`:
 
 Lost tracking: NaN for those frames (as a UMI's lost tracker). No extra validity column.
 
+**Orientation-only poses** (coordinator 2026-12-02). When the source has the head's attitude but
+no position (an IMU, a phone's fused device motion), `observation.base.pose` and the head cameras'
+`observation.camera.<cam>.pose` carry `x y z` NaN and a finite quaternion: the attitude in the
+gravity-aligned episode frame (z up; yaw 0 at the head forward of the first frame with an
+attitude). Only values that were NaN become finite, so it is r4r/1-additive. Feature info of
+`observation.base.pose`: `available: true`, `position: false`, `gravity_aligned: true`,
+`metric: false`, `orientation: {source, sensor, yaw, ...}` (`yaw` says whether it is
+magnetometer-referenced or relative, i.e. gyro-integrated and drifting). The camera poses' info
+also has `position: false`. Per episode, `r4r/record` `base.orientation` holds the measured
+IMU-vs-video lag (`lag_s`, removed; `lag_fit` with its correlation, `lag_flag` when not measurable)
+and the checks. `r4r/base/tracked_fraction` stays 0 (no position); `base.orientation_fraction`
+in the record counts frames with an attitude. Hands and end effectors stay NaN in the episode frame
+(they need the head position). Sources: TouchScale (head IMU, Mahony filter, relative yaw),
+HubEgo-100K (the phone's `/imu/motion` attitude `w x y z`), Stereo-550 (session IMU, Mahony,
+per-device camera-from-IMU rotation fitted from gyro vs image rotation; sessions without IMU NaN).
+
 ## Lens
 
 - Per-frame `intrinsics` / `distortion` as in `output-spec.md` (`pinhole`: `k1 k2 k3 0`; `fisheye`:

@@ -160,3 +160,33 @@ def frames(root: Root, episode: int, key: str, indices: Sequence[int]) -> list[n
                     out[index] = frame.to_ndarray(format="rgb24")
                     break
     return [out[i] for i in indices]
+
+
+def frame_window(root: Root, episode: int, key: str, first: int, last: int) -> dict[int, np.ndarray]:
+    """RGB frames `first..last` (inclusive) of `episode`'s camera video `key`, decoded in one pass
+    after one seek. A job's local mirror holds no videos: they are read from the Hub at its revision."""
+    hub = Root(repo=root.repo, root=root.root, revision=root.revision)
+    meta = episode_meta(root, episode)
+    feature = f"observation.images.{key}"
+    fps = float(info(root)["fps"])
+    start = float(meta[f"videos/{feature}/from_timestamp"])
+    name = hub.path(
+        info(root)["video_path"].format(
+            video_key=feature,
+            chunk_index=int(meta[f"videos/{feature}/chunk_index"]),
+            file_index=int(meta[f"videos/{feature}/file_index"]),
+        )
+    )
+    out: dict[int, np.ndarray] = {}
+    with hub.fs().open(name, block_size=2**20) as handle, av.open(handle) as container:
+        stream = container.streams.video[0]
+        container.seek(int(max(start + first / fps - 1.0, 0.0) / stream.time_base), stream=stream)
+        for frame in container.decode(stream):
+            if frame.time is None:
+                continue
+            index = round((frame.time - start) * fps)
+            if index > last:
+                break
+            if index >= first:
+                out[index] = frame.to_ndarray(format="rgb24")
+    return out

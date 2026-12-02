@@ -91,19 +91,19 @@ class Store:
         """`rate`: at most this many GETs per second from this store (0: unthrottled)."""
         import threading
 
-        import requests
+        import httpx  # huggingface_hub's own HTTP client: no extra dependency in the job bundle
 
         self._rate = rate
         self._lock = threading.Lock()
         self._next = 0.0
 
-        self._session = requests.Session()
+        self._session = httpx.Client(timeout=120, limits=httpx.Limits(max_connections=32))
         access, secret, region = aws_keys()
         url = f"https://secretsmanager.{region}.amazonaws.com/"
         body = json.dumps({"SecretId": SECRET}).encode()
         headers = sigv4("POST", url, region, "secretsmanager", access, secret, body=body, headers={
             "content-type": "application/x-amz-json-1.1", "x-amz-target": "secretsmanager.GetSecretValue"})  # fmt: skip
-        r = self._session.post(url, data=body, headers=headers, timeout=60)
+        r = self._session.post(url, content=body, headers=headers)
         if r.status_code != 200:
             raise RuntimeError(f"secretsmanager: HTTP {r.status_code}")
         s = json.loads(r.json()["SecretString"])
@@ -127,7 +127,7 @@ class Store:
                     time.sleep(wait)
             headers = sigv4("GET", url, "auto", "s3", self._key, self._secret)
             try:
-                r = self._session.get(url, headers=headers, timeout=120)
+                r = self._session.get(url, headers=headers)
             except Exception:  # noqa: BLE001 - network: again
                 time.sleep(2**attempt)
                 continue

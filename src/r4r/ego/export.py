@@ -776,10 +776,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         tables = []
         for f in sorted({file_of[e] for e in numbers}):
             t = pq.read_table(part_of[f])
-            for field in schema:
-                if field.name not in t.column_names:
-                    t = t.append_column(field.name, pa.nulls(t.num_rows, field.type))
-            tables.append(t.select(schema.names).cast(schema))
+            # only differing columns cast: a whole-table cast fails validation on the list<null>
+            # stats columns parquet hands back (egosuite egopro-fps30-schemaA, 2026-12-02)
+            columns = [pa.nulls(t.num_rows, field.type) if field.name not in t.column_names
+                       else t[field.name] if t.schema.field(field.name).type == field.type
+                       else t[field.name].cast(field.type) for field in schema]  # fmt: skip
+            tables.append(pa.Table.from_arrays(columns, schema=schema))
         return pa.concat_tables(tables).sort_by("episode_index")
 
     layout, located = _layout(info, summaries, files)

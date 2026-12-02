@@ -19,7 +19,7 @@
   "lens_fit_residual": "spec-form fit vs the publisher model",
   "lens_validity": "published polynomial invertible over the whole raster",
   "vio_rotation_transfer": "matched features between frames i and i+2 predicted through K R K^-1 with R the VIO head rotation (far-scene rotation check; weak at small angles)",
-  "anamorphic_raster_check": "fx/fy of the delivered raster vs the capture aspect: a 4:3 sensor squeezed into 16:9 gives fx/fy = 4/3 with fy\u00b7(H/2) spanning the 4:3 vertical field; frames inspected for the squeeze"
+  "anamorphic_raster_check": "fx/fy of the delivered raster vs the capture aspect: a 4:3 sensor squeezed into 16:9 gives fx/fy = 4/3 with fy·(H/2) spanning the 4:3 vertical field; frames inspected for the squeeze"
  },
  "cameras": {
   "finerobotics/human-1m-100k": {
@@ -248,15 +248,16 @@
   "finerobotics/human-1m-100k-part4": {
    "d0d4ed55-stereo-wrist-720p": {
     "main": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
       "hand_reprojection_heldout",
       "stereo_rectification_rows",
       "plumb_line_scan"
      ],
-     "error_px": 17.0,
+     "error_px": 12.0,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K"
      ]
     },
     "wrist_left": {
@@ -276,15 +277,16 @@
      ]
     },
     "main_right": {
-     "verification": "suspect",
+     "verification": "plausible",
      "verification_methods": [
       "hand_reprojection_heldout",
       "stereo_rectification_rows",
       "plumb_line_scan"
      ],
-     "error_px": 17.0,
+     "error_px": 12.0,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K"
      ]
     }
    }

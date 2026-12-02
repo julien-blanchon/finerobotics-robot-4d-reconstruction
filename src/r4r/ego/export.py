@@ -758,14 +758,32 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         raise SystemExit(f"no ego feature: every episode failed ({failed_total} of {episodes_total})")
     if failed_total > max(1, MAX_FAILED * episodes_total) and not allow_failed:
         raise SystemExit(f"{failed_total} of {episodes_total} episodes failed (> {MAX_FAILED:.0%}): held")
-    added = pa.concat_tables(
-        [pq.read_table(parts / f"{part_name(f)}.parquet") for f in files], promote_options="permissive"
-    ).sort_by("episode_index")
-    if added["episode_index"].to_pylist() != sorted(episodes["episode_index"].to_pylist()):
+    # the parts are read per meta/episodes file, not all at once: human-1m's 12-14 GB of parts
+    # OOM-killed 32 GB finalize jobs (part3, part4, 2026-12-02); one schema for all (permissive)
+    part_of = {f: parts / f"{part_name(f)}.parquet" for f in files}
+    schema = pa.unify_schemas([pq.read_schema(part_of[f]) for f in files], promote_options="permissive")
+    part_episodes = sorted(e for f in files for e in pq.read_table(part_of[f], columns=["episode_index"])["episode_index"].to_pylist())
+    if part_episodes != sorted(episodes["episode_index"].to_pylist()):
         raise SystemExit("the parts' episodes differ from meta/episodes")
-    where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+    converted_total = len(part_episodes)
+    file_of = {int(e): info["data_path"].format(chunk_index=int(c), file_index=int(f)) for e, c, f in zip(
+        episodes["episode_index"].to_pylist(), episodes["data/chunk_index"].to_pylist(),
+        episodes["data/file_index"].to_pylist(), strict=True)}  # fmt: skip
+    del episodes
+
+    def added_for(numbers: list[int]) -> pa.Table:
+        """The parts' rows of these episodes, in the unified schema, sorted by episode."""
+        tables = []
+        for f in sorted({file_of[e] for e in numbers}):
+            t = pq.read_table(part_of[f])
+            for field in schema:
+                if field.name not in t.column_names:
+                    t = t.append_column(field.name, pa.nulls(t.num_rows, field.type))
+            tables.append(t.select(schema.names).cast(schema))
+        return pa.concat_tables(tables).sort_by("episode_index")
+
     layout, located = _layout(info, summaries, files)
-    if sorted(located) != sorted(int(e) for e in episodes["episode_index"].to_pylist()):
+    if sorted(located) != part_episodes:
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
@@ -779,11 +797,15 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
             table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
         refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
         table = table.drop_columns([c for c in table.column_names if any(c.startswith(f"stats/{n}/") for n in refilled)])
-        clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
+        clash = [c for c in schema.names if c != "episode_index" and c in table.column_names]
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")
-        take = pa.array([where[int(e)] for e in table["episode_index"].to_pylist()], pa.int64())
+        numbers = [int(e) for e in table["episode_index"].to_pylist()]
+        added = added_for(numbers)
+        where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+        take = pa.array([where[e] for e in numbers], pa.int64())
         extra = added.take(take)
+        del added
         extra = extra.append_column(
             "r4r/source_episode_index", table["episode_index"].cast(pa.int64())
         )
@@ -846,7 +868,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "spec": "docs/ego-spec.md",
         "family": family,
         "date": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-        "episodes": {"converted": len(added) - len(failed), "failed": len(failed)},
+        "episodes": {"converted": converted_total - len(failed), "failed": len(failed)},
         "failed_episodes": failed[:200],
         "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
@@ -868,7 +890,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     summary = {
         "family": family,
         "files": len(files),
-        "episodes": len(added),
+        "episodes": converted_total,
         "frames": total,
         "failed": len(failed),
         "data_files": {"before": len(files), "after": layout["files_after"],

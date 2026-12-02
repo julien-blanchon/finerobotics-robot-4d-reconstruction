@@ -139,7 +139,9 @@ Flags: `sparse_input` 1 (< 15 valid joints, e.g. wrist + 5 tips sources), `high_
 `bone_outlier` 8 (an observed bone > 25 % off the fitted hand's), `temporal_jump` 16 (wrist turns
 > 90° between consecutive frames), `not_converged` 32, `default_shape` 64 (too few frames for a
 shape fit: β = 0, scale from the hand's reach), `chirality` 128 (the observed palm is mirrored
-against the hand's side).
+against the hand's side). `sparse_input` and `default_shape` describe the input, not the fit: a
+wrist + 5 tips source (EgoVerse aria/mecka, DreamZero) has both on every fitted frame (flags 65), so its
+`flagged_fraction` is 1. Fit quality is `flags & ~65` (EgoVerse: 0–0.4 % of hand-frames).
 
 Feature info (every somax feature): `model`, `soma_x` (`commit`, `hf_repo`, `hf_revision`,
 `license`), `convention` (the call above), `frame: camera`, `hands: [left, right]`, `fit`

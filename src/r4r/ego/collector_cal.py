@@ -23,13 +23,25 @@ JOINTS = "publisher.observation.hand_unified.joints"
 VALID = "publisher.observation.hand_unified.valid"
 
 
-def episode_hands(handle, episode: int) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN001
-    """Joints [T, 2, 21, 3] and validity [T, 2] of `episode`, in frame order, from an open data file."""
+DELIVERED = [f"publisher.observation.state.hand_{s}_cam" for s in ("left", "right")] + [
+    f"publisher.{s}_hand_mask" for s in ("left", "right")
+]
+
+
+def episode_hands(
+    handle, episode: int, nan_mask_valid: bool = True
+) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN001
+    """Joints [T, 2, 21, 3] (main camera frame, OpenPose order) and validity [T, 2] of `episode`,
+    in frame order, from an open data file: the export's unified hands when the file has them,
+    else the publisher's camera-frame hands with the Human-1M adapter's validity (`human1m.load`)."""
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    from r4r.ego.hands import hand_valid, to_openpose
+
     pf = pq.ParquetFile(handle)
+    unified = JOINTS in pf.schema_arrow.names
     groups = []
     for g in range(pf.num_row_groups):
         st = (
@@ -39,14 +51,27 @@ def episode_hands(handle, episode: int) -> tuple[np.ndarray, np.ndarray]:  # noq
         )
         if st is None or (st.min <= episode <= st.max):
             groups.append(g)
-    table = pf.read_row_groups(groups, columns=["episode_index", "frame_index", JOINTS, VALID])
+    columns = [JOINTS, VALID] if unified else DELIVERED
+    table = pf.read_row_groups(groups, columns=["episode_index", "frame_index", *columns])
     table = table.filter(pc.equal(table["episode_index"], episode)).sort_by("frame_index")
-    flat = table[JOINTS].combine_chunks()
-    while pa.types.is_fixed_size_list(flat.type) or pa.types.is_list(flat.type):
-        flat = flat.flatten()
-    joints = np.asarray(flat.to_numpy(zero_copy_only=False), np.float64)
-    valid = np.asarray(table[VALID].combine_chunks().flatten().to_numpy(zero_copy_only=False), bool)
-    return joints.reshape(table.num_rows, 2, 21, 3), valid.reshape(table.num_rows, 2)
+
+    def values(name: str) -> np.ndarray:
+        flat = table[name].combine_chunks()
+        while pa.types.is_fixed_size_list(flat.type) or pa.types.is_list(flat.type):
+            flat = flat.flatten()
+        return np.asarray(flat.to_numpy(zero_copy_only=False), np.float64)
+
+    n = table.num_rows
+    if unified:
+        valid = np.asarray(
+            table[VALID].combine_chunks().flatten().to_numpy(zero_copy_only=False), bool
+        )
+        return values(JOINTS).reshape(n, 2, 21, 3), valid.reshape(n, 2)
+    joints = np.stack([values(DELIVERED[k]).reshape(n, 21, 3) for k in (0, 1)], 1)
+    joints, present = to_openpose(joints, "openpose")
+    masks = np.stack([values(DELIVERED[k]) for k in (2, 3)], 1)
+    flags = (masks == 1) | (np.isnan(masks) & nan_mask_valid)
+    return joints, hand_valid(flags, joints, present)
 
 
 def samples(repo: str, path: str, tasks, video_path: str, data_path: str, fps: float, main: str,  # noqa: ANN001, PLR0913

@@ -81,7 +81,9 @@ def motion(revision: str, tar: str, offset: int, size: int) -> tuple[np.ndarray,
     with cdn_open(f"datasets/{UPSTREAM}@{revision}/mono/{tar}", block_size=2**22) as handle:
         handle.seek(offset)
         data = handle.read(size)
-    found = mcap.messages(data, {"/imu/motion"})["/imu/motion"]
+    found = mcap.messages(data, {"/imu/motion"}).get("/imu/motion", [])
+    if not found:  # 14 of 153,474 episodes: no device-motion stream recorded
+        return np.zeros(0), np.zeros((0, 10))
     t = np.array([m["t_s"] for m in found], float)
     values = np.array([[np.nan if v is None else v for v in m["values"]] for m in found], float)
     order = np.argsort(t, kind="stable")
@@ -92,14 +94,17 @@ def attitude(meta, capture: np.ndarray, gyro: np.ndarray, root: Root, episode: i
     """`world_from_camera` [T, 3, 3] (NaN where unknown) and the orientation record."""
     t, values = motion(str(meta["source/revision"]), str(meta["source/mcap_tar"]),
                        int(meta["source/mcap_offset"]), int(meta["source/mcap_bytes"]))  # fmt: skip
+    record = {"source": "imu", "sensor": "phone device motion (/imu/motion, OS sensor fusion)",
+              "yaw": "the phone's attitude reference (magnetometer-referenced where available)",
+              "position": "unknown (NaN)"}  # fmt: skip
+    if len(t) == 0:
+        return np.full((len(capture), 3, 3), np.nan), record | {"error": "no /imu/motion in the upstream MCAP"}
     world_from_device = quat_to_matrix(values[:, 6:10], "wxyz")
     gravity = values[:, :3] / np.linalg.norm(values[:, :3], axis=1, keepdims=True)
     down = -1.0 if meta["source/os"] == "ios" else 1.0  # iOS gravity points down, Android's up
     predicted = np.einsum("nji,j->ni", world_from_device, [0.0, 0.0, down])
     gravity_deg = float(np.nanmedian(np.degrees(np.arccos(np.clip((predicted * gravity).sum(1), -1, 1)))))
-    record = {"source": "imu", "sensor": "phone device motion (/imu/motion, OS sensor fusion)",
-              "yaw": "the phone's attitude reference (magnetometer-referenced where available)",
-              "position": "unknown (NaN)", "gravity_check_deg": round(gravity_deg, 4)}  # fmt: skip
+    record["gravity_check_deg"] = round(gravity_deg, 4)
     if not gravity_deg <= GRAVITY_TOLERANCE_DEG:
         record["error"] = "attitude disagrees with the recorded gravity"
         return np.full((len(capture), 3, 3), np.nan), record

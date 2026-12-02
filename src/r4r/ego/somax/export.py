@@ -23,7 +23,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from r4r.ego.export import PARTS, _check_delivered, _layout, _spans, _Stats, _write_pieces, episode_stats, part_name
+from r4r.ego.export import (PARTS, _check_delivered, _layout, _spans, _Stats, _write_pieces, episode_stats, part_name,
+                            variable_lists)
 
 from .calibrate import arrays
 from .hands import COLUMNS, Options, definition_for, feature_info, fit_episodes
@@ -35,19 +36,15 @@ INPUTS = [HAND + "joints", HAND + "joint_valid", HAND + "valid"]
 
 
 def column(values: np.ndarray) -> pa.Array:
-    """`[T, *shape]` as LeRobot stores it: nested fixed-size lists for 1-2 dims, variable-length
-    nested lists for 3+ (HF datasets' Array3D storage)."""
+    """`[T, *shape]` as LeRobot stores it: nested fixed-size lists for one or two dimensions,
+    variable-length nested lists for three or more (hand_pose [2, 24, 3]; as
+    `r4r.ego.export.column`: a 3-level fixed-size list segfaults HF datasets' `from_parquet` under
+    LeRobot's episode filter over multi-row-group files, 2026-12-01/02)."""
     kind = {np.dtype(bool): pa.bool_(), np.dtype(np.int32): pa.int32()}.get(values.dtype, pa.float32())
     flat = pa.array(values.reshape(-1), kind)
     for size in reversed(values.shape[1:]):
         flat = pa.FixedSizeListArray.from_arrays(flat, size)
-    if len(values.shape) >= 4:  # 3+ dims (hand_pose [2, 24, 3]): variable-length nested lists, as
-        # r4r.ego.export: a 3-level fixed-size list segfaults LeRobot's filtered load (2026-12-01/02)
-        def var(t: pa.DataType) -> pa.DataType:
-            return pa.list_(var(t.value_type)) if pa.types.is_fixed_size_list(t) else t
-
-        flat = flat.cast(var(flat.type))
-    return flat
+    return variable_lists(flat) if values.ndim >= 4 else flat
 
 
 def _limit(info: dict) -> int:

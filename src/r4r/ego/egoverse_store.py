@@ -87,8 +87,15 @@ def aws_keys() -> tuple[str, str, str]:
 class Store:
     """Read-only GETs on the `rldb` bucket (R2 S3 API), counted."""
 
-    def __init__(self) -> None:
+    def __init__(self, rate: float = 0.0) -> None:
+        """`rate`: at most this many GETs per second from this store (0: unthrottled)."""
+        import threading
+
         import requests
+
+        self._rate = rate
+        self._lock = threading.Lock()
+        self._next = 0.0
 
         self._session = requests.Session()
         access, secret, region = aws_keys()
@@ -110,7 +117,14 @@ class Store:
         import time
 
         url = f"{self.endpoint}/{BUCKET}/{urllib.parse.quote(key, safe='/-_.~')}" + (f"?{query}" if query else "")
-        for attempt in range(6):
+        for attempt in range(8):
+            if self._rate:
+                with self._lock:
+                    now = time.monotonic()
+                    wait = self._next - now
+                    self._next = max(now, self._next) + 1.0 / self._rate
+                if wait > 0:
+                    time.sleep(wait)
             headers = sigv4("GET", url, "auto", "s3", self._key, self._secret)
             try:
                 r = self._session.get(url, headers=headers, timeout=120)
@@ -121,7 +135,7 @@ class Store:
             if r.status_code == 404:
                 return None
             if r.status_code in (429, 500, 502, 503, 504):
-                time.sleep(2**attempt)
+                time.sleep(min(2**attempt, 60))
                 continue
             if r.status_code != 200:
                 raise RuntimeError(f"{key}: HTTP {r.status_code}")

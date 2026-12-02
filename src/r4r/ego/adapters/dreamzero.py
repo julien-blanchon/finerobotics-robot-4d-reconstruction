@@ -26,6 +26,7 @@ each episode is an EgoVerse mecka clip (reports/g2.md):
 from __future__ import annotations
 
 import functools
+import os
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -46,10 +47,12 @@ from r4r.ego.source import (
 )
 
 KEY = "front"
+# the mecka root at a revision that exists (squashes drop the earlier ones; delivered hand
+# columns are the same at every revision): egoverse's head after its 2026-12-02 pose redo
 MECKA = Root(
     repo="finerobotics/egoverse",
     root="datasets/mecka",
-    revision="fa03c2d9eecec3d62976df88258a4de3a92f275e",
+    revision=os.environ.get("R4R_DREAMZERO_MECKA_REVISION", "eda9790dc26ea63dc23d9d778a476b8bb3378d86"),
 )
 SIDES = ("left", "right")
 # Mecka's pinhole `fx fy cx cy` at 512×288: one value over the whole root (episode stats)

@@ -105,7 +105,11 @@ def device(fx: float, fy: float) -> str:
 
 JUMP_M, JUMP_DEG, JUMP_PAD = 0.10, 25.0, 3
 QA = {
-    "source": "EgoVerse obs_head_pose (rldb processed_v3 zarr): world_from_camera, wxyz, gravity z-up, metric",
+    "source": "upstream: EgoVerse obs_head_pose (rldb bucket, processed_v3/<device>/<uid>.zarr), "
+    "world_from_camera, wxyz, gravity z-up, metric; nearest sample = the zarr frame of the row",
+    "lag_s": 0.0,
+    "credits": "EgoVerse (GaTech-RL2, https://github.com/GaTech-RL2/EgoVerse, MIT): head poses and "
+    "per-episode intrinsics, with attribution",
     "checks": "hands = EgoVerse world keypoints through the pose to 1e-8 m; image vs pose rotation axis "
     "0.07-0.2 deg (aria), 0.3-0.8 deg (scale; one of 7 episodes weakly correlated), mecka mostly still; lag 0",
     "jumps": f"frames within {JUMP_PAD} of a step > {JUMP_M} m or > {JUMP_DEG:.0f} deg are NaN (aria recording cuts excepted)",
@@ -200,8 +204,16 @@ def load(root: Root, episode: int) -> EgoEpisode:
     source = "recorded"
     pose_notes: dict = {}
     if record is not None:
+        if device_of(record["prefix"]) != found:
+            pose_notes["device_corrected"] = device_of(record["prefix"])
+            pose_notes["device_corrected_reason"] = (
+                f"delivered K looks like the {found} device, but EgoVerse stores the episode under "
+                f"{record['prefix'].rsplit('/', 1)[0]} with that device's recorded K"
+            )
         found = device_of(record["prefix"])
-        world_from_head, pose_notes = head_track(record, offset, t)
+        track_notes: dict
+        world_from_head, track_notes = head_track(record, offset, t)
+        pose_notes |= track_notes
         k = recorded_lens(record, lens.width, lens.height, found)
         if k is not None:
             lens_notes["delivered_k"] = [lens.fx, lens.fy, lens.cx, lens.cy]

@@ -31,7 +31,7 @@ from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego.frames import quat_to_matrix
 from r4r.ego.hands import unify
 from r4r.ego.lens import Lens
-from r4r.ego.source import Root, column, episode_meta, episode_rows, filesystem, frame_window, info
+from r4r.ego.source import Root, cdn_open, column, episode_meta, episode_rows, frame_window, info
 
 KEY = "ego"
 UPSTREAM = "HubLabs/HubEgo-100K"
@@ -67,7 +67,7 @@ def no_hands(length: int):  # noqa: ANN201 (Hands)
 @functools.lru_cache(maxsize=2)
 def motion(revision: str, tar: str, offset: int, size: int) -> tuple[np.ndarray, np.ndarray]:
     """Times (s) [N] and values [N, 10] of an upstream episode's `/imu/motion`."""
-    with filesystem().open(f"datasets/{UPSTREAM}@{revision}/mono/{tar}", block_size=2**22) as handle:
+    with cdn_open(f"datasets/{UPSTREAM}@{revision}/mono/{tar}", block_size=2**22) as handle:
         handle.seek(offset)
         data = handle.read(size)
     found = mcap.messages(data, {"/imu/motion"})["/imu/motion"]

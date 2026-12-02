@@ -50,6 +50,10 @@ WRIST_REFERENCES = ["https://www.intelrealsense.com/depth-camera-d405/ (datashee
 # straight lines on inner frames of episodes 0, 4000, 8000, 12000, 15300 (6 frames each), 2026-12-02
 WRIST_LINES = {"wrist_left": {"segments": 70, "k1_median": -0.005, "k1_iqr": [-0.08, 0.04]},
                "wrist_right": {"segments": 52, "k1_median": 0.0, "k1_iqr": [-0.0425, 0.05]}}  # fmt: skip
+# reports/lens-audit.json (2026-12-02) and the straight-line check above (head k1 median 0.0, IQR ±0.01)
+HEAD_CHECK = {"verification": "plausible", "verification_methods": ["plumb_line_scan", "visual_inspection", "straight lines (residual radial k1)"],
+              "error_px": 2.0, "references": ["https://arxiv.org/abs/2610.10288", "https://www.orbbec.com/345lg/",
+                                              "/tmp/blanchon1/ego/reports/lens-audit.md"]}  # fmt: skip
 LAG_WINDOW = 600  # frames (middle of the episode) for the lag fit
 
 
@@ -124,8 +128,9 @@ def head_param(episode_id: str, revision: str) -> dict:
     return json.loads(data)
 
 
-def load(root: Root, episode: int, *, check_upstream: bool = True) -> EgoEpisode:
-    """The canonical episode of the TouchScale root (with `check_upstream`, the root K against upstream)."""
+def load(root: Root, episode: int, *, check_upstream: bool = False) -> EgoEpisode:
+    """The canonical episode of the TouchScale root (with `check_upstream`, the root K against
+    upstream: ≤ 0.3 px on the samples; off in the export, its tar walk costs hundreds of requests)."""
     meta = episode_meta(root, episode)
     rows = episode_rows(root, episode, ["observation.camera.head.intrinsics",
                                         "publisher.observation.imu.accel", "publisher.observation.imu.gyro"])  # fmt: skip
@@ -198,7 +203,7 @@ def load(root: Root, episode: int, *, check_upstream: bool = True) -> EgoEpisode
         metric=False,
         orientation=orientation,
         cameras=(
-            Camera(key=HEAD, lens=lens, source="recorded", head_from_camera=np.eye(4)),
+            Camera(key=HEAD, lens=lens, source="recorded", head_from_camera=np.eye(4), calibration_info=HEAD_CHECK),
             *(Camera(key=w, lens=wrist, source="spec", head_from_camera=None, calibration_info=checked(w))
               for w in WRISTS),
         ),

@@ -178,7 +178,7 @@ def frame_window(root: Root, episode: int, key: str, first: int, last: int) -> d
         )
     )
     out: dict[int, np.ndarray] = {}
-    with hub.fs().open(name, block_size=2**20) as handle, av.open(handle) as container:
+    with cdn_open(name) as handle, av.open(handle) as container:
         stream = container.streams.video[0]
         container.seek(int(max(start + first / fps - 1.0, 0.0) / stream.time_base), stream=stream)
         for frame in container.decode(stream):
@@ -190,3 +190,46 @@ def frame_window(root: Root, episode: int, key: str, first: int, last: int) -> d
             if index >= first:
                 out[index] = frame.to_ndarray(format="rgb24")
     return out
+
+
+_CDN: dict[str, tuple[float, str, int]] = {}
+CDN_TTL_S = 900.0
+
+
+def cdn_open(path: str, block_size: int = 2**22):  # noqa: ANN201 (a binary file object)
+    """Open `datasets/<repo>@<revision>/<file>` for range reads without Hub API calls: one
+    `/resolve/` request (the resolvers quota, 20k / 5 min, not the shared 3k API quota) gives the
+    file's CDN URL and size, cached per process for 15 min; reads are ranged GETs on the CDN.
+    Raises FileNotFoundError when the file does not exist."""
+    import os
+    import time
+
+    import fsspec
+    import requests
+
+    now = time.time()
+    hit = _CDN.get(path)
+    if hit is None or now - hit[0] > CDN_TTL_S:
+        kind, rest = path.split("/", 1)
+        repo_rev, file = rest.split("/", 2)[:2], rest.split("/", 2)[2]
+        repo, revision = "/".join(repo_rev).split("@")
+        url = f"https://huggingface.co/{kind}/{repo}/resolve/{revision}/{file}"
+        token = os.environ.get("HF_TOKEN")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        for attempt in range(8):
+            reply = requests.head(url, headers=headers, allow_redirects=False, timeout=60)
+            if reply.status_code != 429:
+                break
+            time.sleep(min(60.0, 5.0 * 2**attempt))
+        if reply.status_code == 404:
+            raise FileNotFoundError(path)
+        if reply.status_code not in (301, 302, 307):
+            reply.raise_for_status()
+            raise OSError(f"{path}: resolve gave {reply.status_code} without a redirect")
+        location = reply.headers["location"]
+        if location.startswith("/"):  # a relative redirect (renamed repo): resolve it once more
+            location = requests.head(f"https://huggingface.co{location}", headers=headers,
+                                     allow_redirects=False, timeout=60).headers["location"]  # fmt: skip
+        size = int(reply.headers.get("x-linked-size") or reply.headers["content-length"])
+        hit = _CDN[path] = (now, location, size)
+    return fsspec.filesystem("http").open(hit[1], "rb", block_size=block_size, size=hit[2])

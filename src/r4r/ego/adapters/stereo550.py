@@ -29,7 +29,7 @@ from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego import imu
 from r4r.ego.hands import none
 from r4r.ego.lens import Lens, PixelMap
-from r4r.ego.source import Root, episode_meta, episode_rows, filesystem, info
+from r4r.ego.source import Root, cdn_open, episode_meta, episode_rows, filesystem, info
 
 UPSTREAM = "fpvlabs/stereo-550"
 KEY = "ego"
@@ -47,10 +47,11 @@ def session_imu(path: str, revision: str) -> tuple[np.ndarray, np.ndarray, np.nd
     """Times (s, video clock), specific force [N, 3] and angular rate [N, 3] of a session (None: no IMU)."""
     session = path.rsplit("/", 1)[-1]
     name = f"datasets/{UPSTREAM}@{revision}/{path}/imu/{session}/imu_synced.csv"
-    if not filesystem().exists(name):
+    try:
+        with cdn_open(name) as handle:
+            table = pd.read_csv(io.BytesIO(handle.read()))
+    except FileNotFoundError:
         return None
-    with filesystem().open(name, "rb") as handle:
-        table = pd.read_csv(io.BytesIO(handle.read()))
     table = table.sort_values("timestamp_ns", kind="stable")
     t = table["timestamp_ns"].to_numpy(float) * 1e-9
     return t, table[["ax", "ay", "az"]].to_numpy(float), table[["gx", "gy", "gz"]].to_numpy(float)
@@ -80,6 +81,77 @@ def head_attitude(path: str, revision: str, device: str, times: np.ndarray) -> t
     return out, record | {"device_fit": {k: v for k, v in fit.items() if k != "camera_from_imu"}}
 
 
+FIELD = 0.8  # the KB4 is fitted inside this fraction of the radtan's fold radius
+LENS_REFERENCES = ["upstream <user>/<session>/calibration.json (chessboard radtan, left eye)",
+                   "https://arxiv.org/abs/2608.08285 (Ego-OSCAR, ~105 deg horizontal field of view)",
+                   "/tmp/blanchon1/ego/reports/lens-audit.md (2026-12-02: the pinhole k1 k2 k3 copy folds)"]  # fmt: skip
+
+
+@functools.lru_cache(maxsize=64)
+def _kb4(params: tuple, width: int, height: int) -> tuple[Lens, dict]:
+    from dataclasses import replace
+
+    from r4r.ego.lens import _levenberg_marquardt
+
+    radtan = Lens(model="radtan", fx=params[0], fy=params[1], cx=params[2], cy=params[3],
+                  coeffs=params[4:], width=width, height=height)  # fmt: skip
+    k1, k2, _, _, k3 = params[4:]
+    ru = np.linspace(0, 3, 30001)
+    rd = ru * (1 + k1 * ru**2 + k2 * ru**4 + k3 * ru**6)
+    fall = np.flatnonzero(np.diff(rd) <= 0)
+    fold = float(rd[fall[0]]) if len(fall) else float(rd[-1])
+    ys, xs = np.mgrid[0:height:2, 0:width:2]
+    pixels = np.stack([xs.ravel(), ys.ravel()], 1).astype(float)
+    radius = np.hypot((pixels[:, 0] - radtan.cx) / radtan.fx, (pixels[:, 1] - radtan.cy) / radtan.fy)
+    rays, valid = radtan.unproject(pixels)
+    inside = valid & (radius <= FIELD * fold)
+    base = Lens(model="kb4", fx=radtan.fx, fy=radtan.fy, cx=radtan.cx, cy=radtan.cy, coeffs=(0.0,) * 4,
+                width=width, height=height)  # fmt: skip
+
+    def make(v: np.ndarray) -> Lens:
+        return replace(base, fx=v[0], fy=v[1], cx=v[2], cy=v[3], coeffs=(v[4], v[5], 0.0, 0.0))
+
+    def residual(v: np.ndarray) -> np.ndarray:
+        uv, ok = make(v).project(rays[inside])
+        return np.where(ok[:, None], uv - pixels[inside], 1e3).ravel()
+
+    vector = _levenberg_marquardt(residual, np.r_[radtan.fx, radtan.fy, radtan.cx, radtan.cy, 0.0, 0.0])
+    kb4 = make(vector)
+    error = np.linalg.norm(residual(vector).reshape(-1, 2), axis=1)
+    back, ok = kb4.unproject(pixels)
+    theta = np.linspace(0, np.radians(85), 1000)
+    r = theta * (1 + kb4.coeffs[0] * theta**2 + kb4.coeffs[1] * theta**4)
+    angle = np.degrees(np.arccos(np.clip(back[:, 2], -1, 1)))
+    hfov = 0.0
+    for x in (kb4.cx / kb4.fx, (width - 1 - kb4.cx) / kb4.fx):  # θ at the left and right edges
+        hfov += float(np.degrees(theta[np.searchsorted(r, x)])) if x < r[-1] else float("nan")
+    check = {
+        "publisher": {"model": "radtan", "params": list(params), "width": width, "height": height},
+        "spec_form": "kb4 k1 k2 (k3 = k4 = 0), fitted to the radtan's rays inside "
+                     f"{FIELD:.0%} of its fold radius; the radtan has no ray past the fold",
+        "fold_radius_px": round(fold * radtan.fx, 1),
+        "fit_field_radius_px": round(FIELD * fold * radtan.fx, 1),
+        "fit_max_px": round(float(error.max()), 3),
+        "fit_median_px": round(float(np.median(error)), 3),
+        "every_pixel_has_a_ray": bool(ok.all()),
+        "monotonic_to_deg": 85 if bool(np.all(np.diff(r) > 0)) else None,
+        "hfov_deg": round(hfov, 1),
+        "corner_deg": round(float(np.nanmax(angle)), 1),
+        "verification": "plausible",
+        "verification_methods": ["upstream chessboard calibration inside its field (fit residual)",
+                                 "monotonic extrapolation to the corners; edge field of view vs the device's ~105 deg"],  # fmt: skip
+        "error_px": round(float(error.max()), 2),
+        "error_note": "inside the calibrated field; beyond it the lens is extrapolated (unverified)",
+        "references": LENS_REFERENCES,
+    }  # fmt: skip
+    return kb4, check
+
+
+def kb4_lens(radtan: Lens) -> tuple[Lens, dict]:
+    """The spec KB4 of the upstream radtan (delivered pixels) and its check record."""
+    return _kb4((radtan.fx, radtan.fy, radtan.cx, radtan.cy, *radtan.coeffs), radtan.width, radtan.height)
+
+
 @functools.cache
 def sessions(revision: str) -> dict[str, str]:
     """Upstream folder `<user>/<session>` of each session id."""
@@ -98,7 +170,7 @@ def sessions(revision: str) -> dict[str, str]:
 def calibration(session: str, revision: str) -> dict:
     """The session's upstream `calibration.json`."""
     path = sessions(revision)[session]
-    with filesystem().open(f"datasets/{UPSTREAM}@{revision}/{path}/calibration.json") as handle:
+    with cdn_open(f"datasets/{UPSTREAM}@{revision}/{path}/calibration.json") as handle:
         return json.load(handle)
 
 
@@ -122,6 +194,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         width=width_src,
         height=height_src,
     ).mapped(PixelMap.resize(width_src, height_src, width, height), width, height)
+    spec, check = kb4_lens(lens)
     t = int(meta["length"])
     rows = episode_rows(root, episode, ["publisher.observation.source_timestamp_ns"])
     times = rows["publisher.observation.source_timestamp_ns"].to_numpy(float) * 1e-9
@@ -139,7 +212,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         gravity_aligned=True,
         metric=False,
         orientation=orientation,
-        cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
+        cameras=(Camera(key=KEY, lens=spec, source="upstream", head_from_camera=np.eye(4), calibration_info=check),),
         hands=none(t),
         hand_source="none",
         notes={

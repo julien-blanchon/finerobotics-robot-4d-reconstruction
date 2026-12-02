@@ -24,6 +24,12 @@ if TYPE_CHECKING:
 HUB = "https://huggingface.co"
 
 
+# Seconds between two resolves of this process: the Hub's "resolvers" quota (20,000 per 5 min) is
+# shared by every job and agent of the token, so parallel jobs spread their share over their processes
+RESOLVE_INTERVAL = float(os.environ.get("R4R_RESOLVE_INTERVAL", "0"))
+_last_resolve = [0.0]
+
+
 class RangeFile(io.RawIOBase):
     """A read-only seekable file over HTTP byte ranges of a Hub file (resolve once, then CDN)."""
 
@@ -44,9 +50,13 @@ class RangeFile(io.RawIOBase):
     def _resolve(self) -> None:
         token = os.environ.get("HF_TOKEN", "")
         for attempt in range(8):
+            wait = _last_resolve[0] + RESOLVE_INTERVAL - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            _last_resolve[0] = time.time()
             r = self._session().head(self.url, headers={"Authorization": f"Bearer {token}"})
             if r.status_code == 429 or r.status_code >= 500:
-                time.sleep(20 * (attempt + 1))
+                time.sleep(60 * (attempt + 1))
                 continue
             if r.status_code >= 400:
                 raise RuntimeError(f"{self.url}: HTTP {r.status_code}")

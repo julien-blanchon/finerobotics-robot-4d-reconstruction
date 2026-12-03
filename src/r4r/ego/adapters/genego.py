@@ -61,6 +61,8 @@ VERDICT = {
         "same device: stereo epipolar on every camera pair, MediaPipe hand reprojection, focal scan (gwb-lens.json)",
     ],
     "error_px": 2.0,
+    # upstream licence, ShareAlike inherited by these features (coordinator 2026-12-03)
+    "license": "cc-by-sa-4.0 (genrobot2025/Gen-HumanEgo)",
 }
 _SIDECAR: dict[str, dict] = {}
 
@@ -191,5 +193,6 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "vio_dt_ns_max": int(np.abs(vio_t[j[j >= 0]] - stamp[j >= 0]).max(initial=0)),
             "hands": source,
             "native_size": [calib[MAIN]["width"], calib[MAIN]["height"]],
+            "license": VERDICT["license"],
         },
     )

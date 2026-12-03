@@ -208,9 +208,18 @@ def channels(native_verified: dict) -> dict[str, int]:
     return {k: by_topic[t] for k, t in TOPICS.items()}
 
 
-def parse_recording(native: Path) -> dict:
+def _manifest(root: Root, prefix: str) -> Path:
+    """The recording's channel manifest: `native-verified.json`, or (some main-part recordings, e.g.
+    source-00321..00352, have none) the identical `meta/processing/local-all-native-pass.json`."""
+    try:
+        return _fetch(root, f"{prefix}/native-verified.json")
+    except FileNotFoundError:
+        return _fetch(root, prefix.removesuffix("package/native") + "meta/processing/local-all-native-pass.json")
+
+
+def parse_recording(native: Path, manifest: Path | None = None) -> dict:
     """The recording's streams as arrays (and calibrations), from its native folder on disk."""
-    ids = channels(json.loads((native / "native-verified.json").read_text()))
+    ids = channels(json.loads((manifest or native / "native-verified.json").read_text()))
     out: dict = {"eef": parse_pose_stream(native / f"channel-{ids['eef']:02d}.parquet"),
                  "body": parse_body(native / f"channel-{ids['body']:02d}.parquet")}  # fmt: skip
     for side in ("left", "right"):
@@ -256,10 +265,10 @@ def recording(root: Root, source: int, original_repo: str) -> dict:
         if cached.exists():
             return _load(cached)
         prefix = native_prefix(source, original_repo)
-        verified = _fetch(root, f"{prefix}/native-verified.json")
+        verified = _manifest(root, prefix)
         ids = channels(json.loads(verified.read_text()))
         paths = [_fetch(root, f"{prefix}/channel-{i:02d}.parquet") for i in sorted(set(ids.values()))]
-        parsed = parse_recording(verified.parent)
+        parsed = parse_recording(paths[0].parent, verified)
         _save(parsed, cached)
         for p in [verified, *paths]:  # the raw channels are not needed again
             p.unlink(missing_ok=True)

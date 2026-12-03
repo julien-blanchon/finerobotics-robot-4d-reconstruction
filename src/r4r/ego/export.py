@@ -717,10 +717,17 @@ def feature_info(
 MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
 
 
+FETCH_BATCH = 2000  # part parquets fetched at once by finalize's first pass (robocap: ~1.4 MB each)
+
+
 def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
-             allow_failed: bool = False, drop_parts: bool = False) -> dict:  # fmt: skip
+             allow_failed: bool = False, drop_parts: bool = False,
+             fetch: Callable[[list[str]], None] | None = None) -> dict:  # fmt: skip
     """`meta/` of the export from every data file's part (module doc, 2.). `drop_parts`: each part
-    parquet deleted once every meta/episodes file that needs it is written (local copies in a job)."""
+    parquet deleted once every meta/episodes file that needs it is written (local copies in a job).
+    `fetch(files)`: brings those data files' part parquets into the parts directory, called in
+    batches just before they are read (a job downloads them; with `drop_parts` at most a batch and
+    a meta file's parts are on disk at once, not every part: robocap's 30.9 GB, 2026-12-03)."""
     from r4r import episodes_parquet
 
     info = json.loads(Path(root.path("meta/info.json")).read_text())
@@ -767,9 +774,23 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     # the parts are read per meta/episodes file, not all at once: human-1m's 12-14 GB of parts
     # OOM-killed 32 GB finalize jobs (part3, part4, 2026-12-02); one schema for all (permissive)
     part_of = {f: parts / f"{part_name(f)}.parquet" for f in files}
-    schema = pa.unify_schemas(list(pool.map(lambda f: pq.read_schema(part_of[f]), files)), promote_options="permissive")
-    part_episodes = sorted(e for t in pool.map(lambda f: pq.read_table(part_of[f], columns=["episode_index"]), files)
-                           for e in t["episode_index"].to_pylist())  # fmt: skip
+
+    def ensure(group: list[str]) -> None:  # the parts of `group` on disk (fetched when absent)
+        if fetch is not None and (absent := [f for f in group if not part_of[f].exists()]):
+            fetch(absent)
+
+    schemas, part_episodes = [], []
+    for k in range(0, len(files), FETCH_BATCH):  # schemas and episodes: a batch of parts at a time
+        batch = files[k : k + FETCH_BATCH]
+        ensure(batch)
+        schemas += pool.map(lambda f: pq.read_schema(part_of[f]), batch)
+        part_episodes += [e for t in pool.map(lambda f: pq.read_table(part_of[f], columns=["episode_index"]), batch)
+                          for e in t["episode_index"].to_pylist()]  # fmt: skip
+        if drop_parts and fetch is not None:  # fetched again when their meta file is written
+            for f in batch:
+                part_of[f].unlink()
+    schema = pa.unify_schemas(schemas, promote_options="permissive")
+    part_episodes.sort()
     if part_episodes != sorted(episodes["episode_index"].to_pylist()):
         raise SystemExit("the parts' episodes differ from meta/episodes")
     converted_total = len(part_episodes)
@@ -782,6 +803,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         """The parts' rows of these episodes, in the unified schema, sorted by episode."""
         tables = []
         group = sorted({file_of[e] for e in numbers})
+        ensure(group)
         for t in pool.map(lambda f: pq.read_table(part_of[f]), group):
             # only differing columns cast: a whole-table cast fails validation on the list<null>
             # stats columns parquet hands back (egosuite egopro-fps30-schemaA, 2026-12-02)

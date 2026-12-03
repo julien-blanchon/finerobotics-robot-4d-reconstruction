@@ -86,6 +86,24 @@ def remote(path: Path) -> tuple[str, str, str] | None:
     return None
 
 
+def remote_many(paths: list[Path]) -> list[tuple[str, str, str] | None]:
+    """`remote` of many files, the links resolved once per folder (the files themselves taken as
+    no links: staged pieces). `remote` per file lstats every prefix through FUSE: the somax push
+    jobs of part4 / part2 / egosuite (40-70k pieces) sat 30+ min in it before their first api
+    call (2026-12-03)."""
+
+    folders: dict[Path, tuple[str, str, str] | None] = {}
+    out = []
+    for path in paths:
+        path = Path(os.path.normpath(Path(path).absolute()))
+        if path.parent not in folders:
+            folders[path.parent] = remote(path.parent)
+        where = folders[path.parent]
+        inside = f"{where[2]}/{path.name}".lstrip("/") if where else ""
+        out.append(None if where is None else (where[0], where[1], inside))
+    return out
+
+
 def _work() -> Path:
     return Path(os.environ.get("WORK", "/tmp")) / "mount-fallback"
 

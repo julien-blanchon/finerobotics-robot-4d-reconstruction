@@ -44,6 +44,24 @@ SIDES = ("left", "right")
 CHAIN_REFERENCE = (
     "https://github.com/genrobot-ai/das-datakit/blob/main/scripts/project_hand_keypoints_to_mp4.py"
 )
+REFERENCES = (
+    CHAIN_REFERENCE,
+    "https://docs.genrobot.ai/guides/das-ego-data-introduction",
+    "upstream MCAP /robot0/sensor/camera<k>/camera_info (genrobot2025/Gen-HumanEgo@3cca54ae)",
+    "/tmp/blanchon1/ego/reports/gwb-lens.json (same DAS-Ego device, gen-humanwholebody)",
+)
+# Recorded verdict (docs/ego-spec.md "Reliable values"): the per-recording device calibration, checked
+# independently on the same device family (gen-humanwholebody: stereo epipolar 0.35-1.5 px native on
+# every camera pair, hand reprojection vs MediaPipe 4.6-7.2 px at 512 with the focal scan minimal at
+# 1.00) and here by overlays of the publisher's world hands on inner frames of all six views
+VERDICT = {
+    "verification": "verified",
+    "verification_methods": [
+        "hand overlay, all six views, inner frames (gen-humanego recordings-part1 and -part2, 2026-12-03)",
+        "same device: stereo epipolar on every camera pair, MediaPipe hand reprojection, focal scan (gwb-lens.json)",
+    ],
+    "error_px": 2.0,
+}
 _SIDECAR: dict[str, dict] = {}
 
 
@@ -115,7 +133,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         cameras.append(Camera(key=k, lens=double_sphere(calib[k], width, height), source="upstream",
                               head_from_camera=np.eye(4) if k == MAIN else mount,
                               calibration_info={"T_b_c": calib[k]["TBC"], "frame_id": calib[k]["frame_id"],
-                                                "references": [CHAIN_REFERENCE]}))  # fmt: skip
+                                                **VERDICT, "references": list(REFERENCES)}))  # fmt: skip
 
     # hands (world), root first, MCAP where the root has none
     world = np.full((t, 2, 21, 3), np.nan)

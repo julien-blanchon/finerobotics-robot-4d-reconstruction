@@ -244,6 +244,16 @@ REPLACE_INTRINSICS = {
     "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p",
     "finerobotics/human-1m-100k-part2:datasets/22310db8-stereo-wrist-1200p-b",
 }
+# Roots whose delivered statistics of these publisher features were not NaN-aware (NaN in
+# meta/stats.json and meta/episodes wherever a row lacks the value): recomputed NaN-aware from the
+# delivered data (values unchanged) by `write_file` and `finalize` (coordinator 2026-12-03)
+_GENEGO_RESTAT = tuple(f"publisher.observation.{n}" for n in (
+    "hand_left.bone_global_xyz_xyzw", "hand_right.bone_global_xyz_xyzw", "raw_hand_left.bone_global_xyz_xyzw",
+    "raw_hand_right.bone_global_xyz_xyzw", "vio_world.pose_xyz_xyzw", "vio_relative.pose_xyz_xyzw"))  # fmt: skip
+RESTAT = {
+    "finerobotics/gen-humanego:datasets/recordings-part1": _GENEGO_RESTAT,
+    "finerobotics/gen-humanego-part2:datasets/recordings-part2": _GENEGO_RESTAT,
+}
 REPLACED_NOTE = ("replaced by the r4r-ego export: was the publisher's double-sphere fx fy cx cy scaled to the "
                  "delivered raster; now the spec KB4 fit (pairs with observation.camera.<cam>.distortion); the "
                  "double-sphere model and parameters are in the video feature's camera.calibration")
@@ -399,6 +409,11 @@ def write_file(
             parts.append(value)
             stats[number] |= {f"stats/{name}/{k}": v for k, v in episode_stats(value).items()}
         table = table.append_column(name, column(np.concatenate(parts)))
+    restat = [n for n in RESTAT.get(f"{root.repo}:{root.root}", ()) if n in source.column_names]
+    for name in restat:  # delivered values, statistics recomputed NaN-aware (RESTAT)
+        value = _flat_column(source[name], source.num_rows).astype(np.float64)
+        for number, (start, stop) in spans.items():
+            stats[number] |= {f"stats/{name}/{k}": v for k, v in episode_stats(value[start:stop]).items()}
     limit = _limit_bytes(root)
     pieces = _write_pieces(table, list(spans.values()), dest, relative, limit)
     _check_delivered(source, [dest / p["path"] for p in pieces], relative)
@@ -411,6 +426,7 @@ def write_file(
         "pieces": pieces,
         "kept_delivered": kept,
         "filled_delivered": filled,
+        "restat_delivered": restat,
         "rows": table.num_rows,
         "episodes": len(spans),
         "failed": sorted(n for n in spans if n not in done),
@@ -778,6 +794,9 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         partial = [x["file"] for x in summaries if name not in x.get("filled_delivered", [])]
         if partial:
             raise SystemExit(f"{name}: delivered all-NaN filled in some files, not in {partial[:3]}: held")
+    restat = sorted({n for x in summaries for n in x.get("restat_delivered", [])})
+    if partial := [x["file"] for x in summaries if sorted(x.get("restat_delivered", [])) != restat]:
+        raise SystemExit(f"delivered statistics recomputed in some files, not in {partial[:3]}: held")
     episodes_total = sum(x["episodes"] for x in summaries)
     failed_total = sum(len(x["failed"]) for x in summaries)
     if not features:
@@ -830,7 +849,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     if sorted(located) != part_episodes:
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
-    stats = {n: _Stats() for n in features}
+    stats = {n: _Stats() for n in [*features, *restat]}
     # parts still needed, per data file (a data file's episodes can span two meta/episodes files):
     # robocap's 30.9 GB of parts plus the ~20 GB meta written from them got the finalize evicted at
     # the 50 GB pod disk (6b10d3d2, 2026-12-03)
@@ -860,7 +879,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         table = pq.read_table(source)
         if redo:
             table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
-        refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
+        refilled = {n for x in summaries for n in x.get("filled_delivered", [])} | set(restat)
         table = table.drop_columns([c for c in table.column_names if any(c.startswith(f"stats/{n}/") for n in refilled)])
         clash = [c for c in schema.names if c != "episode_index" and c in table.column_names]
         if clash:
@@ -943,6 +962,9 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
         **({"replaced_features": replaced_features} if replaced_features else {}),
+        **({"restated_statistics": {"features": restat, "why": "delivered statistics were not NaN-aware "
+            "(NaN wherever a row lacks the value); recomputed NaN-aware from the delivered data, values unchanged"}}
+           if restat else {}),
     } | provenance
     (out / "meta").mkdir(parents=True, exist_ok=True)
     (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")
@@ -951,7 +973,8 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     for name, s in stats.items():
         found = s.result()
         if found is None:  # no value anywhere in the root (a hand the source never has): nulls
-            empty = np.full(features[name][0] if features[name][0] != [1] else [1], np.nan)
+            shape = features[name][0] if name in features else info["features"][name]["shape"]
+            empty = np.full(shape if shape != [1] else [1], np.nan)
             found = {k: _nulls(empty) for k in ("min", "max", "mean", "std",
                                                 *(f"q{round(q * 100):02d}" for q in QUANTILES))}  # fmt: skip
             found["count"] = [0]

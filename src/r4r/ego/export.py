@@ -718,8 +718,9 @@ MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: 
 
 
 def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
-             allow_failed: bool = False) -> dict:  # fmt: skip
-    """`meta/` of the export from every data file's part (module doc, 2.)."""
+             allow_failed: bool = False, drop_parts: bool = False) -> dict:  # fmt: skip
+    """`meta/` of the export from every data file's part (module doc, 2.). `drop_parts`: each part
+    parquet deleted once every meta/episodes file that needs it is written (local copies in a job)."""
     from r4r import episodes_parquet
 
     info = json.loads(Path(root.path("meta/info.json")).read_text())
@@ -795,6 +796,14 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
+    # parts still needed, per data file (a data file's episodes can span two meta/episodes files):
+    # robocap's 30.9 GB of parts plus the ~20 GB meta written from them got the finalize evicted at
+    # the 50 GB pod disk (6b10d3d2, 2026-12-03)
+    pending: dict[str, int] = {}
+    if drop_parts:
+        for source in sources:
+            for f in {file_of[int(e)] for e in pq.read_table(source, columns=["episode_index"])["episode_index"].to_pylist()}:
+                pending[f] = pending.get(f, 0) + 1
     # a root whose earlier export failed every episode (openaoe 2026-12-01: no feature, only the
     # r4r_ego block and these two columns) is exported again over them
     redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
@@ -827,6 +836,11 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         relative = source.relative_to(Path(root.path("")))
         (out / relative).parent.mkdir(parents=True, exist_ok=True)
         episodes_parquet.write(table, out / relative)
+        if drop_parts:
+            for f in {file_of[e] for e in numbers}:
+                pending[f] -= 1
+                if not pending[f]:
+                    part_of[f].unlink()
         for name, s in stats.items():
             columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
             for row in table.select(columns).to_pylist():

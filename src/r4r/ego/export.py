@@ -25,7 +25,7 @@ import json
 import math
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import pyarrow as pa
@@ -717,17 +717,30 @@ def feature_info(
 MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
 
 
+class MetaStore(Protocol):
+    """Where finalize's meta/episodes files go as they are written (`finalize(store=...)`)."""
+
+    def done(self, relative: str, source: Path) -> pa.Table | None:
+        """The stored file of `relative` (its episode_index and stats columns at least) when an
+        earlier attempt stored it from the same inputs, else None."""
+
+    def put(self, local: Path, relative: str, source: Path) -> None:
+        """Store the written file `local` (and delete it locally if wanted)."""
+
+
 FETCH_BATCH = 2000  # part parquets fetched at once by finalize's first pass (robocap: ~1.4 MB each)
 
 
 def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
              allow_failed: bool = False, drop_parts: bool = False,
-             fetch: Callable[[list[str]], None] | None = None) -> dict:  # fmt: skip
+             fetch: Callable[[list[str]], None] | None = None, store: MetaStore | None = None) -> dict:  # fmt: skip
     """`meta/` of the export from every data file's part (module doc, 2.). `drop_parts`: each part
     parquet deleted once every meta/episodes file that needs it is written (local copies in a job).
     `fetch(files)`: brings those data files' part parquets into the parts directory, called in
     batches just before they are read (a job downloads them; with `drop_parts` at most a batch and
-    a meta file's parts are on disk at once, not every part: robocap's 30.9 GB, 2026-12-03)."""
+    a meta file's parts are on disk at once, not every part: robocap's 30.9 GB, 2026-12-03).
+    `store`: each meta/episodes file handed to `store.put` as soon as it is written (a job uploads
+    and deletes it), and skipped when `store.done` returns its stored table (a retry, same inputs)."""
     from r4r import episodes_parquet
 
     info = json.loads(Path(root.path("meta/info.json")).read_text())
@@ -826,6 +839,19 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         for source in sources:
             for f in {file_of[int(e)] for e in pq.read_table(source, columns=["episode_index"])["episode_index"].to_pylist()}:
                 pending[f] = pending.get(f, 0) + 1
+    def drop_used(numbers: list[int]) -> None:  # parts no other meta file needs: deleted
+        if drop_parts:
+            for f in {file_of[e] for e in numbers}:
+                pending[f] -= 1
+                if not pending[f]:
+                    part_of[f].unlink(missing_ok=True)
+
+    def add_stats(table: pa.Table) -> None:
+        for name, s in stats.items():
+            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
+            for row in table.select(columns).to_pylist():
+                s.add({c.split("/")[-1]: v for c, v in row.items()})
+
     # a root whose earlier export failed every episode (openaoe 2026-12-01: no feature, only the
     # r4r_ego block and these two columns) is exported again over them
     redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
@@ -840,6 +866,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")
         numbers = [int(e) for e in table["episode_index"].to_pylist()]
+        relative = source.relative_to(Path(root.path("")))
+        kept = store.done(str(relative), source) if store is not None else None
+        if kept is not None:  # written and stored by an earlier attempt (same inputs): its stats only
+            drop_used(numbers)
+            add_stats(kept)
+            continue
         added = added_for(numbers)
         where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
         take = pa.array([where[e] for e in numbers], pa.int64())
@@ -855,18 +887,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
             values = [located[int(e)][k] for e in table["episode_index"].to_pylist()]
             table = table.set_column(table.column_names.index(c), c,
                                      pa.array(values, table.schema.field(c).type))  # fmt: skip
-        relative = source.relative_to(Path(root.path("")))
         (out / relative).parent.mkdir(parents=True, exist_ok=True)
         episodes_parquet.write(table, out / relative)
-        if drop_parts:
-            for f in {file_of[e] for e in numbers}:
-                pending[f] -= 1
-                if not pending[f]:
-                    part_of[f].unlink()
-        for name, s in stats.items():
-            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
-            for row in table.select(columns).to_pylist():
-                s.add({c.split("/")[-1]: v for c, v in row.items()})
+        drop_used(numbers)
+        add_stats(table)
+        if store is not None:  # stored (and its local copy deleted) as soon as it is written
+            store.put(out / relative, str(relative), source)
 
     new_info = json.loads(json.dumps(info))
     feats = new_info["features"]

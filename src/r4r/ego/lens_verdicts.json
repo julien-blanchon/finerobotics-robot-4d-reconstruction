@@ -175,7 +175,8 @@
      "error_px": 5.3,
      "references": [
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): per-collector self-calibration (publisher.collector_id; published 3D hands vs MediaPipe, 2 episodes per collector): 360 of 1953 collectors (21.7k episodes, 490 h) whose focal is > 5 % off the root K and stable get their own K (focal p5/p50/p95 188/246/382 px); 84 unstable off-K collectors (5.96k episodes) keep the root K, per-episode suspect; held-out third episode of 40 collectors: median 16.4 px with the root K -> 6.6 px with their own K (own better 40/40)"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): per-collector self-calibration (publisher.collector_id; published 3D hands vs MediaPipe, 2 episodes per collector): 360 of 1953 collectors (21.7k episodes, 490 h) whose focal is > 5 % off the root K and stable get their own K (focal p5/p50/p95 188/246/382 px); 84 unstable off-K collectors (5.96k episodes) keep the root K, per-episode suspect; held-out third episode of 40 collectors: median 16.4 px with the root K -> 6.6 px with their own K (own better 40/40)",
+      "r4r lens fixes 2026-12-03 (branch ego-lens): per-collector rule tightened (own K only with >= 3 fitted episodes and focal within 0.7-1.5 x the root K): 232 collectors keep their own K (18.6k episodes); 128 (3101 episodes) went back to the root K, per-episode suspect"
      ]
     }
    },
@@ -260,7 +261,8 @@
      "error_px": 12.0,
      "references": [
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K",
+      "r4r lens fixes 2026-12-03 (branch ego-lens): per-collector own K (stable, > 5 % off the free refit) for 98 collectors (40.3k episodes) under the tightened rule (>= 3 fitted episodes, focal within 0.7-1.5 x the root K); 40 collectors (16.2k episodes) with fewer than 3 fits keep the root K, per-episode suspect"
      ]
     },
     "wrist_left": {
@@ -289,7 +291,8 @@
      "error_px": 12.0,
      "references": [
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K"
+      "r4r lens fixes 2026-12-02 (branch ego-lens): main K refit with free fx/fy from published 3D hands vs MediaPipe (pooled over the sampled collectors): [193.387, 172.28, 257.455, 144.893], fy/fx 0.89 (1280x800 raster squeezed to 720 rows); main_right (rectified pair, rows agree to 0.2-0.4 px) takes the same K",
+      "r4r lens fixes 2026-12-03 (branch ego-lens): per-collector own K (stable, > 5 % off the free refit) for 98 collectors (40.3k episodes) under the tightened rule (>= 3 fitted episodes, focal within 0.7-1.5 x the root K); 40 collectors (16.2k episodes) with fewer than 3 fits keep the root K, per-episode suspect"
      ]
     }
    }

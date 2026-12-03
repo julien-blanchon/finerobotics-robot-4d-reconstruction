@@ -57,7 +57,7 @@ FAMILY_MODULES = {
     "stera-10m": "stera", "human-1m-100k": "human1m", "openaoe-2000h": "openaoe",
     "robocap-10k": "robocap", "hubego-100k": "hubego", "rekadaily-10k": "rekadaily",
     "dreamzero-egoverse-360-pretrain": "dreamzero", "xperience-10m": "xperience",
-    "stereo-550": "stereo550",
+    "stereo-550": "stereo550", "gen-humanwholebody": "genwb",
 }  # fmt: skip
 
 

@@ -208,13 +208,23 @@ def channels(native_verified: dict) -> dict[str, int]:
     return {k: by_topic[t] for k, t in TOPICS.items()}
 
 
+MANIFESTS = (  # the same channel table, under the name each recording's processing left it
+    "package/native/native-verified.json",
+    "meta/processing/local-all-native-pass.json",  # e.g. source-00321..00352
+    "meta/processing/local-reused-native-proof.json",  # e.g. source-00005
+)
+
+
 def _manifest(root: Root, prefix: str) -> Path:
-    """The recording's channel manifest: `native-verified.json`, or (some main-part recordings, e.g.
-    source-00321..00352, have none) the identical `meta/processing/local-all-native-pass.json`."""
-    try:
-        return _fetch(root, f"{prefix}/native-verified.json")
-    except FileNotFoundError:
-        return _fetch(root, prefix.removesuffix("package/native") + "meta/processing/local-all-native-pass.json")
+    """The recording's channel manifest: the first of `MANIFESTS` it has."""
+    base = prefix.removesuffix("package/native")
+    for k, name in enumerate(MANIFESTS):
+        try:
+            return _fetch(root, base + name)
+        except FileNotFoundError:
+            if k == len(MANIFESTS) - 1:
+                raise
+    raise AssertionError
 
 
 def parse_recording(native: Path, manifest: Path | None = None) -> dict:

@@ -122,6 +122,8 @@ def reconstruct(images: Path, work: Path, model: str, width: int, height: int, r
     # Egocentric heads mostly rotate: the default 16 deg initial triangulation angle rarely exists
     options.mapper.init_min_tri_angle = 4.0
     options.mapper.abs_pose_min_num_inliers = 20
+    # A start that has not converged in 4 min is not a stable clip (a d0d4 wrist start took 25 min)
+    options.max_runtime_seconds = 240
     out = run / "sparse"
     out.mkdir()
     models = pycolmap.incremental_mapping(db, images, out, options=options)

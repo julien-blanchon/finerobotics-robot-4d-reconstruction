@@ -54,10 +54,12 @@ def undistort(folder: Path, plumb: dict) -> Path:
 def composed(plumb: dict, sfm_lens: dict) -> Lens:
     """The original-raster lens from the plumb lens at f0 and the undistorted image's SfM focal."""
     f0 = plumb["f0"]
-    fu = float(np.mean(sfm_lens["params"][:2]))
-    k = rescale((list(plumb["all"]["k"]) + [0.0, 0.0, 0.0])[:3], f0, fu)
+    fx, fy = float(sfm_lens["params"][0]), float(sfm_lens["params"][1])
+    # Radial bending in the undistorted image's normalised coordinates: exact for a square focal,
+    # first order (mean focal) for an anamorphic one
+    k = rescale((list(plumb["all"]["k"]) + [0.0, 0.0, 0.0])[:3], f0, (fx + fy) / 2)
     w, h = sfm_lens["width"], sfm_lens["height"]
-    return mk("pinhole", fu, fu, (w - 1) / 2, (h - 1) / 2, k, w, h)
+    return mk("pinhole", fx, fy, (w - 1) / 2, (h - 1) / 2, k, w, h)
 
 
 def score(folder: Path, plumb: dict, result: dict) -> dict:

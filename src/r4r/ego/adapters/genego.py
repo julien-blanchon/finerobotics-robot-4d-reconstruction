@@ -67,22 +67,30 @@ VERDICT = {
     # upstream licence, ShareAlike inherited by these features (coordinator 2026-12-03)
     "license": "cc-by-sa-4.0 (genrobot2025/Gen-HumanEgo)",
 }
-_SIDECAR: dict[str, dict] = {}
+_SIDECAR: dict[str, dict] = {}  # recording id -> row (tests set it directly)
+_INDEX: dict[str, tuple] = {}  # recording id -> (table, row): arrow tables, a row turned to Python on demand
 
 
 def sidecar(recording_id: str) -> dict:
-    """The phase-B row of a recording (KeyError when it is not in `$R4R_GENEGO_SIDECAR`)."""
-    if not _SIDECAR:
+    """The phase-B row of a recording (KeyError when it is not in `$R4R_GENEGO_SIDECAR`). The
+    files stay arrow tables (a part's MCAP hands as Python floats would take several GB per worker)."""
+    if recording_id in _SIDECAR:
+        return _SIDECAR[recording_id]
+    if not _INDEX:
         import pyarrow.parquet as pq
 
         where = Path(os.environ["R4R_GENEGO_SIDECAR"])
         for f in sorted(where.rglob("*.parquet")):
-            for row in pq.read_table(f).to_pylist():
-                old = _SIDECAR.get(row["recording_id"])
+            table = pq.read_table(f)
+            hands = [len(v) for v in table["hand_left_t"].to_pylist()] if "hand_left_t" in table.column_names else None
+            for i, (rid, err) in enumerate(zip(table["recording_id"].to_pylist(), table["error"].to_pylist(), strict=True)):
+                n = hands[i] if hands else 0
+                old = _INDEX.get(rid)
                 # a recording extracted twice (a pilot, a retry): the row with hands wins
-                if not row["error"] and (old is None or len(row.get("hand_left_t") or []) > len(old.get("hand_left_t") or [])):
-                    _SIDECAR[row["recording_id"]] = row
-    return _SIDECAR[recording_id]
+                if not err and (old is None or n > old[2]):
+                    _INDEX[rid] = (table, i, n)
+    table, i, _ = _INDEX[recording_id]
+    return table.slice(i, 1).to_pylist()[0]
 
 
 def nearest(times: np.ndarray, at: np.ndarray, max_dt: int) -> np.ndarray:

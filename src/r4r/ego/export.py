@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import re
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -714,6 +715,24 @@ def feature_info(
     return {}
 
 
+# episode errors that are our bugs, not missing data: a root with any of them is refused whatever
+# the MAX_FAILED share (coordinator 2026-12-03: robocap's 7662 NaN episodes were the adapter
+# globbing the job's /work/mirror path on HfFileSystem, 1ec1bfb3)
+CODE_BUG_ERRORS = {
+    "Hub filesystem given a job-local path": re.compile(r"/work/\S* \(repository not found\)"),
+}
+
+
+def code_bugs(errors: list[str | None]) -> dict[str, int]:
+    """Per CODE_BUG_ERRORS label, how many of `errors` (episode `r4r/error` values) match it."""
+    found: dict[str, int] = {}
+    for error in errors:
+        for label, pattern in CODE_BUG_ERRORS.items():
+            if error and pattern.search(error):
+                found[label] = found.get(label, 0) + 1
+    return found
+
+
 MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
 
 
@@ -792,16 +811,26 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         if fetch is not None and (absent := [f for f in group if not part_of[f].exists()]):
             fetch(absent)
 
-    schemas, part_episodes = [], []
+    schemas, part_episodes, bugs = [], [], {}
+
+    def ids_errors(f: str) -> pa.Table:
+        names = pq.read_schema(part_of[f]).names
+        return pq.read_table(part_of[f], columns=[c for c in ("episode_index", "r4r/error") if c in names])
+
     for k in range(0, len(files), FETCH_BATCH):  # schemas and episodes: a batch of parts at a time
         batch = files[k : k + FETCH_BATCH]
         ensure(batch)
         schemas += pool.map(lambda f: pq.read_schema(part_of[f]), batch)
-        part_episodes += [e for t in pool.map(lambda f: pq.read_table(part_of[f], columns=["episode_index"]), batch)
-                          for e in t["episode_index"].to_pylist()]  # fmt: skip
+        for t in pool.map(ids_errors, batch):
+            part_episodes += t["episode_index"].to_pylist()
+            if "r4r/error" in t.column_names:
+                for label, n in code_bugs(t["r4r/error"].to_pylist()).items():
+                    bugs[label] = bugs.get(label, 0) + n
         if drop_parts and fetch is not None:  # fetched again when their meta file is written
             for f in batch:
                 part_of[f].unlink()
+    if bugs:
+        raise SystemExit(f"episodes failed on code bugs, not missing data: {bugs}: convert those files again")
     schema = pa.unify_schemas(schemas, promote_options="permissive")
     part_episodes.sort()
     if part_episodes != sorted(episodes["episode_index"].to_pylist()):

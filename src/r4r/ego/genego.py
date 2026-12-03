@@ -258,3 +258,28 @@ def schema() -> Any:
         for k, t in (("t", i64), ("valid", pa.list_(pa.bool_())), ("xyz", f32))
     ]  # fmt: skip
     return pa.schema(fields)
+
+
+# what the adapter reads of a phase-B row (the sidecar)
+SIDECAR_COLUMNS = ("recording_id", "error", "calib", "vio_t", "vio_pose", "score_t", "score_left", "score_right",
+                   "hand_left_t", "hand_left_valid", "hand_left_xyz", "hand_right_t", "hand_right_valid",
+                   "hand_right_xyz")  # fmt: skip
+
+
+def slim(table: Any, keep: dict[str, bool]) -> Any:
+    """The rows of `table` (phase-B shard) whose recording is in `keep`, cut to SIDECAR_COLUMNS;
+    `keep[id]` True = the root has its own hands for it, so the MCAP hands are emptied."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    table = table.select(list(SIDECAR_COLUMNS))
+    table = table.filter(pc.is_in(table["recording_id"], pa.array(sorted(keep), pa.string())))
+    drop = pa.array([keep[r] for r in table["recording_id"].to_pylist()], pa.bool_())
+    for side in ("left", "right"):
+        for k in ("t", "valid", "xyz"):
+            name = f"hand_{side}_{k}"
+            col = table[name]
+            empty = pa.array([[]] * len(table), col.type) if len(table) else col
+            i = table.schema.get_field_index(name)
+            table = table.set_column(i, name, pc.if_else(drop, empty, col) if len(table) else col)
+    return table

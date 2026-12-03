@@ -49,6 +49,7 @@ REFERENCES = (
     "https://docs.genrobot.ai/guides/das-ego-data-introduction",
     "upstream MCAP /robot0/sensor/camera<k>/camera_info (genrobot2025/Gen-HumanEgo@3cca54ae)",
     "/tmp/blanchon1/ego/reports/gwb-lens.json (same DAS-Ego device, gen-humanwholebody)",
+    "/tmp/blanchon1/ego/reports/genego-mediapipe.json",
 )
 # Recorded verdict (docs/ego-spec.md "Reliable values"): the per-recording device calibration, checked
 # independently on the same device family (gen-humanwholebody: stereo epipolar 0.35-1.5 px native on
@@ -58,6 +59,8 @@ VERDICT = {
     "verification": "verified",
     "verification_methods": [
         "hand overlay, all six views, inner frames (gen-humanego recordings-part1 and -part2, 2026-12-03)",
+        "publisher hands vs MediaPipe, 3 episodes x 8 inner frames x 6 cameras: median 4.4-11.3 px at 512 "
+        "(camera2 5.4-7.8), lag scan minimal at 0 (reports/genego-mediapipe.json)",
         "same device: stereo epipolar on every camera pair, MediaPipe hand reprojection, focal scan (gwb-lens.json)",
     ],
     "error_px": 2.0,

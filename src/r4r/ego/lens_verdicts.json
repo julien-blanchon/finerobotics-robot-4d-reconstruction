@@ -1576,14 +1576,23 @@
     "ego": {
      "verification": "plausible",
      "verification_methods": [
+      "device field of view (spec)",
+      "plumb_line_scan",
       "gyro_rotation_focal",
-      "plumb_line_scan"
+      "stabilisation off: image roll vs gyro 1:1 on 8 episodes",
+      "kcal-1 per-group focal (2026-12-03): geometric self-calibration (Mendonça–Cipolla, GLOMAP) with Depth Anything 3 on 48 clips per group, ratio to each episode's published focal, divided by the estimator bias 1.03 measured on roots with a verified K (xperience-10m 1.030, holoassist 1.036, touchscale 1.015, egosuite egopro 1.022, egoverse mecka 1.040); groups within 2.5% keep their published K",
+      "rotation focal (gyro-visual, 2026-12-03): 5-point + Sampson image rotation projected on the recorded rotation axis, per-clip lag and camera_from_pose fitted; 10 Apple episodes on 10 iPhone models (ultra-wide), 1022 pairs: focal ratio to the published K 0.990, episode spread 2.0 %, SE 1.2 %; method validated on known K: egoverse aria +1.9 %, stera-10m +1.0 %, xperience-10m +0.5 %",
+      "gyro-visual rotation focal (model E2; angle >= 4 deg, gap >= 1 s, clip gate perp/angle <= 0.08, >= 20 pairs; GT aria +1.9 %, stera +1.0 %, xperience +0.5 %): 10 Apple wide-lens episodes on 9 iPhone models (10/42 pass the gate): ratio to this K 0.998, episode spread 2.04 %, SE 1.2 %"
      ],
-     "error_px": 10.0,
+     "error_px": 6.0,
      "references": [
       "https://arxiv.org/abs/2611.21938",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
-     ]
+      "/tmp/blanchon1/ego/reports/lens-audit.md",
+      "upstream MCAP meta_json device block (no stabilisation field)",
+      "https://github.com/julien-blanchon/finerobotics-hands-annotation (docs/k.md, src/finerobotics_hands/kfix.py)",
+      "/tmp/blanchon1/ego/reports/rotk.md (+ rotk.json), branch ego-rotk 774a3361 experiments/ego-rotk/"
+     ],
+     "notes": "verdict per episode in meta/episodes r4r/record cameras.ego.calibration (info.json verification_per_episode): Apple ultra-wide (129244) verified error_px 5; Apple wide (1115) verified error_px 6 (2026-12-04, user-approved: kcal-1 wide group + gyro-visual rotation focal ratio 0.998, 10 episodes / 9 iPhone models, spread 2.04 %; K unchanged; /tmp/blanchon1/ego/reports/rotk.json hubego_proposals_2026_12_04); Samsung and other makes (23101) plausible error_px 10; 14 no-record episodes plausible error_px 10"
     }
    }
   },

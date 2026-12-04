@@ -96,7 +96,12 @@ def attitude(meta, capture: np.ndarray, gyro: np.ndarray, root: Root, episode: i
                        int(meta["source/mcap_offset"]), int(meta["source/mcap_bytes"]))  # fmt: skip
     record = {"source": "imu", "sensor": "phone device motion (/imu/motion, OS sensor fusion)",
               "yaw": "the phone's attitude reference (magnetometer-referenced where available)",
-              "position": "unknown (NaN)"}  # fmt: skip
+              "position": "unknown (NaN)", "rate": "100 Hz (/imu/motion)",
+              "filter": "none: the OS's fused attitude as recorded, nearest sample per frame",
+              "camera_from_imu": "fixed: x_cam = -y_dev, y_cam = -x_dev, z_cam = -z_dev (landscape rear camera; "
+                                 "image vs IMU roll correlation 0.92-0.998 on 10 episodes)",
+              "lag_method": "per episode: optical-axis roll of a <= 40 s video window (LK tracks) vs the root gyro, "
+                            "correlation peak over -10..+6 frames; not measured: 0, flagged"}  # fmt: skip
     if len(t) == 0:
         return np.full((len(capture), 3, 3), np.nan), record | {"error": "no /imu/motion in the upstream MCAP"}
     world_from_device = quat_to_matrix(values[:, 6:10], "wxyz")

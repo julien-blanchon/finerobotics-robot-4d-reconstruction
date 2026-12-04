@@ -55,7 +55,11 @@ EGO_VIDEO_KEYS = ("camera.lens", "camera.calibrated", "camera.calibration", "cam
 
 # root-level keys of an orientation-only head (`EgoEpisode.orientation`); the rest (lag_s, fit
 # figures) is per episode, in `r4r/record` base.orientation
-ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu", "filter", "rate", "vs_200hz_deg")
+ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu", "filter", "rate", "vs_200hz_deg",
+                      "lag_method", "camera_from_imu_per_device")
+# where the per-episode IMU-vs-video lag lives (docs/ego-spec.md: `lag_s` for IMU poses)
+LAG_S_INFO = ("per episode: meta/episodes r4r/record base.orientation.lag_s (s; the IMU time of a frame is "
+              "its time + lag_s, removed before sampling), lag_fit (the fit), lag_flag (when not measured)")
 
 
 def previous_ego(info: dict) -> set[str]:
@@ -635,7 +639,8 @@ def _shared(meta: dict) -> dict:
         },
         "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
         | ({"position": False, "orientation": {k: v for k, v in meta["base"]["orientation"].items()
-                                               if k in ORIENTATION_SHARED}}
+                                               if k in ORIENTATION_SHARED}
+                                            | {"lag_s": LAG_S_INFO}}
            if meta["base"].get("position") is False else {})
         | ({"qa": meta["notes"]["base_qa"]} if meta.get("notes", {}).get("base_qa") else {}),
         "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},

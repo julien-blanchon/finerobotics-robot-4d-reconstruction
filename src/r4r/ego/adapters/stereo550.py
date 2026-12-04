@@ -12,7 +12,13 @@
   present in 1,271 of 1,462 sessions, the others NaN). A Mahony filter over the episode with a 3 s
   warm-up before it (`imu.mahony`; yaw relative to the episode's first frame, no magnetometer),
   the nearest sample per frame, then `camera_from_imu` per device (`CAMERA_FROM_IMU`: not in
-  `calibration.json`; fitted from gyro vs image rotation on 3 sessions per device, lag 0 frames).
+  `calibration.json`; fitted from 5-point image rotations (essential matrix + Sampson refinement,
+  translation-robust) vs the raw gyro over many episodes per device, each at its own lag).
+  The IMU-vs-video lag varies per session/episode (0 to 5+ frames on one device): it is fitted per
+  episode from the optical-axis roll of the inner video frames (LK tracks) against the gyro's
+  (`imu.video_lag`), unmeasurable: the device's median lag, flagged. Earlier table (2026-12-02):
+  LK-homography Kabsch image rotations put a spurious ~10° x tilt in every device's mount and one
+  lag per device; the orientation then disagreed with the video by 2x (orient-scale report).
   No position (stereo VO from the upstream right eye would give one: not done). Hands: none.
 """
 
@@ -30,7 +36,7 @@ from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego import imu
 from r4r.ego.hands import none
 from r4r.ego.lens import Lens, PixelMap
-from r4r.ego.source import Root, cdn_open, episode_meta, episode_rows, filesystem, info
+from r4r.ego.source import Root, cdn_open, episode_meta, episode_rows, filesystem, frame_window, info
 
 UPSTREAM = "fpvlabs/stereo-550"
 KEY = "ego"
@@ -38,23 +44,30 @@ KEY = "ego"
 
 WARMUP_S = 3.0  # IMU seconds before the episode for the filter to settle
 MAX_GAP_S = 0.02
-# camera_from_imu per device (rows: camera axes in the IMU frame), fitted from gyro vs image rotation
-# (`fit` = pairs, median residual deg at lag 0 frames); scripts in the 2026-12-02 handoff
+# camera_from_imu per device (rows: camera axes in the IMU frame) from 5-point image rotations vs the raw gyro,
+# each episode at its own lag (2026-12-04, 64 episodes, 40 sessions, all 13 devices; scripts and fits in
+# /tmp/blanchon1/ego/tmp/fix2/{scripts/fit550.py,s550/fit.json}). Per device the fits scatter 0.5-3 deg (stera010 6.9)
+# around the fleet's 0.77 deg, the per-session spread: held out per session, a per-device mount is no better than
+# the fleet one (median rel 0.220 vs 0.218), so every device carries the fleet mount; `lag_frames` is the device's
+# median per-episode lag, the fallback when an episode's lag is not measurable.
+FLEET_CAMERA_FROM_IMU = [[0.99999, 0.0047, -0.00143], [-0.00472, 0.99991, -0.01239], [0.00137, 0.01239, 0.99992]]
 CAMERA_FROM_IMU: dict[str, dict] = {
-    "stera001": {"camera_from_imu": [[0.99972, -0.02363, 0.00286], [0.0228, 0.98524, 0.16963], [-0.00683, -0.16952, 0.9855]], "lag_frames": -0.13, "pairs": 3247, "median_residual_deg": 0.646, "sessions": ["stera001_lewpd13hn2ib", "stera001_cxfn86v6tsey", "stera001_5tb2d0gdz582"]},
-    "stera002": {"camera_from_imu": [[0.99955, -0.02565, -0.01531], [0.02704, 0.99471, 0.09908], [0.01269, -0.09945, 0.99496]], "lag_frames": -0.05, "pairs": 3231, "median_residual_deg": 0.741, "sessions": ["stera002_jhubzmwqpts8", "stera002_c1gaiu0roqas_c4baaa", "stera002_ivpxxd7bq2rr"]},
-    "stera003": {"camera_from_imu": [[0.99974, -0.01972, 0.01156], [0.01732, 0.98354, 0.17987], [-0.01492, -0.17963, 0.98362]], "lag_frames": 0.72, "pairs": 2774, "median_residual_deg": 1.25, "sessions": ["stera003_q0cin5v2pjo0", "stera003_f89o2pt2vun4", "stera003_ujkozjci6ugt"]},
-    "stera004": {"camera_from_imu": [[0.99966, -0.02622, -0.00017], [0.02555, 0.97268, 0.23073], [-0.00588, -0.23066, 0.97302]], "lag_frames": 0.74, "pairs": 5974, "median_residual_deg": 0.779, "sessions": ["stera004_le4ugcao78y0", "stera004_bcv9r8o0mjkq", "stera004_zkjtwtjj2qi0"]},
-    "stera005": {"camera_from_imu": [[0.99882, 0.04858, 3e-05], [-0.04801, 0.98702, 0.15328], [0.00741, -0.1531, 0.98818]], "lag_frames": -0.05, "pairs": 2732, "median_residual_deg": 1.029, "sessions": ["stera005_a6vdykd5xque", "stera005_s62z7jp64j4j", "stera005_nqcuhsm52bkj"]},
-    "stera006": {"camera_from_imu": [[0.99751, -0.06985, 0.00978], [0.06774, 0.98743, 0.14283], [-0.01963, -0.14182, 0.9897]], "lag_frames": -0.02, "pairs": 3902, "median_residual_deg": 1.991, "sessions": ["stera006_jlzf0rgue6rw", "stera006_woy0e9e48g48", "stera006_75ux9sxzxpst"]},
-    "stera007": {"camera_from_imu": [[0.99918, 0.04049, 0.00043], [-0.03978, 0.97969, 0.19654], [0.00754, -0.1964, 0.9805]], "lag_frames": 1.71, "pairs": 4540, "median_residual_deg": 0.833, "sessions": ["stera007_2upvyc2gdzwx", "stera007_j97uho6drsik", "stera007_ntwe09se1q74"]},
-    "stera008": {"camera_from_imu": [[0.99835, 0.03844, -0.04261], [-0.02846, 0.9764, 0.21407], [0.04983, -0.2125, 0.97589]], "lag_frames": -0.01, "pairs": 3200, "median_residual_deg": 0.981, "sessions": ["stera008_m1pv4yfh5iuw", "stera008_xlc5gp5e75x5", "stera008_b2kcb0kw41j3"]},
-    "stera009": {"camera_from_imu": [[0.99994, -0.00752, 0.0084], [0.0066, 0.99448, 0.10474], [-0.00914, -0.10468, 0.99446]], "lag_frames": 0.07, "pairs": 2515, "median_residual_deg": 0.698, "sessions": ["stera009_zv6whvkevjfo", "stera009_h2r74vg8ek4n", "stera009_vyuc75hecg1v"]},
-    "stera010": {"camera_from_imu": [[0.99986, 0.0041, -0.01622], [-0.00111, 0.98366, 0.18005], [0.01669, -0.18001, 0.98352]], "lag_frames": 1.35, "pairs": 3745, "median_residual_deg": 0.761, "sessions": ["stera010_0n5lz5p00mh9", "stera010_ouhe0xz0vbyu", "stera010_qaahzfsagbf3"]},
-    "stera011": {"camera_from_imu": [[0.99857, 0.05292, 0.00776], [-0.05349, 0.98831, 0.14274], [-0.00012, -0.14295, 0.98973]], "lag_frames": 0.15, "pairs": 3150, "median_residual_deg": 0.817, "sessions": ["stera011_7s4ng2o9qfu7", "stera011_8inrq5wzk581", "stera011_ii6a9l979dec"]},
-    "stera012": {"camera_from_imu": [[0.99991, -0.00644, 0.01172], [0.00426, 0.98417, 0.17716], [-0.01267, -0.17709, 0.98411]], "lag_frames": 0.57, "pairs": 3605, "median_residual_deg": 1.081, "sessions": ["stera012_6gr5q8iybbns", "stera012_pzy9pnhu31nz", "stera012_d03qm6cwk7hf"]},
-    "stera013": {"camera_from_imu": [[0.99989, -0.00707, 0.01306], [0.00445, 0.98154, 0.19122], [-0.01417, -0.19114, 0.98146]], "lag_frames": 0.12, "pairs": 4476, "median_residual_deg": 0.674, "sessions": ["stera013_q6hdykb5anjq", "stera013_lfmv9m7hi3n9", "stera013_s1zhkl6ta5yg"]},
+    "stera001": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.0, "fit_episodes": 6, "device_fit_rotvec_deg": [1.08, -0.19, -1.34]},
+    "stera002": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.0, "fit_episodes": 5, "device_fit_rotvec_deg": [2.49, -0.4, -0.56]},
+    "stera003": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 1.0, "fit_episodes": 6, "device_fit_rotvec_deg": [1.52, 0.31, -1.24]},
+    "stera004": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 1.0, "fit_episodes": 4, "device_fit_rotvec_deg": [-1.65, 0.2, 0.81]},
+    "stera005": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.62, "fit_episodes": 6, "device_fit_rotvec_deg": [2.1, -2.51, -0.17]},
+    "stera006": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.0, "fit_episodes": 3, "device_fit_rotvec_deg": [-1.68, 0.82, -1.71]},
+    "stera007": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.0, "fit_episodes": 5, "device_fit_rotvec_deg": [2.03, 0.16, -0.39]},
+    "stera008": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.12, "fit_episodes": 4, "device_fit_rotvec_deg": [2.19, 1.45, -0.17]},
+    "stera009": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.25, "fit_episodes": 5, "device_fit_rotvec_deg": [2.02, 0.03, -1.86]},
+    "stera010": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.25, "fit_episodes": 6, "device_fit_rotvec_deg": [-1.31, 2.57, 6.31]},
+    "stera011": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.25, "fit_episodes": 5, "device_fit_rotvec_deg": [0.53, 0.33, 0.36]},
+    "stera012": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.62, "fit_episodes": 6, "device_fit_rotvec_deg": [-0.2, -0.38, -0.27]},
+    "stera013": {"camera_from_imu": FLEET_CAMERA_FROM_IMU, "lag_frames": 0.0, "fit_episodes": 3, "device_fit_rotvec_deg": [1.77, -0.09, -1.93]},
 }  # fmt: skip
+MOUNT_INFO = ("fleet mount for every device (rotation vector [0.71, -0.08, -0.27] deg): 5-point image rotations vs the raw gyro on 64 episodes of all 13 devices, each at its own lag; per-device fits scatter within the per-session spread")
+MOUNT_TABLE = {d: {"camera_from_imu": v["camera_from_imu"], "lag_frames_fallback": v["lag_frames"]} for d, v in CAMERA_FROM_IMU.items()}
 
 
 @functools.lru_cache(maxsize=4)
@@ -72,12 +85,23 @@ def session_imu(path: str, revision: str) -> tuple[np.ndarray, np.ndarray, np.nd
     return t, table[["ax", "ay", "az"]].to_numpy(float), table[["gx", "gy", "gz"]].to_numpy(float)
 
 
-def head_attitude(path: str, revision: str, device: str, times: np.ndarray) -> tuple[np.ndarray, dict]:
-    """`world_from_camera` [T, 3, 3] at frame times (s, video clock) and the orientation record."""
+LAGS = range(-12, 13)  # frames searched for the IMU-vs-video lag (seen: -0.5 to +5.25)
+LAG_WINDOW = 600  # inner video frames (middle of the episode) for the lag fit
+
+
+def head_attitude(
+    path: str, revision: str, device: str, times: np.ndarray, images=None, lens: Lens | None = None,  # noqa: ANN001
+    fps: float = 30.0,
+) -> tuple[np.ndarray, dict]:  # fmt: skip
+    """`world_from_camera` [T, 3, 3] at frame times (s, video clock) and the orientation record.
+    `images()` returns the decoded inner frames (index -> RGB) for the per-episode lag fit."""
     record = {"source": "imu", "sensor": "session IMU (imu_synced.csv, 6-axis ~180 Hz)",
               "yaw": "relative: the head forward at the first frame (gyro integration, no magnetometer)",
-              "position": "unknown (NaN)", "camera_from_imu": "fitted per device (gyro vs image rotation)",
-              "filter": f"Mahony kp 1.0, {WARMUP_S:.0f} s warm-up", "rate": "~180 Hz (upstream session IMU)"}  # fmt: skip
+              "position": "unknown (NaN)", "camera_from_imu": MOUNT_INFO, "camera_from_imu_per_device": MOUNT_TABLE,
+              "filter": f"Mahony kp 1.0, {WARMUP_S:.0f} s warm-up", "rate": "~180 Hz (upstream session IMU)",
+              "lag_method": f"per episode: optical-axis roll of <= {LAG_WINDOW} inner video frames (LK tracks, pairs 6 "
+                            f"frames apart every 4) vs the gyro's, correlation peak over {LAGS.start}..{LAGS.stop - 1} "
+                            "frames (parabolic sub-frame); not measured: the device's median lag, flagged"}  # fmt: skip
     out = np.full((len(times), 3, 3), np.nan)
     data = session_imu(path, revision)
     if data is None:
@@ -86,15 +110,24 @@ def head_attitude(path: str, revision: str, device: str, times: np.ndarray) -> t
         return out, record | {"error": f"no camera_from_imu for device {device}"}
     fit = CAMERA_FROM_IMU[device]
     t, force, gyro = data
-    window = (t >= times[0] - WARMUP_S) & (t <= times[-1] + 0.1)
+    window = (t >= times[0] - WARMUP_S) & (t <= times[-1] + 0.5)
     if window.sum() < 20 or t[window][-1] < times[0]:
         return out, record | {"error": "the IMU does not cover the episode"}
+    camera_from_imu = np.asarray(fit["camera_from_imu"])
+    lag = {"lag": None}
+    if images is not None and lens is not None:
+        frames = images()
+        if len(frames) > 60:
+            roll = imu.rate_roll(t[window], gyro[window] @ camera_from_imu.T, times, fps)
+            lag = imu.video_lag(frames, lens, roll, gap=6, step=4, lags=LAGS)
+    lag_frames = float(fit["lag_frames"]) if lag["lag"] is None else float(lag["lag"])
+    lag_s = lag_frames / fps
     world_from_imu = imu.mahony(t[window], force[window], gyro[window])
-    lag_s = float(fit.get("lag_frames", 0.0)) / 30.0  # the device's IMU-vs-video lag (fitted), removed
     index, near = imu.nearest(t[window], times + lag_s, MAX_GAP_S)
-    imu_from_camera = np.asarray(fit["camera_from_imu"]).T
-    out[near] = world_from_imu[index[near]] @ imu_from_camera
-    return out, record | {"lag_s": lag_s, "device_fit": {k: v for k, v in fit.items() if k != "camera_from_imu"}}
+    out[near] = world_from_imu[index[near]] @ camera_from_imu.T
+    return out, record | {"lag_s": lag_s, "lag_fit": lag,
+                          **({"lag_flag": f"not measured: the device's median lag {fit['lag_frames']} frames applied"}
+                             if lag["lag"] is None else {})}  # fmt: skip
 
 
 FIELD = 0.8  # the KB4 is fitted inside this fraction of the radtan's fold radius
@@ -222,7 +255,12 @@ def load(root: Root, episode: int) -> EgoEpisode:
     rows = episode_rows(root, episode, ["publisher.observation.source_timestamp_ns"])
     times = rows["publisher.observation.source_timestamp_ns"].to_numpy(float) * 1e-9
     device = str(cal.get("device") or session.split("_")[0])
-    world_from_camera, orientation = head_attitude(sessions(revision)[session], revision, device, times)
+    n = len(times)
+    first, last = max(1, n // 2 - LAG_WINDOW // 2), min(n - 2, n // 2 + LAG_WINDOW // 2)  # inner frames only
+    world_from_camera, orientation = head_attitude(
+        sessions(revision)[session], revision, device, times,
+        images=lambda: frame_window(root, episode, KEY, first, last), lens=spec, fps=float(info(root)["fps"]),
+    )  # fmt: skip
     world_from_head = np.full((t, 4, 4), np.nan)
     world_from_head[:, :3, :3] = world_from_camera
     world_from_head[:, 3, :] = [0.0, 0.0, 0.0, 1.0]

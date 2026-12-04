@@ -132,6 +132,22 @@ def video_lag(
     return fit_lag(image, reference)
 
 
+def rate_roll(sample_times: np.ndarray, gyro_camera: np.ndarray, frame_times: np.ndarray, fps: float):  # noqa: ANN201
+    """`imu_roll` of a full-rate gyro already in the camera frame: `sample_times` [N] (s), angular
+    rates [N, 3] (rad/s), video `frame_times` [T] (s, same clock): `−∫ω_z dt` (trapezoid over the
+    samples) from frame i's time + k/fps to frame j's (NaN outside the samples)."""
+    w = gyro_camera[:, 2]
+    integral = np.concatenate([[0.0], np.cumsum((w[1:] + w[:-1]) / 2 * np.diff(sample_times))])
+
+    def roll(i: int, j: int, k: float) -> float:
+        a, b = frame_times[i] + k / fps, frame_times[j] + k / fps
+        if a < sample_times[0] or b > sample_times[-1]:
+            return float("nan")
+        return float(-(np.interp(b, sample_times, integral) - np.interp(a, sample_times, integral)))
+
+    return roll
+
+
 def gyro_roll(gyro_camera: np.ndarray, times: np.ndarray):  # noqa: ANN201
     """`imu_roll` of per-frame angular rates already in the camera frame [T, 3] (rad/s) at frame
     times [T]: `−∫ω_z dt` (trapezoid) from frame i + k to j + k."""

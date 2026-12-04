@@ -300,81 +300,99 @@
   "finerobotics/robocap-10k": {
    "robocap-10k": {
     "left_front": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "plumb_line_scan",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     },
     "right_front": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "same_rig_as_tested_camera",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     },
     "left_eye": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "plumb_line_scan",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     },
     "right_eye": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "same_rig_as_tested_camera",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     },
     "left_side": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "plumb_line_scan",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     },
     "right_side": {
-     "verification": "plausible",
+     "verification": "verified",
      "verification_methods": [
       "same_rig_as_tested_camera",
       "hand_reprojection",
-      "publisher_calibration_report"
+      "publisher_calibration_report",
+      "rig epipolar (recorded K + extrinsics, 0.21-0.77 px median; +-3 % focal -> 1-3.6 px)",
+      "rig_self_calibration_heldout (rig self-calibration recovers the recorded K of 59 held-out devices: focal median 0.54 %)"
      ],
-     "error_px": 2.0,
+     "error_px": 1.0,
      "references": [
       "https://arxiv.org/abs/2611.26916",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json; scripts /tmp/blanchon1/ego/tmp/rigk/scripts)"
      ]
     }
    }
@@ -1375,15 +1393,17 @@
   "finerobotics/hrdexdb": {
    "human": {
     "ego_left": {
-     "verification": "verified",
+     "verification": "plausible",
      "verification_methods": [
       "independent_3d_reprojection",
-      "plumb_line_scan"
+      "plumb_line_scan",
+      "rig epipolar check (2026-12-04, local cache, 66 ego pairs, inner frames): recorded shared K + per-frame ego extrinsics give 2.36 px median (p90 9 px); the minimum 1.75 px is at focal x0.95-0.96 (x0.94 1.78, x0.98 2.06, x1.03 3.26)"
      ],
-     "error_px": 3.0,
+     "error_px": 10.0,
      "references": [
       "https://github.com/snuvclab/HRDexDB",
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json, /tmp/blanchon1/ego/tmp/rigk/hrdex_epi.json)"
      ]
     },
     "ego_right": {
@@ -1391,13 +1411,15 @@
      "verification_methods": [
       "stereo_epipolar_error",
       "independent_3d_reprojection",
-      "plumb_line_scan"
+      "plumb_line_scan",
+      "rig epipolar check (2026-12-04, local cache, 66 ego pairs, inner frames): recorded shared K + per-frame ego extrinsics give 2.36 px median (p90 9 px); the minimum 1.75 px is at focal x0.95-0.96 (x0.94 1.78, x0.98 2.06, x1.03 3.26)"
      ],
-     "error_px": 3.0,
+     "error_px": 10.0,
      "references": [
       "https://github.com/snuvclab/HRDexDB",
       "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
-      "r4r lens fixes 2026-12-02 (branch ego-lens)"
+      "r4r lens fixes 2026-12-02 (branch ego-lens)",
+      "/tmp/blanchon1/ego/reports/rig-k.md (+ rig-k.json, /tmp/blanchon1/ego/tmp/rigk/hrdex_epi.json)"
      ]
     },
     "exo_0": {

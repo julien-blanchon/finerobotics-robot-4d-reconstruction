@@ -15,8 +15,12 @@
   rigidly to fit those 2D keypoints through K (`fit_translation`), which brings the error against
   an independent detector (MediaPipe) from 12-16 px to 5-8 px at 512 px. WiLoR's hand sizes
   are unreliable (wrist→middle tip 8.5–15.2 cm per episode, left and right differing by up to
-  4 cm): each hand is then scaled about the camera centre to the adult prior 18.5 cm
-  (`prior_scale`; projection unchanged; coordinator 2026-12-01).
+  4 cm): each hand is then scaled about the camera centre so its median palm length (wrist →
+  middle MCP, a rigid segment whatever the finger flexion) is 9.5 cm (`prior_scale`; projection
+  unchanged). The first prior (2026-12-01) set the straight wrist→middle-tip distance to 18.5 cm,
+  the extended-hand length: on flexed manipulating fingers it inflated the hands ~1.4× too far
+  (orient-scale report 2026-12-04: hands world-static under the ARKit metric translation at scale
+  1.39 pooled over 6 episodes; with the palm prior 1.00-1.11).
 """
 
 from __future__ import annotations
@@ -126,7 +130,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
         hands=unify(refit, present, valid, confidence),
         hand_source="publisher:wilor-openpose21-camera, translation refit to keypoints_rgb_px, "
-        "each hand scaled about the camera centre to the adult prior",
+        "each hand scaled about the camera centre to the adult palm-length prior (9.5 cm)",
         hand_qa={"metric_scale": METRIC_SCALE},
         keypoints_2d=keypoints,
         notes={
@@ -144,24 +148,28 @@ def load(root: Root, episode: int) -> EgoEpisode:
     )
 
 
-HAND_LENGTH_PRIOR_M = 0.185  # adult wrist -> middle fingertip (coordinator 2026-12-01)
+PALM_LENGTH_PRIOR_M = 0.095  # wrist -> middle MCP: xperience glove mocap 9.4-9.5 cm (orient-scale report 2026-12-04)
+PALM = (0, 9)  # OpenPose joints: wrist, middle-finger MCP
 METRIC_SCALE = (
     "prior (WiLoR monocular depth unreliable: 8.5–15.2 cm observed): each hand scaled about the "
-    "camera centre so its per-episode median wrist→middle-tip length is 18.5 cm (2D unchanged); "
-    "factors in meta/episodes r4r/hands/scale_factor"
+    "camera centre so its per-episode median palm length (wrist→middle MCP, flexion-invariant) is "
+    "9.5 cm (2D unchanged); factors in meta/episodes r4r/hands/scale_factor. Check: hands static in "
+    "the world under the ARKit metric translation at scale 1.00-1.11 (pooled, 6 episodes; the "
+    "earlier 18.5 cm wrist→middle-tip prior gave 1.39: hands too far)"
 )
 
 
 def prior_scale(joints: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Hands [T, 2, 21, 3] (camera frame) each scaled about the camera centre so that the median
-    wrist→middle-tip length over its valid frames is `HAND_LENGTH_PRIOR_M`; the projection is
-    unchanged. Returns the joints and the factors [2] (NaN for a hand never valid)."""
+    palm length (wrist→middle MCP) over its valid frames is `PALM_LENGTH_PRIOR_M`; the projection
+    is unchanged. Returns the joints and the factors [2] (NaN for a hand never valid)."""
     out, factors = joints.copy(), np.full(2, np.nan)
     for side in (0, 1):
-        length = np.linalg.norm(joints[valid[:, side], side, 12] - joints[valid[:, side], side, 0], axis=-1)
+        hand = joints[valid[:, side], side]
+        length = np.linalg.norm(hand[:, PALM[1]] - hand[:, PALM[0]], axis=-1)
         length = length[np.isfinite(length) & (length > 0)]
         if len(length):
-            factors[side] = HAND_LENGTH_PRIOR_M / float(np.median(length))
+            factors[side] = PALM_LENGTH_PRIOR_M / float(np.median(length))
             out[:, side] *= factors[side]
     return out, factors
 

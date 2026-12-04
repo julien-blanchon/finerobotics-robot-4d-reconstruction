@@ -344,7 +344,8 @@ def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
 
     # an earlier ego export's columns are replaced by a redo (`write_file`)
     earlier = previous_ego(root_info(root))
-    names = [n for n in pq.read_schema(root.path(relative)).names if n not in earlier]
+    # the SOMA-X pass's columns (`publisher.observation.hand_unified.somax.*`) are kept by a redo, not ours
+    names = [n for n in pq.read_schema(root.path(relative)).names if n not in earlier and not n.startswith(SOMAX_PREFIX)]
     # a delivered `observation.camera.<cam>.intrinsics` (TouchScale, RoboCap) is allowed: kept when
     # it equals the export's (`write_file`)
     if any(c.startswith(("observation.base.", "observation.ee.", HAND_PREFIX))

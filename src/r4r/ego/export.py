@@ -56,7 +56,7 @@ EGO_VIDEO_KEYS = ("camera.lens", "camera.calibrated", "camera.calibration", "cam
 # root-level keys of an orientation-only head (`EgoEpisode.orientation`); the rest (lag_s, fit
 # figures) is per episode, in `r4r/record` base.orientation
 ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu", "filter", "rate", "vs_200hz_deg",
-                      "lag_method", "camera_from_imu_per_device")
+                      "lag_method", "camera_from_imu_per_device", "verification")
 # where the per-episode IMU-vs-video lag lives (docs/ego-spec.md: `lag_s` for IMU poses)
 LAG_S_INFO = ("per episode: meta/episodes r4r/record base.orientation.lag_s (s; the IMU time of a frame is "
               "its time + lag_s, removed before sampling), lag_fit (the fit), lag_flag (when not measured)")

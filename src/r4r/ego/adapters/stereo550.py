@@ -85,6 +85,9 @@ def session_imu(path: str, revision: str) -> tuple[np.ndarray, np.ndarray, np.nd
     return t, table[["ax", "ay", "az"]].to_numpy(float), table[["gx", "gy", "gz"]].to_numpy(float)
 
 
+VERIFICATION = ("plausible, not verified: against 5-point image rotations the orientation's residual is above "
+                "ground-truth level (pose/cycle 1.30 vs 0.58-0.89 on GT roots; held-out median rel 0.218 = the per-clip "
+                "mount+lag optimum, 2026-12-04): use as a weak orientation prior")
 LAGS = range(-12, 13)  # frames searched for the IMU-vs-video lag (seen: -0.5 to +5.25)
 LAG_WINDOW = 600  # inner video frames (middle of the episode) for the lag fit
 
@@ -99,6 +102,7 @@ def head_attitude(
               "yaw": "relative: the head forward at the first frame (gyro integration, no magnetometer)",
               "position": "unknown (NaN)", "camera_from_imu": MOUNT_INFO, "camera_from_imu_per_device": MOUNT_TABLE,
               "filter": f"Mahony kp 1.0, {WARMUP_S:.0f} s warm-up", "rate": "~180 Hz (upstream session IMU)",
+              "verification": VERIFICATION,
               "lag_method": f"per episode: optical-axis roll of <= {LAG_WINDOW} inner video frames (LK tracks, pairs 6 "
                             f"frames apart every 4) vs the gyro's, correlation peak over {LAGS.start}..{LAGS.stop - 1} "
                             "frames (parabolic sub-frame); not measured: the device's median lag, flagged"}  # fmt: skip

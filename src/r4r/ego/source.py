@@ -7,6 +7,7 @@ read through row-group filters, and frames are decoded from byte ranges of the s
 from __future__ import annotations
 
 import functools
+import io
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -160,3 +161,144 @@ def frames(root: Root, episode: int, key: str, indices: Sequence[int]) -> list[n
                     out[index] = frame.to_ndarray(format="rgb24")
                     break
     return [out[i] for i in indices]
+
+
+def frame_window(root: Root, episode: int, key: str, first: int, last: int) -> dict[int, np.ndarray]:
+    """RGB frames `first..last` (inclusive) of `episode`'s camera video `key`, decoded in one pass
+    after one seek. A job's local mirror holds no videos: they are read from the Hub at its revision."""
+    hub = Root(repo=root.repo, root=root.root, revision=root.revision)
+    meta = episode_meta(root, episode)
+    feature = f"observation.images.{key}"
+    fps = float(info(root)["fps"])
+    start = float(meta[f"videos/{feature}/from_timestamp"])
+    name = hub.path(
+        info(root)["video_path"].format(
+            video_key=feature,
+            chunk_index=int(meta[f"videos/{feature}/chunk_index"]),
+            file_index=int(meta[f"videos/{feature}/file_index"]),
+        )
+    )
+    out: dict[int, np.ndarray] = {}
+    with cdn_open(name) as handle, av.open(handle) as container:
+        stream = container.streams.video[0]
+        container.seek(int(max(start + first / fps - 1.0, 0.0) / stream.time_base), stream=stream)
+        for frame in container.decode(stream):
+            if frame.time is None:
+                continue
+            index = round((frame.time - start) * fps)
+            if index > last:
+                break
+            if index >= first:
+                out[index] = frame.to_ndarray(format="rgb24")
+    return out
+
+
+_CDN: dict[str, tuple[float, str, int]] = {}
+CDN_TTL_S = 900.0
+
+
+@functools.cache
+def _client():  # noqa: ANN202 (httpx.Client)
+    """One pooled HTTP client per process; a short connect timeout (a stuck connect is retried
+    rather than waited on for minutes: seen on a CDN edge from a login node and an HF job)."""
+    import httpx
+
+    return httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=False)
+
+
+class _RangeFile(io.RawIOBase):
+    """A read-only seekable view of a URL through HTTP range GETs (httpx, retried)."""
+
+    def __init__(self, url: str, size: int) -> None:
+        self.url, self.size, self.position = url, size, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.position
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        base = {0: 0, 1: self.position, 2: self.size}[whence]
+        self.position = max(0, base + offset)
+        return self.position
+
+    def readall(self) -> bytes:
+        """The rest of the file in 16 MiB requests (RawIOBase's default reads 8 KiB at a time)."""
+        parts = []
+        while self.position < self.size:
+            chunk = bytearray(min(2**24, self.size - self.position))
+            got = self.readinto(chunk)
+            if not got:
+                break
+            parts.append(bytes(chunk[:got]))
+        return b"".join(parts)
+
+    def readinto(self, buffer) -> int:  # noqa: ANN001
+        import time
+
+        import httpx
+
+        if self.position >= self.size or len(buffer) == 0:
+            return 0
+        last = min(self.size, self.position + len(buffer)) - 1
+        for attempt in range(8):
+            try:
+                reply = _client().get(self.url, headers={"Range": f"bytes={self.position}-{last}"})
+                reply.raise_for_status()
+                break
+            except httpx.HTTPError:
+                if attempt == 7:
+                    raise
+                time.sleep(min(30.0, 1.0 * 2**attempt))
+        data = reply.content
+        buffer[: len(data)] = data
+        self.position += len(data)
+        return len(data)
+
+
+def cdn_open(path: str, block_size: int = 2**22) -> io.BufferedReader:
+    """Open `datasets/<repo>@<revision>/<file>` for range reads without Hub API calls: one
+    `/resolve/` request (the resolvers quota, 20k / 5 min, not the shared 3k API quota) gives the
+    file's CDN URL and size, cached per process for 15 min; reads are ranged GETs on the CDN.
+    Raises FileNotFoundError when the file does not exist."""
+    import os
+    import time
+
+    import httpx
+
+    now = time.time()
+    hit = _CDN.get(path)
+    if hit is None or now - hit[0] > CDN_TTL_S:
+        kind, rest = path.split("/", 1)
+        owner, name_rev, file = rest.split("/", 2)
+        name, revision = name_rev.split("@")
+        url = f"https://huggingface.co/{kind}/{owner}/{name}/resolve/{revision}/{file}"
+        token = os.environ.get("HF_TOKEN")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        for attempt in range(8):
+            try:
+                reply = _client().head(url, headers=headers)
+            except httpx.HTTPError:
+                time.sleep(min(30.0, 2.0 * 2**attempt))
+                continue
+            if reply.status_code != 429:
+                break
+            time.sleep(min(60.0, 5.0 * 2**attempt))
+        if reply.status_code == 404:
+            raise FileNotFoundError(path)
+        if reply.status_code == 200:  # a small file kept in git (not xet/LFS): served directly
+            whole = _client().get(url, headers=headers, follow_redirects=True)
+            whole.raise_for_status()
+            return io.BufferedReader(io.BytesIO(whole.content))
+        if reply.status_code not in (301, 302, 307):
+            raise OSError(f"{path}: resolve gave {reply.status_code} without a redirect")
+        location = reply.headers["location"]
+        if location.startswith("/"):  # a relative redirect (renamed repo): resolve it once more
+            location = _client().head(f"https://huggingface.co{location}", headers=headers).headers["location"]
+        size = int(reply.headers.get("x-linked-size") or reply.headers["content-length"])
+        hit = _CDN[path] = (now, location, size)
+    return io.BufferedReader(_RangeFile(hit[1], hit[2]), buffer_size=block_size)

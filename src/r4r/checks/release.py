@@ -14,6 +14,7 @@ last frame).
 | `frozen_signal` | frozen source signal | a pose constant over a valid episode (`meta/episodes` stats min = max) while another pose of the episode moves |
 | `pose_jump` | tracker jumps | (warns only) a pose stepping faster than 5 m/s between two interior frames in a valid episode |
 | `gripper_stroke` | gripper map over the stroke | per-episode opening q99 over the jaw stroke (source description limits, else the preset's data-sheet stroke) |
+| `gripper_view` | inverted / misscaled map | a parallel gripper with a calibrated wrist view never checked against its jaws (`r4r.checks.gripper_view`), or `mismatch` on > 10 % |
 | `gripper_railed` | commanded 0/1 or railed encoder | episodes that use the gripper but sit on its two rails |
 | `gripper_polarity` | inverted map | across roots of one robot and gripper preset (`cross_root`): a root whose share of episodes starting open is far from its siblings' |
 
@@ -78,6 +79,7 @@ RAILED_FRAMES = 0.97  # an episode on its rails this share of its interior frame
 RAILED_SHARE = 0.5  # of the episodes that use the gripper
 POLARITY_GAP = 0.5  # share of episodes starting open: a root this far from its siblings' median
 
+VIEW_MISMATCH = 0.1  # wrist-view gripper mismatches allowed
 FAILED_SHARE = 0.01  # failed episodes a root without r4r/valid may publish
 
 POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
@@ -533,6 +535,43 @@ def check_stroke(table: pa.Table, info: dict, strokes_m: dict[str, float]) -> Re
 
 
 
+def check_gripper_view(info: dict, robot: dict, table: pa.Table) -> Result:
+    """A parallel gripper with a calibrated wrist view is checked against the jaws it shows
+    (`r4r.checks.gripper_view`: `meta/info.json` `r4r.gripper_view` for a sample, or
+    `r4r/ee/<arm>/gripper_view` per episode): the only rule that sees an inverted or
+    misscaled map (agibot g2-cohort-03, axis Panda); missing fails, `mismatch` on more than
+    `VIEW_MISMATCH` of the checked episode-arms fails."""
+
+    effectors = {k: v for d in [robot, *[rp.description(robot, g) for g in robot.get("groups") or {}]]
+                 for k, v in (d.get("effectors") or {}).items()} if robot else {}  # fmt: skip
+    parallel = [k for k, v in effectors.items() if v.get("type") == "parallel"]
+    wrist = [k for k, f in info["features"].items()
+             if k.startswith("observation.images.") and (f.get("info") or {}).get("camera.role") == "wrist"
+             and (f.get("info") or {}).get("camera.calibrated")]  # fmt: skip
+    if not parallel or not wrist:
+        return Result("gripper_view", "skip", "no parallel gripper with a calibrated wrist view")
+    counts: dict[str, int] = {}
+    sample = (info.get("r4r") or {}).get("gripper_view")
+    if sample:
+        counts = {v: int(sample.get(v) or 0) for v in ("ok", "mismatch", "unreadable")}
+    for name in table.column_names:
+        if re.match(r"r4r/ee/[^/]+/gripper_view$", name):
+            for v in _column(table, name):
+                if v:
+                    counts[v] = counts.get(v, 0) + 1
+    readable = counts.get("ok", 0) + counts.get("mismatch", 0)
+    if not readable:
+        return Result("gripper_view", "fail", f"grippers {', '.join(parallel)} never checked in their wrist views",
+                      0, 0, [], {"wrist": wrist})  # fmt: skip
+    share = counts.get("mismatch", 0) / readable
+    if readable < 10:  # too few to judge (dexmimicgen transport: 1 of 2)
+        return Result("gripper_view", "warn", f"only {readable} checked episode-arms", counts.get("mismatch", 0),
+                      readable, [], counts)  # fmt: skip
+    return Result("gripper_view", "fail" if share > VIEW_MISMATCH else "ok",
+                  f"{counts.get('mismatch', 0)} of {readable} checked episode-arms mismatch their wrist view",
+                  counts.get("mismatch", 0), readable, [], counts)  # fmt: skip
+
+
 def _segments(episode: np.ndarray, frame: np.ndarray) -> list[tuple[int, np.ndarray]]:
     """(episode, row indices of its interior frames in frame order) per episode in a table."""
 
@@ -688,7 +727,8 @@ def run(root: str, subpath: str | None = None, revision: str | None = None, prio
     strokes_m = strokes(files, robot, checkout) if robot else {}
     results = [check_coverage(table, simulated), check_over_bar(table), check_mount_drift(table),
                check_failed_valid(table, all_nan_episodes(table, spans)), check_intrinsics(table, info, priors),
-               check_frozen(table, spans), check_stroke(table, info, strokes_m)]  # fmt: skip
+               check_frozen(table, spans), check_stroke(table, info, strokes_m),
+               check_gripper_view(info, robot, table)]  # fmt: skip
     grippers_of: dict[str, dict] = {}
     movers = [c for c in pose_features(info) if c != "observation.base.pose"]
     grippers = [k for k in info["features"] if re.match(r"observation\.ee\.[^.]+\.gripper$", k)]

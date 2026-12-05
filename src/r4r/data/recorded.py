@@ -17,6 +17,7 @@ record (`record_offsets`: a body lift a simulator parks per episode), added to t
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
 import torch
@@ -70,6 +71,17 @@ def world_from_camera(values: Tensor[[int, int]], source: PoseColumn) -> Tensor[
     else:
         pose[valid] = matrix[valid]
     return pose
+
+
+def world_from_base(values: Tensor[[int, int]], source: PoseColumn) -> Tensor[[int, *Mat4x4]]:
+    """Per-frame `world_from_base` of the description's base from a recorded base pose column
+    (x, y, z, qw, qx, qy, qz or a matrix, `world_from_camera` layout: `world_from_camera`'s
+    reading) and its `offset` (the description's base origin in the recorded base frame)."""
+
+    recorded = world_from_camera(values, replace(source, layout="world_from_camera"))
+    offset = torch.eye(4, dtype=torch.float64)
+    offset[:3, 3] = torch.tensor(source.offset, dtype=torch.float64)
+    return recorded @ offset
 
 
 @functools.cache
@@ -143,11 +155,15 @@ def base_frame_poses(
     joints: tuple[JointMap, ...],
     description: Path,
     frames: int = 12,
+    base: Tensor[[int, *Mat4x4]] | None = None,
 ) -> dict[str, Tensor[[*Mat4x4]]]:
     """Each camera's pose at the episode's middle frame: in the base frame (`links[c]` None) or
     on its link, from per-frame `world_from_camera` `poses`, the anchor camera on its link and
     the joint states (one row per frame, unshifted). Uses frames where every camera's record is
-    valid; `frames` of them, evenly spread, for the hand-eye."""
+    valid; `frames` of them, evenly spread, for the hand-eye. `base`: the recorded per-frame
+    `world_from_base` (the priors' `world_base`): its value at the middle frame places the base
+    instead of the hand-eye, whose translation along the axis is unobservable when the hand
+    turns about one axis only (rotations about one axis: `(R - I) t` loses that component)."""
 
     from r4r.rago.kinematics import forward_kinematics
     from r4r.rago.robot import qpos_from_state
@@ -155,7 +171,8 @@ def base_frame_poses(
     robot = _robot(description)
     link = links[anchor]
     assert link is not None, f"recorded cameras: the anchor {anchor} needs a link"
-    valid = torch.stack([p.flatten(1).isfinite().all(1) for p in poses.values()]).all(0)
+    records = [*poses.values(), *(() if base is None else (base,))]
+    valid = torch.stack([p.flatten(1).isfinite().all(1) for p in records]).all(0)
     usable = usable_steps(len(valid))  # never the first or the last frame
     index = valid[usable.start : usable.stop].nonzero()[:, 0] + usable.start
     if len(index) < 3:
@@ -164,19 +181,21 @@ def base_frame_poses(
     sample = index[torch.linspace(0, len(index) - 1, min(frames, len(index))).long()]
     # The same JointMap seen through r4r.rago's absolute import (one class at run time)
     mapping = cast("tuple[checked_episode.JointMap, ...]", joints)
-    world = forward_kinematics(robot, qpos_from_state(robot, state[sample].double(), mapping))
-    body = robot.body(link)
-    base_from_link = world[:, body]
-    camera = poses[anchor][sample]
-    pairs = torch.arange(len(sample) - 1)
-    mount, _ = alignment.hand_eye(
-        se3.inverse(base_from_link[pairs]) @ base_from_link[pairs + 1],
-        se3.inverse(camera[pairs]) @ camera[pairs + 1],
-        torch.zeros(len(pairs), dtype=torch.long),
-    )
-    world_from_base = alignment.mean_transform(
-        camera @ se3.inverse(mount) @ se3.inverse(base_from_link)
-    )
+    if base is not None:
+        world_from_base = base[middle].double()
+    else:
+        world = forward_kinematics(robot, qpos_from_state(robot, state[sample].double(), mapping))
+        base_from_link = world[:, robot.body(link)]
+        camera = poses[anchor][sample]
+        pairs = torch.arange(len(sample) - 1)
+        mount, _ = alignment.hand_eye(
+            se3.inverse(base_from_link[pairs]) @ base_from_link[pairs + 1],
+            se3.inverse(camera[pairs]) @ camera[pairs + 1],
+            torch.zeros(len(pairs), dtype=torch.long),
+        )
+        world_from_base = alignment.mean_transform(
+            camera @ se3.inverse(mount) @ se3.inverse(base_from_link)
+        )
     at_middle = forward_kinematics(robot, qpos_from_state(robot, state[[middle]].double(), mapping))
     base_from_world = se3.inverse(world_from_base)
     placed = {}

@@ -438,7 +438,7 @@ def _world_cameras(
     """`cameras` with those recorded in a world frame placed in the base frame (or on their
     link) for this episode (`r4r.data.recorded`); an episodes table pose takes precedence."""
 
-    from .recorded import base_frame_poses, base_mounts, world_from_camera
+    from .recorded import base_frame_poses, base_mounts, world_from_base, world_from_camera
 
     measured = {
         c.name: world_from_camera(cast("Tensor", every[c.prior.pose.column]), c.prior.pose)
@@ -482,8 +482,11 @@ def _world_cameras(
     links = {c.name: c.mount if c.moving else None for c in cameras if c.name in world}
     state = _columns(cast("Mapping[str, Tensor]", every), feature)
     joints = priors.joint_map(_joints(robot, priors.replaced))
+    base = None
+    if priors.world_base is not None:
+        base = world_from_base(cast("Tensor", every[priors.world_base.column]), priors.world_base)
     placed = base_frame_poses(
-        world, links, anchor, state, joints, _description(root, robot, priors)
+        world, links, anchor, state, joints, _description(root, robot, priors), base=base
     )
     return [replace(c, pose=placed[c.name]) if c.name in placed else c for c in cameras]
 
@@ -672,6 +675,8 @@ def _needed(
             names.append(prior.intrinsics.column)
         if prior.pose is not None and (record is None or name not in record.poses):
             names.append(prior.pose.column)
+    if priors.world_base is not None:
+        names.append(priors.world_base.column)
     return list(dict.fromkeys(names))
 
 

@@ -84,8 +84,10 @@ or `forward_left_up`: x forward, y left, z up, Isaac Sim's "world" camera axes).
 matrix (or x, y, z, qw, qx, qy, qz) per frame in the simulator's world frame instead, and the
 top-level `world_anchor` names
 a camera with a `link` and such a column: per episode, hand-eye between that link's forward
-kinematics and the anchor's recorded motion gives the base in the world, and every such camera
-is placed in the base frame (on its link, moving) at the episode's middle frame
+kinematics and the anchor's recorded motion gives the base in the world (a top-level
+`world_base`, a `pose` column of the base recorded in that world, x, y, z, qw, qx, qy, qz, with
+`offset` the description's base origin in the recorded base frame, replaces the hand-eye), and
+every such camera is placed in the base frame (on its link, moving) at the episode's middle frame
 (`r4r.data.recorded`; molmobot records cameras in its houses, not the base). With
 `"layout": "base_from_camera"` the per-frame records are already in the robot's base frame, up
 to a constant `offset` (x, y, z of the record's origin in the description's base frame): the
@@ -606,6 +608,12 @@ class DatasetPriors:
     # The camera on a known link that ties cameras recorded in a world frame (pose `layout`
     # world_*) to the robot's base, per episode (`r4r.data.recorded`)
     world_anchor: str | None = None
+    # The robot base's recorded pose in that world frame (a `pose` column of x, y, z, qw, qx,
+    # qy, qz rows, layout `world_from_camera`; `offset`: the description's base origin in the
+    # recorded base frame, m): when given it places the base instead of the anchor's hand-eye,
+    # which cannot see the translation along the axis of an episode whose hand turns about one
+    # axis only (molmobot FrankaPickOmniCamConfig: bases 2-25 cm off, overlays 20-140 px)
+    world_base: PoseColumn | None = None
     # End effectors per arm name (absent: detected from the presets, `r4r.effectors`)
     ee: dict[str, EffectorPrior] = field(default_factory=dict)
     # `joint_absolute`: the action is an absolute joint target in the state's columns
@@ -1207,6 +1215,7 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
         stations=raw.get("stations", {}),
         groups=raw.get("groups", {}),
         world_anchor=raw.get("world_anchor"),
+        world_base=_pose_column(raw.get("world_base"), f"{path}: world_base"),
         ee=_effectors(raw.get("ee", {}), str(path)),
         action=raw.get("action"),
         light_bursts=int(raw["light_bursts"]) if raw.get("light_bursts") else None,

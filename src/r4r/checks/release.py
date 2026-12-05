@@ -9,10 +9,10 @@ last frame).
 | `qa_coverage` | wrist / sim cameras never QA'd | a posed camera whose episodes are mostly never judged (verdict `unchecked` or null, no `error_px` / `qa_px`); a simulation root with a camera whose numeric QA is not ≈ 0 px |
 | `over_bar_valid` | QA too lenient | episodes `r4r/valid` not false whose own `error_px` / `qa_px` is over the 20 px bar |
 | `mount_drift` | QA blind (molmobot OmniCam) | a camera rigid on a link whose `link_from_camera` is far from the root's (group's) median while the episode stays valid |
-| `failed_valid` | invalid published as valid | an episode with `r4r/error` or a failed route, or every r4r pose NaN, still `r4r/valid` true |
-| `intrinsics` | K not rescaled | principal point off the image centre; a focal far from the camera's root median; a pinhole wider than 140 deg; a resized video whose priors give pixel values without their `resolution` |
+| `failed_valid` | invalid published as valid | an episode with `r4r/error` or a failed route, or every r4r pose NaN, not `r4r/valid` false |
+| `intrinsics` | K not rescaled | principal point off the image centre; a focal far from the camera's root median; (a pinhole wider than 140 deg warns); a resized video whose priors give pixel values without their `resolution` |
 | `frozen_signal` | frozen source signal | a pose constant over a valid episode (`meta/episodes` stats min = max) while another pose of the episode moves |
-| `pose_jump` | tracker jumps | a pose stepping faster than 5 m/s between two interior frames in a valid episode |
+| `pose_jump` | tracker jumps | (warns only) a pose stepping faster than 5 m/s between two interior frames in a valid episode |
 | `gripper_stroke` | gripper map over the stroke | per-episode opening q99 over the jaw stroke (source description limits, else the preset's data-sheet stroke) |
 | `gripper_railed` | commanded 0/1 or railed encoder | episodes that use the gripper but sit on its two rails |
 | `gripper_polarity` | inverted map | across roots of one robot and gripper preset (`cross_root`): a root whose share of episodes starting open is far from its siblings' |
@@ -66,7 +66,7 @@ MAX_HFOV = 140.0  # pinhole
 FROZEN_M, FROZEN_Q = 2e-4, 2e-5  # translation range (m), quaternion component range
 MIN_FROZEN = 60  # frames an episode needs for the frozen rule
 MOVING_M = 0.05  # "the other pose moves": translation range over the episode (m)
-BY_DESIGN = 0.5  # a pose frozen in more than this share of episodes is constant by design
+BY_DESIGN = 0.1  # a pose frozen in more than this share of episodes is so by design (an idle arm of a one-arm task)
 FROZEN_SHARE = 0.005
 JUMP_MPS = 5.0
 JUMP_SHARE = 0.01
@@ -286,7 +286,7 @@ def check_mount_drift(table: pa.Table) -> Result:
 def check_failed_valid(table: pa.Table, all_nan: set[int]) -> Result:
     error = _column(table, "r4r/error")
     route = _column(table, "r4r/route")
-    valid = np.array([v is True for v in _column(table, "r4r/valid")])
+    valid = _valid(table)  # true, or not judged (ego roots have no r4r/valid): published as usable
     index = np.asarray(_column(table, "episode_index"))
     failed = np.array([e is not None or r in ("failed", "not_produced") for e, r in zip(error, route)])
     failed |= np.isin(index, sorted(all_nan))
@@ -345,7 +345,8 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None) -> Result
     fails = []
     for key, eps in problems.items():
         kind = key.split(":")[1]
-        if kind in ("principal", "hfov") or (kind == "focal" and (len(eps) >= 3 or len(eps) > FOCAL_SHARE * total)):
+        # a wide pinhole alone is no error (molmobot's simulated GoPro: 156 deg); with an off focal it fails
+        if kind == "principal" or (kind == "focal" and (len(eps) >= 3 or len(eps) > FOCAL_SHARE * total)):
             fails.append(key)
     message = "; ".join([f"{k}: {len(v)} episodes" for k, v in problems.items()] + lint) or "K plausible"
     # the priors lint warns: a focal already given at the video's size reads the same (dexbench)
@@ -592,7 +593,8 @@ def check_data(scan: dict, valid_of: dict[int, bool], strokes_m: dict[str, float
     out = []
     jumps = [e for e in sampled if scan[e]["jump"]]
     n = len(jumps)
-    out.append(Result("pose_jump", "fail" if n > max(2, JUMP_SHARE * total) else ("warn" if n else "ok"),
+    # warns only: no audited root confirms a jump threshold yet (ego hand tracks jump on identity swaps)
+    out.append(Result("pose_jump", "warn" if n > max(2, JUMP_SHARE * total) else ("warn" if n else "ok"),
                       f"{n} of {total} sampled valid episodes with a pose step over {JUMP_MPS} m/s",
                       n, total, sorted(jumps)[:10],
                       {"by_feature": {c: sum(c in scan[e]["jump"] for e in jumps) for c in {c for e in jumps for c in scan[e]["jump"]}}}))  # fmt: skip

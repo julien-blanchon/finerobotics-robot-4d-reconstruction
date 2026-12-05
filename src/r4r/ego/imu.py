@@ -148,6 +148,48 @@ def rate_roll(sample_times: np.ndarray, gyro_camera: np.ndarray, frame_times: np
     return roll
 
 
+def gyro_rotation(gyro_camera: np.ndarray, times: np.ndarray):  # noqa: ANN201
+    """`imu_rotation(i, j, k)`: `−∫ω dt` [3] (rad, small-angle) of per-frame angular rates in the
+    camera frame [T, 3] (rad/s) at frame times [T], from frame i + k to j + k (NaN outside)."""
+
+    def rotation(i: int, j: int, k: int) -> np.ndarray:
+        a, b = i + k, j + k
+        if a < 0 or b >= len(times):
+            return np.full(3, np.nan)
+        w = gyro_camera[a : b + 1]
+        return -np.sum((w[1:] + w[:-1]) / 2 * np.diff(times[a : b + 1])[:, None], 0)
+
+    return rotation
+
+
+def axis_agreement(image_xy: np.ndarray, imu_xy: np.ndarray, min_pairs: int = 20, min_corr: float = 0.3) -> dict:
+    """Is the camera's assumed roll about its optical axis right, or off by 180°? `image_xy` [n, 2]:
+    the x/y (pitch/yaw) components of the image rotation of frame pairs; `imu_xy` [n, 2]: the same
+    from the IMU mapped to the camera. Rz(180) negates x and y but keeps z (so the roll-based lag
+    fit cannot tell): correlation ≥ `min_corr`: as assumed; ≤ −`min_corr`: flipped; else None."""
+    ok = np.isfinite(image_xy).all(1) & np.isfinite(imu_xy).all(1)
+    if ok.sum() < min_pairs:
+        return {"flipped": None, "corr": None, "pairs": int(ok.sum())}
+    corr = float(np.corrcoef(image_xy[ok].ravel(), imu_xy[ok].ravel())[0, 1])
+    flipped = None if not np.isfinite(corr) or abs(corr) < min_corr else corr < 0
+    return {"flipped": flipped, "corr": round(corr, 3), "pairs": int(ok.sum())}
+
+
+def landscape_check(images: dict[int, np.ndarray], lens, imu_rotation, lag: int, gap: int = 6,  # noqa: ANN001
+                    step: int = 8) -> dict:  # fmt: skip
+    """`axis_agreement` of the image rotation (Kabsch on tracked features, `verify`) and
+    `imu_rotation(i, j, lag)` on pairs `(i, i + gap)` every `step` decoded frames."""
+    from r4r.ego import verify
+
+    pairs = [(i, i + gap) for i in sorted(images)[::step] if i + gap in images]
+    tracks = verify.rotation_tracks([images[i] for i, _ in pairs], [images[j] for _, j in pairs])
+    image = np.array([np.full(3, np.nan) if t is None else log_so3(verify.rotation_matrix(t, lens)) for t in tracks])
+    imu = np.array([imu_rotation(i, j, lag) for i, j in pairs]).reshape(-1, 3)
+    if not len(image):
+        return {"flipped": None, "corr": None, "pairs": 0}
+    return axis_agreement(image[:, :2], imu[:, :2])
+
+
 def gyro_roll(gyro_camera: np.ndarray, times: np.ndarray):  # noqa: ANN201
     """`imu_roll` of per-frame angular rates already in the camera frame [T, 3] (rad/s) at frame
     times [T]: `−∫ω_z dt` (trapezoid) from frame i + k to j + k."""

@@ -185,24 +185,33 @@
      "verification": "plausible",
      "verification_methods": [
       "hand_reprojection_heldout",
+      "hand_focal_fit_per_device",
       "stereo_rectification_rows",
-      "plumb_line_scan"
+      "plumb_line_scan",
+      "stereo_disparity_vs_hand_depth",
+      "sfm_self_calibration"
      ],
-     "error_px": 13.8,
+     "error_px": 8,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r fix3 2026-12-05 (user-approved): hand-fit + self-calibration. Per-device hand focal fit median 188 px at 512 (hand focal bias on ground truth -1.4 to -2.5 %: vendor sample, 22310db8, ee4c2f1e), SfM self-calibration (scal-maps) 191.8 px; rectified rows dv per device -0.14..+0.36 px (p90 |dv| 0.37 px). K set to [192, 192, 253.222, 159.761] at 512x320 on both eyes, distortion 0 (was 196.3, root self-calibration 2026-12-01)"
      ]
     },
     "main_right": {
      "verification": "plausible",
      "verification_methods": [
       "hand_reprojection_heldout",
+      "hand_focal_fit_per_device",
       "stereo_rectification_rows",
-      "plumb_line_scan"
+      "plumb_line_scan",
+      "stereo_disparity_vs_hand_depth",
+      "sfm_self_calibration"
      ],
-     "error_px": 13.8,
+     "error_px": 8,
      "references": [
-      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)"
+      "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+      "r4r lens fixes 2026-12-03 (branch ego-lens): main_right was NaN in the export (no self K for main_right); rectified pair, so main's K (rows check: median v_r - v_l -0.15..+0.11 px)",
+      "r4r fix3 2026-12-05 (user-approved): hand-fit + self-calibration. Per-device hand focal fit median 188 px at 512 (hand focal bias on ground truth -1.4 to -2.5 %), SfM self-calibration 191.8 px; same K as main (rectified pair). K set to [192, 192, 253.222, 159.761] at 512x320, distortion 0 (was 196.3)"
      ]
     }
    }

@@ -1078,13 +1078,60 @@ def _crops_rescaled(raw: JsonObject, root: Path) -> JsonObject:
     return {**raw, "cameras": cameras}
 
 
+# A camera block's fields in pixels of the video they were found at (module doc, `resolution`)
+PIXEL_FIELDS = ("focal", "principal", "crop")
+
+
+def unscaled_cameras(raw: JsonObject, features: Mapping[str, JsonObject]) -> dict[str, list[int]]:
+    """Cameras whose priors give pixel values (`PIXEL_FIELDS`, in any block: dataset, groups,
+    stations) without a `resolution` while their video in `meta/info.json` `features` was
+    re-encoded at another size (`video.source_resolution` not the video's): camera -> that
+    source resolution. Such values are read as the video's pixels, so a focal found on the
+    delivered frames is not rescaled (2026-challenge-demos: BEHAVIOR's 720 px head focal on the
+    512 px copy). A camera with a `size` keeps its values (its frames are resized)."""
+
+    sources = {}
+    for key, feature in features.items():
+        info = feature.get("info") or {}
+        source = info.get("video.source_resolution")
+        if feature.get("dtype") != "video" or not source:
+            continue
+        width, height = video_size(feature)
+        if sorted(int(v) for v in source) != sorted((width, height)):
+            sources[camera_name(key)] = [int(v) for v in source]
+    if not sources:
+        return {}
+    blocks = [raw.get("cameras", {})] + [
+        v.get("cameras", {}) for kind in ("groups", "stations") for v in raw.get(kind, {}).values()
+    ]
+    dataset = raw.get("cameras", {})
+    out = {}
+    for name, source in sources.items():
+        own = dataset.get(name, {})
+        if own.get("resolution") or own.get("size"):
+            continue
+        if any(any(b.get(name, {}).get(f) is not None for f in PIXEL_FIELDS) for b in blocks):
+            out[name] = source
+    return out
+
+
 def load_priors(root: Path) -> DatasetPriors:
-    """The priors of a dataset root (empty when none were written)."""
+    """The priors of a dataset root (empty when none were written). Raises when a camera's pixel
+    values have no `resolution` on a video re-encoded at another size (`unscaled_cameras`)."""
 
     path = priors_path(root)
     if not path.exists():
         return DatasetPriors()
     raw = _checked(json.loads(path.read_text()), TOP_KEYS, str(path))
+    info = root / "meta" / "info.json"
+    if info.exists():
+        unscaled = unscaled_cameras(raw, json.loads(info.read_text()).get("features", {}))
+        if unscaled:
+            raise ValueError(
+                f"{path}: cameras {unscaled} (camera -> source resolution): pixel values without"
+                " a `resolution` on videos re-encoded at another size; give the resolution they"
+                " were found at"
+            )
     raw = _rescaled(raw, pixel_scales(root, raw), str(path))
     raw = _crops_rescaled(raw, root)
     for group, block in raw.get("groups", {}).items():

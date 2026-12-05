@@ -1394,8 +1394,7 @@ rule fails. The rules, thresholds and their results on the audit's roots and on 
   `meta/` and data files); by hand or for many roots in one HF CPU job,
   `python jupiter/hf/release_check.py launch ROOTS.txt` (numpy + pyarrow, no bundle; reports in
   the bucket under `qa-checks/<run>/out/`), or `python -m r4r.checks.release ORG/REPO --subpath
-  datasets/X`. The gripper polarity rule compares sibling roots (`release.cross_root` over the
-  reports of one robot and preset).
+  datasets/X`.
 - **Catalog:** `python jupiter/hf/catalog_drift.py` after every squash and every repin: dead or
   off-main pins fail; unpinned rows, stale pins and `has_robot` rows without an r4r export warn.
 

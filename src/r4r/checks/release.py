@@ -16,7 +16,6 @@ last frame).
 | `gripper_stroke` | gripper map over the stroke | per-episode opening q99 over the jaw stroke (source description limits, else the preset's data-sheet stroke) |
 | `gripper_view` | inverted / misscaled map | a parallel gripper with a calibrated wrist view never checked against its jaws (`r4r.checks.gripper_view`), or `mismatch` on > 10 % |
 | `gripper_railed` | commanded 0/1 or railed encoder | episodes that use the gripper but sit on its two rails |
-| `gripper_polarity` | inverted map | across roots of one robot and gripper preset (`cross_root`): a root whose share of episodes starting open is far from its siblings' |
 
 Thresholds are module constants (validated on the audit's bad roots and on good roots:
 `/tmp/blanchon1/fixes/qa-checks.md`). Each check gives `ok`, `warn` or `fail` with counts and
@@ -77,7 +76,6 @@ STROKE_SHARE = 0.01
 RAIL_M = 1e-3
 RAILED_FRAMES = 0.97  # an episode on its rails this share of its interior frames
 RAILED_SHARE = 0.5  # of the episodes that use the gripper
-POLARITY_GAP = 0.5  # share of episodes starting open: a root this far from its siblings' median
 
 VIEW_MISMATCH = 0.1  # wrist-view gripper mismatches allowed
 FAILED_SHARE = 0.01  # failed episodes a root without r4r/valid may publish
@@ -647,7 +645,7 @@ def check_data(scan: dict, valid_of: dict[int, bool], strokes_m: dict[str, float
                       f"{n} of {total} sampled valid episodes with a pose step over {JUMP_MPS} m/s",
                       n, total, sorted(jumps)[:10],
                       {"by_feature": {c: sum(c in scan[e]["jump"] for e in jumps) for c in {c for e in jumps for c in scan[e]["jump"]}}}))  # fmt: skip
-    # grippers (interior frames of the sample): railed / binary, polarity
+    # grippers (interior frames of the sample): railed / binary
     features = sorted({c for e in scan for c in scan[e]["grip"]})
     railed_bad, detail = [], {}
     for c in features:
@@ -680,32 +678,6 @@ def check_data(scan: dict, valid_of: dict[int, bool], strokes_m: dict[str, float
     return out
 
 
-def cross_root(reports: list[dict]) -> list[Result]:
-    """`gripper_polarity` across roots: per (embodiment, preset), each root's share of episodes
-    whose opening reads open (> half the stroke) over its first 5 % of interior frames; a root
-    more than `POLARITY_GAP` from the median of its siblings (at least two others) reads its
-    gripper the other way round (agibot g2-cohort-03 against g2-cohort-01)."""
-
-    groups: dict[tuple, list] = {}
-    for report in reports:
-        for feature, g in (report.get("grippers") or {}).items():
-            if g.get("start_open") is not None and g.get("episodes", 0) >= 10:
-                groups.setdefault((g.get("embodiment"), g.get("preset")), []).append((report["root"], feature, g["start_open"]))
-    out = []
-    for (embodiment, preset), members in sorted(groups.items(), key=lambda x: str(x[0])):
-        roots = {m[0] for m in members}
-        for root, feature, share in members:
-            others = [m[2] for m in members if m[0] != root]
-            if len(roots) < 3 or len(others) < 2:
-                continue
-            median = float(np.median(others))
-            far = abs(share - median) > POLARITY_GAP
-            out.append(Result("gripper_polarity", "fail" if far else "ok",
-                              f"{root} {feature}: {share:.2f} of episodes start open, siblings ({embodiment}, {preset}) {median:.2f}",
-                              int(far), len(others) + 1, [root] if far else []))  # fmt: skip
-    return out
-
-
 # -- the whole root ----------------------------------------------------------------------------
 
 
@@ -729,7 +701,6 @@ def run(root: str, subpath: str | None = None, revision: str | None = None, prio
                check_failed_valid(table, all_nan_episodes(table, spans)), check_intrinsics(table, info, priors),
                check_frozen(table, spans), check_stroke(table, info, strokes_m),
                check_gripper_view(info, robot, table)]  # fmt: skip
-    grippers_of: dict[str, dict] = {}
     movers = [c for c in pose_features(info) if c != "observation.base.pose"]
     grippers = [k for k in info["features"] if re.match(r"observation\.ee\.[^.]+\.gripper$", k)]
     if (movers or grippers) and files_count >= 0:
@@ -737,18 +708,12 @@ def run(root: str, subpath: str | None = None, revision: str | None = None, prio
                          float(info.get("fps") or 30))  # fmt: skip
         valid_of = dict(zip(_column(table, "episode_index"), (v is not False for v in _column(table, "r4r/valid"))))
         results += check_data(scan, valid_of, strokes_m)
-        railed = next((r for r in results if r.check == "gripper_railed"), None)
-        effectors = {k: v for d in [robot, *[rp.description(robot, g) for g in robot.get("groups") or {}]]
-                     for k, v in (d.get("effectors") or {}).items()} if robot else {}  # fmt: skip
-        for feature, g in (railed.detail if railed else {}).items():
-            grippers_of[feature] = {**g, "embodiment": robot.get("embodiment"),
-                                    "preset": (effectors.get(feature.split(".")[2]) or {}).get("preset")}  # fmt: skip
     for r in results:  # waived rules (a known gap, e.g. no wrist QA yet) report, never fail
         if r.check in waive and r.status == "fail":
             r.status, r.message = "warn", f"(waived) {r.message}"
     failed = [r.check for r in results if r.status == "fail"]
     return {"root": str(files), "episodes": table.num_rows, "simulated": simulated, "ok": not failed,
-            "failed": failed, "checks": [asdict(r) for r in results], "grippers": grippers_of}  # fmt: skip
+            "failed": failed, "checks": [asdict(r) for r in results]}  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> int:

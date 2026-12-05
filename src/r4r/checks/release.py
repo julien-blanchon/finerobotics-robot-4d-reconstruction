@@ -78,6 +78,8 @@ RAILED_FRAMES = 0.97  # an episode on its rails this share of its interior frame
 RAILED_SHARE = 0.5  # of the episodes that use the gripper
 POLARITY_GAP = 0.5  # share of episodes starting open: a root this far from its siblings' median
 
+FAILED_SHARE = 0.01  # failed episodes a root without r4r/valid may publish
+
 POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
 
 
@@ -284,18 +286,26 @@ def check_mount_drift(table: pa.Table) -> Result:
 
 
 def check_failed_valid(table: pa.Table, all_nan: set[int]) -> Result:
+    """With `r4r/valid`: failed episodes (r4r/error, a failed route, every r4r pose NaN) must
+    not read valid. Without it (ego roots): failed episodes over `FAILED_SHARE` of the root
+    (the no-blank-cameras rule; captaincook4d's HoloLens root)."""
+
     error = _column(table, "r4r/error")
     route = _column(table, "r4r/route")
-    valid = _valid(table)  # true, or not judged (ego roots have no r4r/valid): published as usable
     index = np.asarray(_column(table, "episode_index"))
     failed = np.array([e is not None or r in ("failed", "not_produced") for e, r in zip(error, route)])
     failed |= np.isin(index, sorted(all_nan))
-    bad = failed & valid
-    n = int(bad.sum())
-    return Result("failed_valid", "fail" if n else "ok",
-                  f"{n} episodes failed (r4r/error, failed route, or every r4r pose NaN) but r4r/valid true",
-                  n, table.num_rows, [int(i) for i in index[bad][:10]])  # fmt: skip
-
+    if "r4r/valid" in table.column_names:
+        bad = failed & _valid(table)
+        n = int(bad.sum())
+        return Result("failed_valid", "fail" if n else "ok",
+                      f"{n} episodes failed (r4r/error, failed route, or every r4r pose NaN) but not r4r/valid false",
+                      n, table.num_rows, [int(i) for i in index[bad][:10]])  # fmt: skip
+    n = int(failed.sum())
+    fail = n > FAILED_SHARE * table.num_rows
+    return Result("failed_valid", "fail" if fail else ("warn" if n else "ok"),
+                  f"{n} of {table.num_rows} episodes failed (no r4r/valid column; at most {FAILED_SHARE:.0%})",
+                  n, table.num_rows, [int(i) for i in index[failed][:10]])  # fmt: skip
 
 def check_intrinsics(table: pa.Table, info: dict, priors: dict | None) -> Result:
     cams = cameras(info)

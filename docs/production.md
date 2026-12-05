@@ -1381,6 +1381,24 @@ except the `crosshand` step of RealOmni and iUMI (the hands' relative placement 
   language-table labels, LingYu head fits, Kuavo offsets): the delivered episodes are all keyed;
   new episodes would need them ported.
 
+## Release checks (2026-12-05 audit)
+
+The audit of every published family (`/tmp/blanchon1/audit/2026-12-05/SUMMARY.md`) found bug
+classes that no check of the pipeline looked at. `r4r.checks.release` turns each into a rule on
+what a consumer reads (`meta/info.json`, `meta/robot.json` and its URDF, `meta/episodes` with its
+per-episode stats, a spread sample of data files, interior frames only); a root passes when no
+rule fails. The rules, thresholds and their results on the audit's roots and on good roots:
+`/tmp/blanchon1/fixes/qa-checks.md`.
+
+- **Where it runs:** `experiments/production/postcheck.py` (block `release`: on the downloaded
+  `meta/` and data files); by hand or for many roots in one HF CPU job,
+  `python jupiter/hf/release_check.py launch ROOTS.txt` (numpy + pyarrow, no bundle; reports in
+  the bucket under `qa-checks/<run>/out/`), or `python -m r4r.checks.release ORG/REPO --subpath
+  datasets/X`. The gripper polarity rule compares sibling roots (`release.cross_root` over the
+  reports of one robot and preset).
+- **Catalog:** `python jupiter/hf/catalog_drift.py` after every squash and every repin: dead or
+  off-main pins fail; unpinned rows, stale pins and `has_robot` rows without an r4r export warn.
+
 ## Gripper opening audit (2026-11-19)
 
 Every passing or close root with a calibrated wrist view, ~10 episodes × ~20 frames (closed, open,

@@ -1,7 +1,9 @@
 """Stera-10M: head-mounted iPhone Pro, ARKit pose, WiLoR hands (reports/g3.md).
 
-- Intrinsics: upstream per session `fpvlabs/stera-10m/<session>/calibrations/rgb_K.npy` at 1280×720,
-  `rgb_D.npy` empty (plumb_bob without coefficients); the delivered video is 512×288.
+- Intrinsics: upstream per session `fpvlabs/stera-10m/<session>/calibrations/rgb_K.npy`, at 1280×720
+  for most sessions but at 1920×1080 for some (5 sessions of 2026-05-06, e.g. session_data_20260506_131816:
+  fx 1375.6, cx 960.0, cy 542.2; audit 2026-12-05): the source size is read per session from the
+  principal point (`source_size`), for K and for WiLoR's `keypoints_rgb_px` alike; `rgb_D.npy` empty (plumb_bob without coefficients); the delivered video is 512×288.
 - Pose: `camera_pose.rotation_matrix` (row-major) and `translation_m`: the ARKit camera link
   (OpenGL axes, `R_optical_to_link = diag(1, −1, −1)`) to the ARKit world (y up, metric). Row-major
   camera→world is the reading whose optical axis looks down at the hands (−0.7 to −0.95 vertical
@@ -41,7 +43,8 @@ if TYPE_CHECKING:
     import pandas as pd
 
 UPSTREAM = "fpvlabs/stera-10m"
-SOURCE_SIZE = (1280, 720)
+SOURCE_SIZE = (1280, 720)  # most sessions; see source_size
+SOURCE_SIZES = ((1280, 720), (1920, 1080))
 TRACKING_NORMAL = 2
 COLUMNS = (
     "publisher.observation.camera_pose.rotation_matrix",
@@ -81,6 +84,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
     )
     assert distortion.size == 0 or not np.any(distortion), distortion
     assert np.allclose(optical_to_link, OPENGL_FROM_OPENCV), optical_to_link
+    size = source_size(k)
     lens = Lens(
         model="pinhole",
         fx=k[0, 0],
@@ -88,9 +92,9 @@ def load(root: Root, episode: int) -> EgoEpisode:
         cx=k[0, 2],
         cy=k[1, 2],
         coeffs=(0.0, 0.0, 0.0),
-        width=SOURCE_SIZE[0],
-        height=SOURCE_SIZE[1],
-    ).mapped(PixelMap.resize(*SOURCE_SIZE, width, height), width, height)
+        width=size[0],
+        height=size[1],
+    ).mapped(PixelMap.resize(*size, width, height), width, height)
 
     rotation = column(rows, "publisher.observation.camera_pose.rotation_matrix", 9).reshape(
         -1, 3, 3
@@ -114,7 +118,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         [column(rows, f"{prefix}.{s}.detector_confidence", 1)[:, 0] for s in ("left", "right")], 1
     )
     valid = hand_valid(flags, joints, present)
-    keypoints = _keypoints(rows, width, height)
+    keypoints = _keypoints(rows, width, height, size)
     refit = fit_translation(lens, joints, keypoints, valid)
     depth_ratio = refit[..., 0, 2][valid] / joints[..., 0, 2][valid]
     refit, scale = prior_scale(refit, valid)
@@ -137,6 +141,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "source_frame": "ARKit world y-up; camera link OpenGL, R_optical_to_link diag(1,-1,-1); rotation_matrix row-major camera→world",
             "head": "ego camera",
             "session": str(meta["source/session_id"]),
+            "source_size": list(size),
             "tracking_not_normal": float((state != TRACKING_NORMAL).mean()),
             "pose_dt_s": np.unique(np.round(np.diff(stamps), 3)).tolist()[:8],
             "hands_valid_flag_but_zero": float((flags & ~valid).mean()),
@@ -174,9 +179,21 @@ def prior_scale(joints: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.n
     return out, factors
 
 
-def _keypoints(rows: pd.DataFrame, width: int, height: int) -> np.ndarray:
-    """Publisher 2D keypoints [T, 2, 21, 2] in delivered pixels (WiLoR, at 1280×720)."""
-    m = PixelMap.resize(*SOURCE_SIZE, width, height)
+def source_size(k: np.ndarray) -> tuple[int, int]:
+    """The image size a session's `rgb_K` belongs to: the candidate whose centre is nearest the
+    principal point; refused unless cx/W and cy/H are both within 0.4-0.6."""
+    size = min(SOURCE_SIZES, key=lambda s: abs(k[0, 2] / s[0] - 0.5) + abs(k[1, 2] / s[1] - 0.5))
+    rx, ry = k[0, 2] / size[0], k[1, 2] / size[1]
+    assert 0.4 <= rx <= 0.6 and 0.4 <= ry <= 0.6, (k, size)
+    return size
+
+
+def _keypoints(
+    rows: pd.DataFrame, width: int, height: int, size: tuple[int, int] = SOURCE_SIZE
+) -> np.ndarray:
+    """Publisher 2D keypoints [T, 2, 21, 2] in delivered pixels (WiLoR, at the session's source
+    size: the same as its `rgb_K`)."""
+    m = PixelMap.resize(*size, width, height)
     uv = np.stack(
         [
             column(rows, f"publisher.observation.hand.{s}.keypoints_rgb_px", 42).reshape(-1, 21, 2)

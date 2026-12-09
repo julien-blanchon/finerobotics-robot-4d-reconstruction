@@ -45,7 +45,12 @@ SELF_K: dict[str, dict[str, tuple[float, float, float, float]]] = {
     "22310db8-mono-1080p": {"main": (200.826, 200.826, 257.332, 145.665)},
     "dc2746cb-mono-1080p": {"main": (199.714, 199.714, 256.953, 142.722)},
     "d0d4ed55-mono-1080p": {"main": (200.265, 200.265, 256.404, 141.727)},
-    "d0d4ed55-stereo-1200p": {"main": (196.300, 196.300, 253.222, 159.761)},
+    # d0d4ed55-stereo-1200p: hand fit + self-calibration refit (fix3 2026-12-05, user-approved; was 196.3), both
+    # eyes of the rectified pair (main_right was NaN before the 2026-12-03 fill)
+    "d0d4ed55-stereo-1200p": {
+        "main": (192.000, 192.000, 253.222, 159.761),
+        "main_right": (192.000, 192.000, 253.222, 159.761),
+    },
     "d0d4ed55-stereo-wrist-720p": {"main": (188.856, 188.856, 257.533, 141.515)},
 }
 # Vendors whose NaN hand masks still carry real hands (all-zero hands stay invalid)

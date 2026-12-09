@@ -119,6 +119,8 @@ class RigEpisode[T: IntVar, NQ: IntVar]:
     # Moving cameras whose mount turns within the episode: keyframes (timestep here, rotation
     # vector rad, link frame), `CameraStream.turns` at this rig's stride
     turns: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
+    # Moving cameras whose link pose shifts by an integer number of frames (`CameraStream.pose_shift`)
+    pose_shifts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

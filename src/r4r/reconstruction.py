@@ -141,10 +141,17 @@ def held_poses[T: IntVar](
     bodies = [robot.camera_body[robot.camera(n)] for n in names]
     mounts = held_mounts(robot, episode, names)
     poses = rearrange(world[:, bodies] @ mounts, "t c i j -> c t i j")
-    for c, name in enumerate(names):  # a mount turned within the episode (keyframes)
+    for c, name in enumerate(names):  # a mount turned or frame-shifted within the episode
+        link_world = world[:, bodies[c]]
+        shift = episode.pose_shifts.get(name, 0)
+        if shift:
+            idx = torch.arange(len(world), device=world.device).add(shift).clamp(0, len(world) - 1)
+            link_world = link_world[idx]
         if episode.turns.get(name):
             turn = torch.as_tensor(turn_matrices(episode.turns[name], len(world))).to(mounts)
-            poses[c] = world[:, bodies[c]] @ turn @ mounts[c]
+            poses[c] = link_world @ turn @ mounts[c]
+        elif shift:
+            poses[c] = link_world @ mounts[c]
     return poses
 
 

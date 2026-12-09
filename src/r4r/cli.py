@@ -467,6 +467,11 @@ def _prepare_rig(
                 for c in e.cameras
                 if c.name in names and c.turns
             },
+            {
+                c.name: c.pose_shift
+                for c in e.cameras
+                if c.name in names and c.pose_shift
+            },
         )
         for e, found, k in zip(loaded, keypoints, fitted, strict=True)
     ]
@@ -1566,6 +1571,9 @@ class Reconstruct:
         turned = {c.name: [list(k) for k in c.turns] for c in loaded.cameras if c.turns}
         if turned:  # frames at the dataset's rate (spec `r4r/camera/<cam>/link_turns`)
             replay["camera_turns"] = turned
+        shifted = {c.name: int(c.pose_shift) for c in loaded.cameras if c.pose_shift}
+        if shifted:  # frames at the dataset's rate (spec `r4r/camera/<cam>/pose_shift`)
+            replay["camera_pose_shifts"] = shifted
         summary["replay"] = replay
         return frame_table(layout, values), summary, layout.to_json()
 

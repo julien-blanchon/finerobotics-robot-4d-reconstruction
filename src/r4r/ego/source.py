@@ -1,0 +1,162 @@
+"""Read one episode of a LeRobot v3 root on the Hub: its episodes-table row, data rows and frames.
+
+Small reads only: the episodes table is located by its `episode_index` column, the data parquet is
+read through row-group filters, and frames are decoded from byte ranges of the shared mp4.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import av
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+from fsspec.implementations.local import LocalFileSystem
+from huggingface_hub import HfFileSystem
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import pandas as pd
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Root:
+    """A LeRobot v3 root inside a Hub dataset repo, pinned to a revision."""
+
+    repo: str
+    root: str
+    revision: str = "main"
+    # A local copy of the root's files at `revision` (the export's job-local mirror): read there
+    local: str | None = None
+
+    def path(self, relative: str) -> str:
+        """`hf://` path of a file in the root (or its path in the local copy)."""
+        if self.local is not None:
+            return f"{self.local}/{relative}"
+        return f"datasets/{self.repo}@{self.revision}/{self.root}/{relative}"
+
+    def fs(self) -> HfFileSystem | LocalFileSystem:
+        """The filesystem `path` lives on."""
+        return LocalFileSystem() if self.local is not None else filesystem()
+
+
+@functools.cache
+def filesystem() -> HfFileSystem:
+    return HfFileSystem()
+
+
+@functools.cache
+def info(root: Root) -> dict:
+    """The root's `meta/info.json`."""
+    with root.fs().open(root.path("meta/info.json")) as handle:
+        return json.load(handle)
+
+
+@functools.cache
+def _episode_files(root: Root) -> tuple[tuple[str, int, int], ...]:
+    """Each episodes-table file with its first and last `episode_index`."""
+    files = sorted(root.fs().glob(root.path("meta/episodes/chunk-*/file-*.parquet")))
+    spans = []
+    for name in files:
+        column = pq.read_table(name, columns=["episode_index"], filesystem=root.fs())[
+            "episode_index"
+        ]
+        spans.append((name, pc.min(column).as_py(), pc.max(column).as_py()))
+    return tuple(spans)
+
+
+def episode_count(root: Root) -> int:
+    """Episodes in the root."""
+    return int(info(root)["total_episodes"])
+
+
+@functools.cache
+def episode_meta(root: Root, episode: int) -> pd.Series:
+    """The episodes-table row of `episode`."""
+    for name, first, last in _episode_files(root):
+        if first <= episode <= last:
+            if root.local is not None:  # a local copy: the file (bar `stats/*`) read once per process
+                whole = _local_episodes(name)
+                table = whole.filter(pc.equal(whole["episode_index"], episode))
+            else:
+                table = pq.read_table(
+                    name, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+                )
+            return table.to_pandas().iloc[0]
+    message = f"episode {episode} not in {root}"
+    raise KeyError(message)
+
+
+def episode_rows(root: Root, episode: int, columns: Sequence[str] | None = None) -> pd.DataFrame:
+    """The data rows of `episode` (all columns, or `columns`), in frame order."""
+    meta = episode_meta(root, episode)
+    name = root.path(
+        f"data/chunk-{int(meta['data/chunk_index']):03d}/file-{int(meta['data/file_index']):03d}.parquet"
+    )
+    wanted = None if columns is None else sorted({"episode_index", "frame_index", *columns})
+    if root.local is not None:  # a local copy: the file read once per process, episodes sliced
+        whole, spans = _local_table(name, None if wanted is None else tuple(wanted))
+        start, stop = spans[episode]
+        table = whole.slice(start, stop - start)
+    else:
+        table = pq.read_table(
+            name, columns=wanted, filters=[("episode_index", "=", episode)], filesystem=root.fs()
+        )
+    return table.to_pandas().sort_values("frame_index").reset_index(drop=True)
+
+
+@functools.lru_cache(maxsize=2)
+def _local_episodes(path: str) -> pa.Table:
+    names = [n for n in pq.read_schema(path).names if not n.startswith("stats/")]
+    return pq.read_table(path, columns=names)
+
+
+@functools.lru_cache(maxsize=2)  # the adapter's columns of one file per process (egoverse aria OOM)
+def _local_table(path: str, columns: tuple[str, ...] | None) -> tuple[pa.Table, dict[int, tuple[int, int]]]:
+    table = pq.read_table(path, columns=None if columns is None else list(columns))
+    order = table["episode_index"].to_numpy()
+    cuts = np.flatnonzero(np.diff(order)) + 1
+    starts, stops = [0, *cuts.tolist()], [*cuts.tolist(), len(order)]
+    return table, {int(order[a]): (a, b) for a, b in zip(starts, stops, strict=True)}
+
+
+def column(rows: pd.DataFrame, name: str, width: int | None = None) -> np.ndarray:
+    """A list column as a float64 array [T, width] (or [T, ...] stacked as stored)."""
+    values = np.stack([np.asarray(v, np.float64).reshape(-1) for v in rows[name]])
+    return values if width is None else values.reshape(len(rows), width)
+
+
+def frames(root: Root, episode: int, key: str, indices: Sequence[int]) -> list[np.ndarray]:
+    """RGB frames (uint8 [H, W, 3]) of `episode` at frame `indices` of camera video `key`.
+
+    Frame `i` is the first decoded frame whose time reaches `from_timestamp + i / fps`.
+    """
+    meta = episode_meta(root, episode)
+    feature = f"observation.images.{key}"
+    fps = float(info(root)["fps"])
+    start = float(meta[f"videos/{feature}/from_timestamp"])
+    name = root.path(
+        info(root)["video_path"].format(
+            video_key=feature,
+            chunk_index=int(meta[f"videos/{feature}/chunk_index"]),
+            file_index=int(meta[f"videos/{feature}/file_index"]),
+        )
+    )
+    wanted = sorted(indices)
+    out: dict[int, np.ndarray] = {}
+    with root.fs().open(name, block_size=2**20) as handle, av.open(handle) as container:
+        stream = container.streams.video[0]
+        for index in wanted:
+            target = start + index / fps
+            container.seek(int(max(target - 1.0, 0.0) / stream.time_base), stream=stream)
+            for frame in container.decode(stream):
+                if frame.time is not None and frame.time >= target - 0.5 / fps:
+                    out[index] = frame.to_ndarray(format="rgb24")
+                    break
+    return [out[i] for i in indices]

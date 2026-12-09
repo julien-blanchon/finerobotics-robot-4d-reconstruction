@@ -74,6 +74,9 @@ class CameraStream[T: IntVar, H: IntVar, W: IntVar]:
     # A moving camera's mount turned within the episode: keyframes (frame at the dataset's
     # rate, rotation vector rad, link frame) on top of `pose` (`EpisodeRecord.turns`)
     turns: tuple[tuple[float, ...], ...] = ()
+    # Integer frame shift of a moving camera's link pose relative to the robot state
+    # (`EpisodeRecord.pose_shifts`; e.g. -1 when the camera viewport lags the robot by 1 tick)
+    pose_shift: int = 0
 
 
 @dataclass(frozen=True, slots=True)

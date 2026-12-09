@@ -1728,6 +1728,10 @@ class EpisodeRecord:
     # writes the episode not valid when the check is over the limit or did not measure it
     # (`r4r.merge.check_limits_fail`; e.g. a refitted arm-offsets head camera, `r4r.arm_offsets`)
     check_limits: dict[str, float] = field(default_factory=dict)
+    # Moving cameras whose rendered viewport lags/leads its link by an integer number of frames
+    # (`pose_shift` column on the camera's row, frames at the dataset's rate; e.g. -1 when a
+    # simulator renders a wrist camera one physics tick behind the robot articulation)
+    pose_shifts: dict[str, int] = field(default_factory=dict)
 
 
 def episode_table_path(root: Path) -> Path:
@@ -1815,7 +1819,34 @@ def load_episode_record(root: Path, episode: int) -> EpisodeRecord | None:
             for r in rows
             if r.get("camera") is not None and r.get("offset_check_px") is not None
         },
+        {
+            str(r["camera"]): int(r["pose_shift"])
+            for r in rows
+            if r.get("camera") is not None
+            and r.get("pose_shift") is not None
+            and int(r["pose_shift"]) != 0
+        },
     )
+
+
+def pose_shifted_cameras(root: Path) -> tuple[str, ...]:
+    """Cameras with a non-zero `pose_shift` in some episode of the root's episodes table:
+    their published `pose_shift` column exists in every episode."""
+
+    path = episode_table_path(root)
+    if not path.exists():
+        return ()
+    table, _ = _episode_table(path, path.stat().st_mtime_ns)
+    if "pose_shift" not in table.column_names:
+        return ()
+    found = {
+        c
+        for c, s in zip(
+            table["camera"].to_pylist(), table["pose_shift"].to_pylist(), strict=True
+        )
+        if s is not None and int(s) != 0
+    }
+    return tuple(sorted(found))
 
 
 def turned_cameras(root: Path) -> tuple[str, ...]:

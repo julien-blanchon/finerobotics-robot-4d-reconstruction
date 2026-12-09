@@ -341,6 +341,8 @@ def load_episode(
             # The episode's first row: JSON text, or x, y, z, qw, qx, qy, qz
             text = cast("list[str]", every[prior.pose.column])[0]
             stream = replace(stream, pose=recorded_pose(text, prior.pose))
+        if record is not None and name in record.pose_shifts:
+            stream = replace(stream, pose_shift=record.pose_shifts[name])
         cameras.append(stream)
     cameras = _world_cameras(cameras, every, priors, record, robot, root, feature)
     cameras = [_corrected(c) for c in cameras]

@@ -862,6 +862,13 @@
       "maxItems": 4
      }
     },
+    "^r4r/camera/[^/]+/pose_shift$": {
+     "description": "Integer frame shift applied to the camera's parent link pose relative to the episode's robot state (e.g. -1 when a simulator renders a wrist camera one tick behind the robot)",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "^r4r/ee/[^/]+/link_from_ee$": {
      "oneOf": [
       {

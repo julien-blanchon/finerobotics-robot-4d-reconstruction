@@ -524,9 +524,13 @@ def camera_matrix(
     turns = episode.get(f"r4r/camera/{cam}/link_turns")
     if link == WORLD:
         return np.broadcast_to(mount, (count, 4, 4)).copy()
+    link_pose = poses[link]
+    shift = int(_number(episode.get(f"r4r/camera/{cam}/pose_shift")))
+    if shift:
+        link_pose = link_pose[np.clip(np.arange(count) + shift, 0, count - 1)]
     if turns is not None and len(turns):  # a mount turned within the episode
-        return poses[link] @ turn_matrices(turns, count) @ mount
-    return poses[link] @ mount
+        return link_pose @ turn_matrices(turns, count) @ mount
+    return link_pose @ mount
 
 
 def episode_values(

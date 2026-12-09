@@ -842,7 +842,7 @@ def assemble(root: Path, reconstruction: Path, dest: Path) -> JsonObject:
         provenance["excluded"] = {
             "episodes": len(numbers.excluded),
             "frames": numbers.total_frames,
-            "rule": {k: rule.get(k) for k in ("column", "values", "notes")},
+            "rule": _excluded_rule(rule, numbers.excluded),
         }
         provenance["removed"] = _removed(root, dest, numbers, str(rule.get("notes") or ""))
         info["total_episodes"] = total
@@ -960,6 +960,20 @@ def _sidecars(root: Path, dest: Path, numbers: Renumbering) -> None:
         return  # nothing renumbered: the sidecars on main stay valid as they are
     written = sidecars.remap_tree(main, dest, old[order], new[order])
     (dest / sidecars.LIST).write_text(json.dumps(written) + "\n")
+
+
+def _excluded_rule(rule: dict, excluded: np.ndarray) -> dict:
+    """The priors' exclusion rule expressed in the published dataset's columns: a rule on
+    delivered `episode_index` (or an empty rule on a source view whose earlier export removed
+    episodes) names `r4r/source_episode_index` with the actually excluded delivered indices,
+    never published `episode_index` (which is renumbered and collides with kept episodes)."""
+
+    column = rule.get("column")
+    values = rule.get("values")
+    if column == "episode_index" or (column is None and len(excluded)):
+        column = "r4r/source_episode_index"
+        values = [int(e) for e in excluded]
+    return {"column": column, "values": values, "notes": rule.get("notes")}
 
 
 def _removed(root: Path, dest: Path, numbers: Renumbering, notes: str) -> JsonObject:

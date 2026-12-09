@@ -364,6 +364,22 @@ PRESETS: dict[str, EffectorPrior] = {
         ),
         closed=0.0016,
     ),
+    # Rethink Electric Parallel Gripper (Sawyer, robosuite `RethinkGripper` on
+    # `right_gripper_base`): TCP at `right_gripper_tip` (0.109 m along z, mid-way along the
+    # half-round tips); fingers slide along y (`r_gripper_l_finger_tip` on +y,
+    # `r_gripper_r_finger_tip` on -y), tip origins 0.0315 m apart at the closed joint limits
+    # (-0.0115 / +0.0115 m), stroke 0.0647 m to the open limits (+0.020833 / -0.020833 m)
+    "rethink_gripper": EffectorPrior(
+        type="parallel",
+        body="right_gripper_base$",
+        position=(0.0, 0.0, 0.109),
+        orientation=IDENTITY,
+        pads=(
+            RobotPoint("r_gripper_l_finger_tip$"),
+            RobotPoint("r_gripper_r_finger_tip$"),
+        ),
+        closed=0.0315,
+    ),
 }
 
 # Presets that share body names with another and apply only under this parent body

@@ -289,7 +289,25 @@ def info_after(info: dict, numbers: Numbers, found: pa.Table, delivered_total: i
     out["splits"] = {"train": f"0:{total}"}
     summary = removed.summary(found, float(info["fps"]), delivered_total)
     if "r4r" in out:
-        out["r4r"] = dict(out["r4r"]) | {"removed": summary}
+        r4r = dict(out["r4r"]) | {"removed": summary}
+        if isinstance(r4r.get("episodes"), dict):
+            r4r["episodes"] = dict(r4r["episodes"]) | {"exported": total}
+        if isinstance(r4r.get("excluded"), dict):
+            exc = dict(r4r["excluded"])
+            rule = exc.get("rule")
+            if isinstance(rule, dict) and rule.get("column") in (
+                "episode_index",
+                SOURCE_COLUMN,
+                None,
+            ):
+                exc["episodes"] = found.num_rows
+                exc["frames"] = sum(int(x) for x in found["length"].to_pylist())
+                exc["rule"] = dict(rule) | {
+                    "column": SOURCE_COLUMN,
+                    "values": [int(x) for x in found["source_episode_index"].to_pylist()],
+                }
+            r4r["excluded"] = exc
+        out["r4r"] = r4r
     else:
         out[EXTRA] = summary
     return out

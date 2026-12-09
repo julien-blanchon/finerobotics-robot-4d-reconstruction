@@ -391,7 +391,7 @@ def with_integrity(checks: dict[int, JsonObject], table_rows: list[dict]) -> Non
 def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
     """`_checks` from the check table's rows."""
 
-    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync
+    from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync, episode_video_black
 
     rows: dict[int, list[dict]] = {}
     for row in table_rows:
@@ -413,6 +413,7 @@ def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
             "sync_rho": value(rho),
             "sync_flagged": flagged,
             "frozen": episode_frozen(found),
+            "video_black": episode_video_black(found),
             "cameras": cameras,
         }
     return out
@@ -478,7 +479,7 @@ def valid(checks: JsonObject | None) -> bool | None:
 
     if checks is None:
         return None
-    if checks.get("sync_flagged") or checks.get("frozen"):
+    if checks.get("sync_flagged") or checks.get("frozen") or checks.get("video_black"):
         return False
     if (checks.get("integrity") or {}).get("severity") == "invalid":
         return False

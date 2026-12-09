@@ -37,6 +37,10 @@ KEY = "ego"
 UPSTREAM = "HubLabs/HubEgo-100K"
 # device_from_camera (columns: the camera's OpenCV axes in the phone's device frame)
 DEVICE_FROM_CAMERA = np.array([[0.0, -1, 0], [-1, 0, 0], [0, 0, -1]])
+# The same phone held in the other landscape orientation: the capture app writes upright video either
+# way (no rotation tag in the MP4, no orientation field in the MCAP meta), so the camera is turned by
+# 180° about its optical axis against the device (audit 2026-12-05: ~4-7 % of episodes, iOS and Android)
+DEVICE_FROM_CAMERA_FLIPPED = DEVICE_FROM_CAMERA @ np.diag([-1.0, -1.0, 1.0])
 GRAVITY_TOLERANCE_DEG = 2.0  # attitude vs recorded gravity: larger median -> orientation NaN
 MAX_GAP_S = 0.05  # a frame without a motion sample this close: NaN
 # lens verdict: reports/lens-audit.json + the stabilisation check (2026-12-02). No capture-stabilisation
@@ -117,14 +121,22 @@ def attitude(meta, capture: np.ndarray, gyro: np.ndarray, root: Root, episode: i
     mid, half = length // 2, int(WINDOW_S * 15)
     first, last = max(1, mid - half), min(length - 2, mid + half)  # inner frames only
     lag = {"lag": None}
+    landscape = {"flipped": None, "corr": None, "pairs": 0}
     if last - first > 60:
         images = frame_window(root, episode, KEY, first, last)
         gyro_camera = gyro @ DEVICE_FROM_CAMERA  # rows: (D^T w)^T
         lag = imu.video_lag(images, lens, imu.gyro_roll(gyro_camera, capture))
+        shift = 0 if lag["lag"] is None else round(lag["lag"])
+        landscape = imu.landscape_check(images, lens, imu.gyro_rotation(gyro_camera, capture), shift)
     lag_s = 0.0 if lag["lag"] is None else lag["lag"] / 30.0
     record |= {"lag_s": lag_s, "lag_fit": lag, **({"lag_flag": "not measured: lag 0 applied"} if lag["lag"] is None else {})}
+    device_from_camera = DEVICE_FROM_CAMERA_FLIPPED if landscape["flipped"] else DEVICE_FROM_CAMERA
+    record |= {"landscape": {None: "unverified (as mounted assumed)", False: "as mounted", True: "flipped"}[landscape["flipped"]],
+               "landscape_check": landscape | {"method": "image pitch/yaw rotation (tracked features) vs the gyro mapped to the camera, same pairs as the lag fit"}}  # fmt: skip
+    if landscape["flipped"]:
+        record["camera_from_imu"] = "fixed, phone in the other landscape orientation: x_cam = y_dev, y_cam = x_dev, z_cam = -z_dev"
     index, near = imu.nearest(t, capture + lag_s, MAX_GAP_S)
-    world_from_camera = world_from_device[index] @ DEVICE_FROM_CAMERA
+    world_from_camera = world_from_device[index] @ device_from_camera
     world_from_camera[~near] = np.nan
     return world_from_camera, record
 

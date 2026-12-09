@@ -225,10 +225,11 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
     from r4r.rago.robot import HINGE, compile_model
 
     assets = assets or Assets()  # shared by the descriptions of one dataset
+    model = compile_model(source)
     if source.suffix.lower() == ".urdf":
         visuals = _urdf_visuals(source, assets)
     else:
-        visuals = _mjcf_visuals(compile_model(source), source.parent, assets)
+        visuals = _mjcf_visuals(model, source.parent, assets)
     chain = {j for joints in bases.values() for j in joints}
     held = {robot.joint_body[i] for i, j in enumerate(robot.joint_names) if j in chain}
     dropped = {b for b in held if robot.body_names[b] not in bases}
@@ -278,6 +279,7 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
         for k, i in enumerate(joints):
             last = k == len(joints) - 1
             axis, anchor, reference = axes[i], anchors[i], float(references[i])
+            jname = robot.joint_names[i]
             limit = robot.joint_limits[i] if i < len(robot.joint_limits) else None
             if robot.joint_kind[i] == HINGE:
                 pose = start @ _translation(anchor) @ _axis_angle(axis, -reference)
@@ -288,10 +290,10 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
                 after = np.eye(4)
                 kind = "prismatic"
             direct = last and np.allclose(after, np.eye(4), atol=0, rtol=0)
-            child = body if direct else f"{body}__{robot.joint_names[i]}"
+            child = body if direct else f"{body}__{jname}"
             if not direct:
                 link(child)
-            element = joint(kind, robot.joint_names[i], parent, child, pose)
+            element = joint(kind, jname, parent, child, pose)
             ET.SubElement(element, "axis", xyz=" ".join(repr(float(v)) for v in axis))
             if kind == "revolute" and limit is not None:
                 ET.SubElement(

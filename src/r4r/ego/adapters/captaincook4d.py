@@ -15,12 +15,21 @@ Upstream (CaptainCook4D downloader `metadata/download_links.json`, pinned by the
 - The pickles name `hl2ss.unpack_si`; they are read with a restricted unpickler (numpy arrays,
   bytearrays, and a stub for that class only). A file is either one pickled dict or a stream of
   pickled `(timestamp, value)` records (both occur).
-- Intrinsics: not published (the PV frame zips hold only JPEGs). `PV_LENS` is a self-calibration
-  from these hands against MediaPipe on the sample episodes (see `PV_LENS_NOTE`).
+- Intrinsics: not published (the PV frame zips hold only JPEGs). `PV_LENS`: focal from these hands
+  against MediaPipe on the sample episodes, principal point HoloAssist's (see `PV_LENS_NOTE`).
 
 Time: against MediaPipe the hands fit best 1 or 2 frames later (+1/+2, gaining ~1 px, changing
 between episodes): not a stable lag, so none is applied; flagged in the hand feature info
 (`HAND_QA`).
+
+Tracking jumps: a step between consecutive frames over `JUMP_M` (3 m/s at 30 fps) or `JUMP_DEG`
+(750°/s) is a HoloLens relocalisation or a tracking fault, not head motion (the clean episodes stay
+under 0.06 m and 12° per frame): the frames within `JUMP_PAD` of each such step are NaN (the
+trajectory is split there, never interpolated). Most recordings have none; episode 5 jumps all
+along (77 steps).
+
+Episode frame: origin at the head (spec); upstream has no floor (no spatial mesh in the
+downloader; AHAT depth reaches ~1 m), so no floor-referenced origin.
 
 GoPro roots (gopro_360p, gopro_4k) have no pose, hands or calibration anywhere: not handled here.
 Recordings without `is_spatial_enabled` (about 40 of 335) have no hands; without pv_pose, no pose.
@@ -39,7 +48,7 @@ from pathlib import Path
 import numpy as np
 
 from r4r.ego.episode import Camera, EgoEpisode
-from r4r.ego.frames import OPENGL_FROM_OPENCV, apply, invert, transform
+from r4r.ego.frames import OPENGL_FROM_OPENCV, apply, invert, matrix_to_rotvec, transform
 from r4r.ego.hands import hand_valid, none, to_openpose, unify
 from r4r.ego.lens import Lens
 from r4r.ego.source import Root, episode_meta, info
@@ -53,24 +62,40 @@ CACHE = (
 LEFT, RIGHT = 4, 8
 HAND_OFFSETS = (61, 997)  # byte offsets of the left and right hand blocks in the si payload
 JOINT_FLOATS = 9
+JUMP_M = 0.10  # per frame (30 fps)
+JUMP_DEG = 25.0  # per frame
+JUMP_PAD = 3  # frames NaN on each side of a jump
 HAND_QA = {
     "lag": "flagged, not applied: best +1/+2 frames vs MediaPipe, unstable across episodes",
     "reprojection_px_512": [14, 26],
 }
-# HL2 PV at 512×288 (self-calibrated, see the module docstring); HoloAssist's recorded HL2 PV K
-# at the same delivered size is 389.4/389.9/254.5/135.7.
+# HL2 PV at 512×288: the focal is the hand self-calibration (HL2 hands, from the head-tracking
+# cameras, against MediaPipe; square pixels, 380–386 on 5 recordings), 2–3 % shorter than
+# HoloAssist's recorded HL2 PV K (389.4/389.9/254.5/135.7), whose principal point is kept.
+# CaptainCook4D's own per-device hl2ss PV calibration is referenced by their loader, not published.
 PV_LENS = Lens(
     model="pinhole",
-    fx=389.4,
-    fy=389.9,
+    fx=383.0,
+    fy=383.0,
     cx=254.5,
     cy=135.7,
     coeffs=(0.0, 0.0, 0.0),
     width=512,
     height=288,
 )
-PV_LENS_SOURCE = "spec"
-PV_LENS_NOTE = "HoloAssist's recorded HL2 PV K at 512×288 (same device and PV mode aspect)"
+PV_LENS_SOURCE = "self"
+PV_LENS_NOTE = "focal: HL2 hands vs MediaPipe self-fit (380-386, square); principal point: HoloAssist's HL2 PV K"
+PV_VERDICT = {
+    "verification": "plausible",
+    "verification_methods": ["hand_self_calibration", "cross_dataset_same_device", "plumb_line_scan"],
+    "error_px": 6.0,
+    "references": [
+        "https://learn.microsoft.com/en-us/windows/mixed-reality/develop/advanced-concepts/locatable-camera-overview",
+        "https://github.com/CaptainCook4D/datacollection/blob/main/backend/app/post_processing/sequence_loader.py",
+        "r4r lens audit 2026-12-02 (docs/ego-spec.md, Reliable values for every dataset)",
+    ],
+    "self_calibration": {"focal_px": [380, 386], "episodes": 5, "principal_point": "HoloAssist HL2 PV K"},
+}
 
 
 class _Stub:
@@ -147,6 +172,20 @@ def spatial_hands(packets: dict, length: int) -> tuple[np.ndarray, np.ndarray]:
     return joints, flags
 
 
+def jumps(world_from_head: np.ndarray) -> np.ndarray:
+    """Frames [T] bool within `JUMP_PAD` of a step over `JUMP_M` or `JUMP_DEG` between consecutive frames."""
+    t = len(world_from_head)
+    rotation = np.nan_to_num(world_from_head[:, :3, :3])
+    step = np.linalg.norm(np.diff(world_from_head[:, :3, 3], axis=0), axis=1)
+    turn = np.degrees(
+        np.linalg.norm(matrix_to_rotvec(np.swapaxes(rotation[:-1], 1, 2) @ rotation[1:]), axis=1)
+    )
+    bad = np.zeros(t, bool)
+    for i in np.flatnonzero((step > JUMP_M) | (turn > JUMP_DEG)):  # NaN comparisons are False
+        bad[max(i + 1 - JUMP_PAD, 0) : i + 1 + JUMP_PAD] = True
+    return bad
+
+
 def load(root: Root, episode: int) -> EgoEpisode:
     """The canonical episode of the CaptainCook4D HoloLens root."""
     meta = episode_meta(root, episode)
@@ -167,6 +206,9 @@ def load(root: Root, episode: int) -> EgoEpisode:
         world_from_head = world_from_source @ transform(OPENGL_FROM_OPENCV, np.zeros(3))
         lost = ~np.isfinite(world_from_head).all((-1, -2)) | (np.abs(rows).sum((-1, -2)) == 0)
         world_from_head[lost] = np.nan
+        jumped = jumps(world_from_head)
+        world_from_head[jumped] = np.nan
+        notes["pose_jump_frames"] = int(jumped.sum())
         stamps = np.array([poses[i][0] for i in range(t)], np.float64)
         notes["pose_dt_ms"] = float(np.median(np.diff(stamps)) / 1e4)
         notes["pose_lost"] = float(lost.mean())
@@ -194,7 +236,15 @@ def load(root: Root, episode: int) -> EgoEpisode:
         world_up=np.array([0.0, 1.0, 0.0]),
         gravity_aligned=True,
         metric=True,
-        cameras=(Camera(key=KEY, lens=PV_LENS, source=PV_LENS_SOURCE, head_from_camera=np.eye(4)),),
+        cameras=(
+            Camera(
+                key=KEY,
+                lens=PV_LENS,
+                source=PV_LENS_SOURCE,
+                head_from_camera=np.eye(4),
+                calibration_info=PV_VERDICT,
+            ),
+        ),
         hands=hands,
         hand_source="upstream:hl2ss spatial input, OpenXR 26 world joints (sync)",
         hand_qa=HAND_QA,

@@ -62,8 +62,10 @@ CENTRE = (0.35, 0.65)  # principal point / image size
 STEREO_ASPECT = 2.4  # width / height from which a video is two side-by-side eyes
 FOCAL_RATIO = 1.25  # fx / median(fx) outside [1/r, r]: a K at another resolution
 FOCAL_SHARE = 0.001  # episodes with an off focal: at most this share (and fewer than 3)
+MIN_HFOV = 25.0  # pinhole lower bound for multi-device ego roots (catches unrescaled placeholder K)
 MAX_HFOV = 140.0  # pinhole
 FROZEN_M, FROZEN_Q = 2e-4, 2e-5  # translation range (m), quaternion component range
+SIM_FROZEN_M, SIM_FROZEN_Q = 1e-6, 1e-6  # sim: bit-exact frozen vs parked active joint (10-30 um jitter)
 MIN_FROZEN = 60  # frames an episode needs for the frozen rule
 MOVING_M = 0.05  # "the other pose moves": translation range over the episode (m)
 BY_DESIGN = 0.1  # a pose frozen in more than this share of episodes is so by design (an idle arm of a one-arm task)
@@ -248,21 +250,57 @@ def _quat_angle(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.degrees(2 * np.arccos(np.clip(dot, -1, 1)))
 
 
-def check_mount_drift(table: pa.Table) -> Result:
+def _declared_mounts(priors: dict | None, cam: str, link: str) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Declared calibrated (position, quat_xyzw) mounts for (cam, link) across priors base + stations."""
+
+    if not priors:
+        return []
+    base_cam = (priors.get("cameras") or {}).get(cam) or {}
+    base_link = base_cam.get("link") or ""
+    blocks = []
+    if base_cam.get("position") is not None and base_cam.get("orientation") is not None and base_link in ("", link):
+        blocks.append(base_cam)
+    for st in (priors.get("stations") or {}).values():
+        scam = (st.get("cameras") or {}).get(cam) or {}
+        slink = scam.get("link") or base_link
+        if scam.get("position") is not None and scam.get("orientation") is not None and slink in ("", link):
+            blocks.append(scam)
+    out = []
+    for b in blocks:
+        pos = np.asarray(b["position"], float)
+        w, x, y, z = (float(v) for v in b["orientation"])  # priors store wxyz; link_from_camera is xyzw
+        q = np.array([x, y, z, w], float)
+        n = float(np.linalg.norm(q))
+        if np.isfinite(pos).all() and n > 0:
+            out.append((pos, q / n))
+    return out
+
+
+def check_mount_drift(table: pa.Table, *, robot: dict | None = None, info: dict | None = None,
+                      priors: dict | None = None) -> Result:  # fmt: skip
+    if robot is not None and not robot:
+        return Result("mount_drift", "skip", "no robot.json (ego headset)")
     names = [c for c in qa_cameras(table) if f"r4r/camera/{c}/link_from_camera" in table.column_names]
     groups = np.array([g or "" for g in _column(table, "r4r/group")], dtype=object)
     valid = _valid(table)
     index = np.asarray(_column(table, "episode_index"))
     bad_any = np.zeros(table.num_rows, bool)
     detail = {}
+    features = (info or {}).get("features") or {}
     for cam in names:
         links = np.array([x or "" for x in _column(table, f"r4r/camera/{cam}/link")], dtype=object)
+        sources = np.array([x or "" for x in _column(table, f"r4r/camera/{cam}/source")], dtype=object)
+        vinfo = (features.get(f"observation.images.{cam}") or {}).get("info") or {}
         values = np.array([v if v is not None and len(v) == 7 else [np.nan] * 7
                            for v in _column(table, f"r4r/camera/{cam}/link_from_camera")], float)  # fmt: skip
         for group in np.unique(groups):
             for link in np.unique(links):
                 take = (groups == group) & (links == link) & np.isfinite(values).all(1)
                 if link in ("", "world") or take.sum() < 20:
+                    continue
+                # Wearable UMI VR headset (floating human head with per-episode recorded extrinsics)
+                if (link == "head" and vinfo.get("camera.role") == "head" and vinfo.get("camera.view") == "ego"
+                        and float(np.mean(sources[take] == "recorded")) > 0.5):
                     continue
                 pose = values[take]
                 centre = np.median(pose[:, :3], axis=0)
@@ -272,9 +310,12 @@ def check_mount_drift(table: pa.Table) -> Result:
                 ref = np.linalg.eigh(q.T @ q)[1][:, -1]
                 q = q * np.where((q @ ref) < 0, -1.0, 1.0)[:, None]
                 mean_q = np.median(q, axis=0)
-                far = (np.linalg.norm(pose[:, :3] - centre, axis=1) * 1e3 > MOUNT_MM) | (
-                    _quat_angle(q, mean_q[None]) > MOUNT_DEG
-                )
+                refs = [(centre, mean_q), *_declared_mounts(priors, cam, link)]
+                far = np.ones(len(pose), bool)
+                for r_pos, r_q in refs:
+                    far &= (np.linalg.norm(pose[:, :3] - r_pos, axis=1) * 1e3 > MOUNT_MM) | (
+                        _quat_angle(q, r_q[None]) > MOUNT_DEG
+                    )
                 where = np.flatnonzero(take)[far]
                 bad_any[where] = True
                 key = f"{cam}@{link}" + (f"[{group}]" if group else "")
@@ -311,11 +352,12 @@ def check_failed_valid(table: pa.Table, all_nan: set[int]) -> Result:
                   f"{n} of {table.num_rows} episodes failed (no r4r/valid column; at most {FAILED_SHARE:.0%})",
                   n, table.num_rows, [int(i) for i in index[failed][:10]])  # fmt: skip
 
-def check_intrinsics(table: pa.Table, info: dict, priors: dict | None) -> Result:
+def check_intrinsics(table: pa.Table, info: dict, priors: dict | None, *, simulated: bool = False) -> Result:
     cams = cameras(info)
     index = np.asarray(_column(table, "episode_index"))
     problems: dict[str, list[int]] = {}
     detail: dict[str, dict] = {}
+    multi_device_cams: set[str] = set()
     lint = []
     for cam, (width, height, lens) in cams.items():
         lo, hi = (f"stats/observation.camera.{cam}.intrinsics/{s}" for s in ("min", "max"))
@@ -335,11 +377,16 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None) -> Result
         off_centre = ok & ((u < CENTRE[0]) | (u > CENTRE[1]) | (v < CENTRE[0]) | (v > CENTRE[1]))
         median = np.median(fx[ok])
         ratio = fx / median
-        off_focal = ok & ((ratio > FOCAL_RATIO) | (ratio < 1 / FOCAL_RATIO))
+        vinfo = (info["features"].get(f"observation.images.{cam}") or {}).get("info") or {}
+        cal = vinfo.get("camera.calibration") or {}
+        multi_device = bool(cal.get("params_per_episode"))
+        if multi_device:
+            multi_device_cams.add(cam)
+        off_focal = np.zeros_like(ok) if multi_device else (ok & ((ratio > FOCAL_RATIO) | (ratio < 1 / FOCAL_RATIO)))
         hfov = np.degrees(2 * np.arctan(half / (2 * np.where(ok, fx, np.nan))))
-        wide = ok & (hfov > MAX_HFOV) if lens == "pinhole" else np.zeros_like(ok)
+        bad_hfov = ok & ((hfov > MAX_HFOV) | (multi_device & (hfov < MIN_HFOV))) if lens == "pinhole" else np.zeros_like(ok)
         varies = ok & (np.abs(k_hi - k_lo).max(1) > 0.5)
-        for name, mask in (("principal", off_centre), ("focal", off_focal), ("hfov", wide), ("varies", varies)):
+        for name, mask in (("principal", off_centre), ("focal", off_focal), ("hfov", bad_hfov), ("varies", varies)):
             if mask.any():
                 problems[f"{cam}:{name}"] = [int(i) for i in index[mask]]
         detail[cam] = {"size": [width, height], "fx_median": round(float(median), 2),
@@ -358,9 +405,13 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None) -> Result
     total = int(table.num_rows)
     fails = []
     for key, eps in problems.items():
-        kind = key.split(":")[1]
-        # a wide pinhole alone is no error (molmobot's simulated GoPro: 156 deg); with an off focal it fails
-        if kind == "principal" or (kind == "focal" and (len(eps) >= 3 or len(eps) > FOCAL_SHARE * total)):
+        cam_name, kind = key.split(":", 1)
+        many = len(eps) >= 3 or len(eps) > FOCAL_SHARE * total
+        # a wide pinhole alone is no error in sim (molmobot's simulated GoPro: 156 deg); on multi-device
+        # ego roots (params_per_episode), out-of-range pinhole HFOV (> 140 deg / < 25 deg) fails (openaoe HONOR)
+        if kind == "principal" or (kind == "focal" and many) or (
+            kind == "hfov" and cam_name in multi_device_cams and not simulated and many
+        ):
             fails.append(key)
     message = "; ".join([f"{k}: {len(v)} episodes" for k, v in problems.items()] + lint) or "K plausible"
     # the priors lint warns: a focal already given at the video's size reads the same (dexbench)
@@ -388,10 +439,11 @@ def _urdf_limits(text: str) -> dict[str, tuple[float, float]]:
 STROKES = {"franka_hand": 0.080, "robotiq_2f85": 0.085, "omnipicker": 0.129, "omnipicker_g2": 0.129}
 
 
-def strokes(files, robot: dict, checkout: Path | None = None) -> dict[str, float]:
+def strokes(files, robot: dict, checkout: Path | None = None, priors: dict | None = None) -> dict[str, float]:
     """Per parallel effector, its largest opening with the finger joints at their limits in the
     source description (`priors/descriptions/<embodiment>/<source_description>` of the
-    checkout: the published URDF's limits are opened to +-1000), else its preset's `STROKES`."""
+    checkout: the published URDF's limits are opened to +-1000), else its preset's `STROKES`
+    (overridden by an explicit `priors.ee.<arm>.stroke_m` when a variant's stroke differs)."""
 
     out = {}
     for desc in [robot, *[rp.description(robot, g) for g in robot.get("groups") or {}]]:
@@ -441,6 +493,9 @@ def strokes(files, robot: dict, checkout: Path | None = None) -> dict[str, float
                     best = max(best, float(rp._opening(eff, poses, eff["link"])[0]))
             if 0 < best < 0.5:  # metres; anything wider is not a gripper's stroke
                 out[name] = best
+    for name, eff in ((priors or {}).get("ee") or {}).items():
+        if eff.get("stroke_m") is not None:
+            out[name] = float(eff["stroke_m"])
     return out
 
 
@@ -470,7 +525,7 @@ def pose_spans(table: pa.Table, info: dict) -> dict[str, tuple[np.ndarray, np.nd
     return out
 
 
-def check_frozen(table: pa.Table, spans: dict) -> Result:
+def check_frozen(table: pa.Table, spans: dict, *, simulated: bool = False) -> Result:
     """A pose constant over the whole episode while another pose of the episode moves (> 5 cm),
     in an episode published valid; a pose constant in most episodes is so by design (a static
     camera, a fixed base). On ego / single-pose roots (where `ee.*.pose` are absent or all NaN
@@ -484,19 +539,28 @@ def check_frozen(table: pa.Table, spans: dict) -> Result:
     frozen_any = np.zeros(table.num_rows, bool)
     moving_any = np.zeros(table.num_rows, bool)
     detail = {}
-    for c, (trans, quat, _) in spans.items():
+    fm, fq = (SIM_FROZEN_M, SIM_FROZEN_Q) if simulated else (FROZEN_M, FROZEN_Q)
+    fixed_sim_base = False
+    if simulated and "observation.base.pose" in spans:
+        b_tr, b_qr, b_cnt = spans["observation.base.pose"]
+        b_fin = np.isfinite(b_tr) & np.isfinite(b_qr)
+        b_en = np.isnan(b_cnt) | (b_cnt >= MIN_FROZEN)
+        fixed_sim_base = float((b_fin & b_en & (b_tr < fm) & (b_qr < fq)).sum() / max(b_fin.sum(), 1)) > BY_DESIGN
+    for c, (trans, quat, cnt) in spans.items():
         finite = np.isfinite(trans) & np.isfinite(quat)
-        frozen = finite & (trans < FROZEN_M) & (quat < FROZEN_Q)
+        enough = np.isnan(cnt) | (cnt >= MIN_FROZEN)  # sparse detections (e.g. 1 frame) trivially have min == max
+        frozen = finite & enough & (trans < fm) & (quat < fq)
         share = float(frozen.sum() / max(finite.sum(), 1))
         detail[c] = {"frozen": int(frozen.sum()), "share": round(share, 4)}
-        if share <= BY_DESIGN:
+        # In simulation with a fixed base (e.g. DexEngine), a stationary virtual camera is not frozen SLAM
+        if share <= BY_DESIGN and not (fixed_sim_base and c.startswith("observation.camera.")):
             frozen_any |= frozen
         moving_any |= finite & (trans > MOVING_M)
     base_frozen = np.zeros(table.num_rows, bool)
     if "observation.base.pose" in spans:
         b_trans, b_quat, b_cnt = spans["observation.base.pose"]
         b_finite = np.isfinite(b_trans) & np.isfinite(b_quat)
-        b_const = b_finite & (b_trans < FROZEN_M) & (b_quat < FROZEN_Q)
+        b_const = b_finite & (b_trans < fm) & (b_quat < fq)
         enough = np.isnan(b_cnt) | (b_cnt >= MIN_FROZEN)
         if "r4r/base/tracked_fraction" in table.column_names:
             tracked = _floats(table, "r4r/base/tracked_fraction") > 0
@@ -630,7 +694,7 @@ def scan_data(files, info: dict, paths: list[str], movers: list[str], grippers: 
         poses = {c: _matrix(table[c], 7) for c in movers if c in table.column_names}
         opens = {c: _matrix(table[c], 1)[:, 0] for c in grippers if c in table.column_names}
         for ep, rows in _segments(episode, frame):
-            row: dict = {"jump": [], "grip": {}}
+            row: dict = {"jump": [], "grip": {}, "file": path}
             for c, values in poses.items():
                 v = values[rows]
                 fin = np.isfinite(v).all(1)
@@ -687,15 +751,25 @@ def check_data(scan: dict, valid_of: dict[int, bool], strokes_m: dict[str, float
         railed = [e for e, r in used
                   if np.mean((r[4] - r[1] < RAIL_M) | (r[2] - r[4] < RAIL_M)) >= RAILED_FRAMES
                   and r[1] < RAIL_M and r[2] > 0.5 * scale]  # fmt: skip
+        railed_set = set(railed)
+        by_file: dict[str, list[int]] = {}
+        for e, _ in used:
+            by_file.setdefault(str(scan[e].get("file") or ""), []).append(e)
+        railed_files = sum(
+            1 for eps_f in by_file.values() if sum(e in railed_set for e in eps_f) > RAILED_SHARE * len(eps_f)
+        )
         start_open = float(np.mean([r[3] > 0.5 * scale for _, r in rows]))
         frames = np.concatenate([r[4] for _, r in rows])
         low, high = float(frames.min()), float(frames.max())
         at_closed = float(np.mean(frames - low < 2e-3))
         at_open = float(np.mean(high - frames < 2e-3))
         detail[c] = {"episodes": len(rows), "stroke_m": stroke, "max_m": round(top, 4), "used": len(used),
-                     "railed": len(railed), "start_open": round(start_open, 3),
+                     "railed": len(railed), "railed_files": railed_files, "used_files": len(by_file),
+                     "start_open": round(start_open, 3),
                      "at_closed_rail": round(at_closed, 3), "at_open_rail": round(at_open, 3)}  # fmt: skip
-        if len(used) >= 5 and len(railed) > RAILED_SHARE * len(used):
+        # With >= 2 sampled files, require >= 2 files predominantly railed so one dense pushing-task file
+        # cannot outweigh 7 continuous files (interndata-a1:arx-lift-2 file-000 vs files 365..400).
+        if len(used) >= 5 and len(railed) > RAILED_SHARE * len(used) and (len(by_file) < 2 or railed_files >= 2):
             railed_bad.append(c)
     have = bool(detail)
     out.append(Result("gripper_railed", "fail" if railed_bad else ("ok" if have else "skip"),
@@ -722,10 +796,12 @@ def run(root: str, subpath: str | None = None, revision: str | None = None, prio
     sim = _column(table, "source/is_simulation")
     simulated = bool(sim) and float(np.mean([bool(s) for s in sim])) > 0.5
     spans = pose_spans(table, info)
-    strokes_m = strokes(files, robot, checkout) if robot else {}
-    results = [check_coverage(table, simulated), check_over_bar(table), check_mount_drift(table),
-               check_failed_valid(table, all_nan_episodes(table, spans)), check_intrinsics(table, info, priors),
-               check_frozen(table, spans), check_stroke(table, info, strokes_m),
+    strokes_m = strokes(files, robot, checkout, priors) if robot else {}
+    results = [check_coverage(table, simulated), check_over_bar(table),
+               check_mount_drift(table, robot=robot, info=info, priors=priors),
+               check_failed_valid(table, all_nan_episodes(table, spans)),
+               check_intrinsics(table, info, priors, simulated=simulated),
+               check_frozen(table, spans, simulated=simulated), check_stroke(table, info, strokes_m),
                check_gripper_view(info, robot, table)]  # fmt: skip
     movers = [c for c in pose_features(info) if c != "observation.base.pose"]
     grippers = [k for k in info["features"] if re.match(r"observation\.ee\.[^.]+\.gripper$", k)]

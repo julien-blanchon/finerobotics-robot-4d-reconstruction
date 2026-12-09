@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from r4r.ego.adapters.egoverse import frozen_head_track
 from r4r.ego.episode import Camera, EgoEpisode
-from r4r.ego.frames import OPENGL_FROM_OPENCV, transform
+from r4r.ego.frames import OPENGL_FROM_OPENCV, matrix_to_quat, transform
 from r4r.ego.hands import fit_translation, hand_valid, to_openpose, unify
 from r4r.ego.lens import Lens, PixelMap
 from r4r.ego.source import Root, column, episode_meta, episode_rows, filesystem, info
@@ -103,6 +104,14 @@ def load(root: Root, episode: int) -> EgoEpisode:
     world_from_head = transform(rotation, translation) @ transform(optical_to_link, np.zeros(3))
     state = rows["publisher.observation.camera_tracking.state"].to_numpy()
     world_from_head[state != TRACKING_NORMAL] = np.nan
+    ok_head = np.isfinite(world_from_head).all((-1, -2))
+    pose7 = np.full((len(world_from_head), 7), np.nan)
+    if ok_head.any():
+        pose7[ok_head, :3] = world_from_head[ok_head, :3, 3]
+        pose7[ok_head, 3:] = matrix_to_quat(world_from_head[ok_head, :3, :3])
+    frozen_reason = frozen_head_track(pose7, ok_head)
+    if frozen_reason is not None:
+        world_from_head[:] = np.nan
 
     prefix = "publisher.observation.hand"
     joints = np.stack(
@@ -149,6 +158,11 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "hand_depth_ratio_refit": np.percentile(depth_ratio, [10, 50, 90]).tolist()
             if len(depth_ratio)
             else None,
+            **(
+                {"pose": f"none: {frozen_reason}", "frozen_slam": True}
+                if frozen_reason is not None
+                else {}
+            ),
         },
     )
 

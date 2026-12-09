@@ -564,6 +564,7 @@ class EffectorPrior:
     closed: float | None = None
     fingertips: dict[str, RobotPoint] | None = None
     actuation: ActuationColumn | None = None
+    stroke_m: float | None = None  # optional override when a sim/variant jaw travel differs from a shared URDF
 
 
 @dataclass(frozen=True, slots=True)
@@ -1433,6 +1434,7 @@ def _effectors(raw: Mapping[str, JsonObject], where: str) -> dict[str, EffectorP
             actuation=None
             if actuation is None
             else ActuationColumn(actuation["feature"], int(actuation.get("index", 0))),
+            stroke_m=None if e.get("stroke_m") is None else float(e["stroke_m"]),
         )
     return out
 

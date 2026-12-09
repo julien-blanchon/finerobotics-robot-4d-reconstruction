@@ -278,10 +278,11 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
         for k, i in enumerate(joints):
             last = k == len(joints) - 1
             axis, anchor, reference = axes[i], anchors[i], float(references[i])
+            limit = robot.joint_limits[i] if i < len(robot.joint_limits) else None
             if robot.joint_kind[i] == HINGE:
                 pose = start @ _translation(anchor) @ _axis_angle(axis, -reference)
                 after = _translation(-anchor)
-                kind = "continuous"
+                kind = "revolute" if limit is not None else "continuous"
             else:
                 pose = start @ _translation(-axis * reference)
                 after = np.eye(4)
@@ -292,8 +293,25 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
                 link(child)
             element = joint(kind, robot.joint_names[i], parent, child, pose)
             ET.SubElement(element, "axis", xyz=" ".join(repr(float(v)) for v in axis))
-            if kind == "prismatic":
-                ET.SubElement(element, "limit", lower="-1e3", upper="1e3", effort="0", velocity="0")
+            if kind == "revolute" and limit is not None:
+                ET.SubElement(
+                    element,
+                    "limit",
+                    lower=repr(limit[0]),
+                    upper=repr(limit[1]),
+                    effort="0",
+                    velocity="0",
+                )
+            elif kind == "prismatic":
+                lo, hi = limit if limit is not None else (-1e3, 1e3)
+                ET.SubElement(
+                    element,
+                    "limit",
+                    lower=repr(lo),
+                    upper=repr(hi),
+                    effort="0",
+                    velocity="0",
+                )
             if robot.joint_names[i] in mimic:
                 source_joint, offset, gain = mimic[robot.joint_names[i]]
                 ET.SubElement(

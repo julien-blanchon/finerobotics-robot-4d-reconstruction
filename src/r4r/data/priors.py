@@ -498,6 +498,10 @@ class FloatingPose:
     # Frames whose record repeats the previous frame's exactly are lost too (a tracker that
     # holds its last pose when it loses the device: WIYH's hands, at confidence 1)
     frozen: bool = False
+    # Optional rigid rotation [qw, qx, qy, qz] left-multiplied onto the recorded world frame
+    # (p_new = R @ p_old, R_new = R @ R_old), e.g. [0, 1, 0, 0] (180 deg about X) to turn a
+    # gravity-down (+z down) VIO world frame into standard +z up.
+    world_rotation: tuple[float, float, float, float] | None = None
 
     @property
     def posed_later(self) -> bool:
@@ -1204,6 +1208,14 @@ def _parsed(raw: JsonObject, path: str) -> DatasetPriors:
                 f.get("confidence", ""),
                 float(f.get("min_confidence", 0.5)),
                 bool(f.get("frozen", False)),
+                None
+                if f.get("world_rotation") is None
+                else (
+                    float(f["world_rotation"][0]),
+                    float(f["world_rotation"][1]),
+                    float(f["world_rotation"][2]),
+                    float(f["world_rotation"][3]),
+                ),
             )
             for f in (
                 _checked(f, _keys(FloatingPose), f"{path}: floating")

@@ -52,10 +52,23 @@ class GripperFaults:
     constant_at: tuple[float, ...] | None = None
     # Look for railed channels
     railed: bool = True
+    # Optional count of single-frame rail-to-rail teleports (lo <-> hi with zero intermediate
+    # frames) that flags a partially-railed / magnetic-encoder wrap-around channel even when
+    # part of the episode is continuous (None: disabled)
+    rail_jumps: int | None = None
 
     @staticmethod
     def parse(raw: JsonObject) -> GripperFaults:
-        known = {"rails", "tolerance", "between", "rail_share", "constant_at", "railed", "notes"}
+        known = {
+            "rails",
+            "tolerance",
+            "between",
+            "rail_share",
+            "constant_at",
+            "railed",
+            "rail_jumps",
+            "notes",
+        }
         unknown = set(raw) - known
         if unknown:
             raise ValueError(f"gripper_faults: unknown keys {sorted(unknown)}")
@@ -69,6 +82,7 @@ class GripperFaults:
             if raw.get("constant_at") is None
             else tuple(float(v) for v in raw["constant_at"]),  # type: ignore[union-attr]
             railed=bool(raw.get("railed", True)),
+            rail_jumps=None if raw.get("rail_jumps") is None else int(raw["rail_jumps"]),  # type: ignore[arg-type]
         )
 
 
@@ -90,13 +104,14 @@ def fault(values: np.ndarray, config: GripperFaults) -> str | None:
     lo, hi = config.rails
     low = np.abs(inner - lo) <= config.tolerance
     high = np.abs(inner - hi) <= config.tolerance
-    between = 1.0 - float(np.mean(low | high))
-    if (
-        between < config.between
-        and np.mean(low) >= config.rail_share
-        and np.mean(high) >= config.rail_share
-    ):
-        return "railed"
+    if np.mean(low) >= config.rail_share and np.mean(high) >= config.rail_share:
+        between = 1.0 - float(np.mean(low | high))
+        if between < config.between:
+            return "railed"
+        if config.rail_jumps is not None:
+            teleports = int(np.sum((low[:-1] & high[1:]) | (high[:-1] & low[1:])))
+            if teleports >= config.rail_jumps:
+                return "railed"
     return None
 
 

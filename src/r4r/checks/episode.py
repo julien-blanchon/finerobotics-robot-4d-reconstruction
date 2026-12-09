@@ -98,6 +98,17 @@ def episode_sync(rows: list[dict], config: CheckConfig) -> tuple[float, bool]:
     return rho, rho < config.sync_flag and not cleared
 
 
+# Solid-black / dead camera frame thresholds (matching r4r.checks.integrity.BLACK_GREY)
+BLACK_GREY = 12.0
+BLACK_STD = 6.0
+
+
+def episode_video_black(rows: list[dict]) -> bool:
+    """Whether any calibrated camera of the episode decoded as solid black."""
+
+    return any(r["method"] == "video_black" and float(r.get("score", 0.0)) > 0 for r in rows)
+
+
 def episode_frozen(rows: list[dict]) -> bool | None:
     """Whether the episode's arm state is frozen (`r4r.checks.frozen`: the `frozen` row), None
     when it was not checked."""
@@ -129,6 +140,19 @@ def check_episode(scene: Scene, root: Path, fps: float, config: CheckConfig) -> 
         base |= {"role": view.role}
         rho, used = sync.check(scene, view, pairs)
         rows.append(base | {"method": "sync", "score": 1.0 - rho, "confidence": used / len(starts)})
+        black_frames = sum(
+            float(img.mean()) < BLACK_GREY and float(img.std()) < BLACK_STD
+            for img in frame.values()
+        )
+        if frame and black_frames / len(frame) >= 0.5:
+            rows.append(
+                base
+                | {
+                    "method": "video_black",
+                    "score": 1.0,
+                    "confidence": black_frames / len(frame),
+                }
+            )
         if view.role != "scene":
             continue
         half = starts[::2]

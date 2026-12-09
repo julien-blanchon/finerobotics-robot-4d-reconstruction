@@ -23,9 +23,10 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import re
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import pyarrow as pa
@@ -44,6 +45,63 @@ if TYPE_CHECKING:
     from r4r.ego.source import Root
 
 FORMAT = "r4r-ego/1"
+SOMAX_PREFIX = "publisher.observation.hand_unified.somax."
+EGO_FEATURE_PREFIXES = ("observation.base.", "observation.camera.", "observation.ee.",
+                        "publisher.observation.hand_unified", "publisher.observation.body_unified")  # fmt: skip
+# the video features' keys an ego export writes (`finalize`)
+EGO_VIDEO_KEYS = ("camera.lens", "camera.calibrated", "camera.calibration", "camera.pose_key",
+                  "camera.intrinsics_key", "camera.distortion_key", "camera.extrinsics_frame", "camera.link")  # fmt: skip
+
+
+# root-level keys of an orientation-only head (`EgoEpisode.orientation`); the rest (lag_s, fit
+# figures) is per episode, in `r4r/record` base.orientation
+ORIENTATION_SHARED = ("source", "sensor", "yaw", "position", "camera_from_imu", "filter", "rate", "vs_200hz_deg",
+                      "lag_method", "camera_from_imu_per_device", "verification")
+# where the per-episode IMU-vs-video lag lives (docs/ego-spec.md: `lag_s` for IMU poses)
+LAG_S_INFO = ("per episode: meta/episodes r4r/record base.orientation.lag_s (s; the IMU time of a frame is "
+              "its time + lag_s, removed before sampling), lag_fit (the fit), lag_flag (when not measured)")
+
+
+def previous_ego(info: dict) -> set[str]:
+    """The features an earlier ego export of this root wrote (a redo replaces them): ego-named
+    features carrying our info block (`frame` / `layout`); a delivered column of an ego name
+    (TouchScale's head intrinsics, info `{}`) is not one."""
+    if "r4r_ego" not in info:
+        return set()
+    return {
+        n for n, f in info["features"].items()
+        if n.startswith(EGO_FEATURE_PREFIXES) and {"frame", "layout"} & set(f.get("info") or {})
+        and not n.startswith(SOMAX_PREFIX)  # the SOMA-X pass's columns are not this export's
+    }  # fmt: skip
+
+
+def delivered_info(info: dict) -> dict:
+    """`meta/info.json` as delivered, before an earlier ego export (features, video `camera.*`
+    keys from `r4r_ego.replaced_video_info`, no `r4r_ego`); unchanged for a root never exported."""
+    if "r4r_ego" not in info:
+        return info
+    out = json.loads(json.dumps(info))
+    ours = previous_ego(info)
+    out["features"] = {n: f for n, f in out["features"].items() if n not in ours}
+    replaced = info["r4r_ego"].get("replaced_video_info", {})
+    for key, f in out["features"].items():
+        if f.get("dtype") == "video" and isinstance(f.get("info"), dict):
+            kept = {k: v for k, v in f["info"].items() if k not in EGO_VIDEO_KEYS}
+            f["info"] = kept | replaced.get(key, {})
+    for name, before in info["r4r_ego"].get("replaced_features", {}).items():
+        out["features"][name] = before
+    del out["r4r_ego"]
+    return out
+
+
+def previous_episode_columns(columns: list[str], info: dict) -> list[str]:
+    """`meta/episodes` columns an earlier ego export wrote (`r4r/*`, its features' stats)."""
+    if "r4r_ego" not in info:
+        return []
+    ours = previous_ego(info)
+    return [c for c in columns
+            if (c.startswith("r4r/") and not c.startswith("r4r/somax/"))
+            or (c.startswith("stats/") and c.split("/")[1] in ours)]  # fmt: skip
 PARTS = ".parts"
 QUANTILES = (0.01, 0.10, 0.50, 0.90, 0.99)  # LeRobot's (as r4r.merge)
 POSE_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
@@ -282,7 +340,12 @@ def file_episodes(root: Root, relative: str) -> dict[int, tuple[int, int]]:
     """The episodes of a data file and their row spans; refuses a file already converted or
     whose frames are not 0..length-1 in file order."""
     source = pq.read_table(root.path(relative), columns=["episode_index", "frame_index"])
-    names = pq.read_schema(root.path(relative)).names
+    from r4r.ego.source import info as root_info
+
+    # an earlier ego export's columns are replaced by a redo (`write_file`)
+    earlier = previous_ego(root_info(root))
+    # the SOMA-X pass's columns (`publisher.observation.hand_unified.somax.*`) are kept by a redo, not ours
+    names = [n for n in pq.read_schema(root.path(relative)).names if n not in earlier and not n.startswith(SOMAX_PREFIX)]
     # a delivered `observation.camera.<cam>.intrinsics` (TouchScale, RoboCap) is allowed: kept when
     # it equals the export's (`write_file`)
     if any(c.startswith(("observation.base.", "observation.ee.", HAND_PREFIX))
@@ -344,6 +407,10 @@ def write_file(
     """The data file with its episodes' columns (`results`: `convert_episode` per episode; a
     failed one NaN, bool false), its `.parts` rows and summary; returns the summary."""
     source = pq.read_table(root.path(relative))
+    from r4r.ego.source import info as root_info
+
+    # a redo over an earlier ego export: its columns go, the delivered ones stay
+    source = source.drop_columns(sorted(previous_ego(root_info(root)) & set(source.column_names)))
     spans = _spans(source["episode_index"].to_numpy(), relative)
     if set(results) != set(spans):
         raise ValueError(f"{relative}: results for {len(results)} of {len(spans)} episodes")
@@ -572,6 +639,10 @@ def _shared(meta: dict) -> dict:
             c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
         },
         "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
+        | ({"position": False, "orientation": {k: v for k, v in meta["base"]["orientation"].items()
+                                               if k in ORIENTATION_SHARED}
+                                            | {"lag_s": LAG_S_INFO}}
+           if meta["base"].get("position") is False else {})
         | ({"qa": meta["notes"]["base_qa"]} if meta.get("notes", {}).get("base_qa") else {}),
         "hands": {k: meta["hands"][k] for k in ("camera", "source", "qa") if k in meta["hands"]},
         **({"body": {k: v for k, v in meta["body"].items() if k != "valid_fraction"}}
@@ -665,12 +736,17 @@ def feature_info(
             "available": any(b["available"] for b in bases),
             "gravity_aligned": all(b["gravity_aligned"] for b in bases),
             "metric": all(b["metric"] for b in bases),
+            **({"position": False, "orientation": shared["base"]["orientation"]}
+               if shared.get("base", {}).get("position") is False else {}),
             **({"qa": shared["base"]["qa"]} if shared.get("base", {}).get("qa") else {}),
         }
     if name.startswith("observation.camera."):
         cam = name.split(".")[2]
         lens = shared.get("cameras", {}).get(cam, {}).get("lens")
-        return {"frame": "episode", "camera": f"observation.images.{cam}", "lens": lens}
+        out = {"frame": "episode", "camera": f"observation.images.{cam}", "lens": lens}
+        if name.endswith(".pose") and shared.get("base", {}).get("position") is False:
+            out["position"] = False  # orientation-only head: x y z NaN, the quaternion finite
+        return out
     if name.startswith("observation.ee."):
         side = name.split(".")[2]
         out = {"frame": "episode", "ee.type": "hand", "ee.side": side, "source": hands.get("source")}
@@ -714,18 +790,63 @@ def feature_info(
     return {}
 
 
+# episode errors that are our bugs, not missing data: a root with any of them is refused whatever
+# the MAX_FAILED share (coordinator 2026-12-03: robocap's 7662 NaN episodes were the adapter
+# globbing the job's /work/mirror path on HfFileSystem, 1ec1bfb3)
+CODE_BUG_ERRORS = {
+    "Hub filesystem given a job-local path": re.compile(r"/work/\S* \(repository not found\)"),
+}
+
+
+def code_bugs(errors: list[str | None]) -> dict[str, int]:
+    """Per CODE_BUG_ERRORS label, how many of `errors` (episode `r4r/error` values) match it."""
+    found: dict[str, int] = {}
+    for error in errors:
+        for label, pattern in CODE_BUG_ERRORS.items():
+            if error and pattern.search(error):
+                found[label] = found.get(label, 0) + 1
+    return found
+
+
 MAX_FAILED = 0.01  # failed episodes a root may have and still be pushed (more: held, reported)
 
 
+class MetaStore(Protocol):
+    """Where finalize's meta/episodes files go as they are written (`finalize(store=...)`)."""
+
+    def done(self, relative: str, source: Path) -> pa.Table | None:
+        """The stored file of `relative` (its episode_index and stats columns at least) when an
+        earlier attempt stored it from the same inputs, else None."""
+
+    def put(self, local: Path, relative: str, source: Path) -> None:
+        """Store the written file `local` (and delete it locally if wanted)."""
+
+
+FETCH_BATCH = 2000  # part parquets fetched at once by finalize's first pass (robocap: ~1.4 MB each)
+
+
 def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: bool = True,
-             allow_failed: bool = False) -> dict:  # fmt: skip
-    """`meta/` of the export from every data file's part (module doc, 2.)."""
+             allow_failed: bool = False, drop_parts: bool = False,
+             fetch: Callable[[list[str]], None] | None = None, store: MetaStore | None = None) -> dict:  # fmt: skip
+    """`meta/` of the export from every data file's part (module doc, 2.). `drop_parts`: each part
+    parquet deleted once every meta/episodes file that needs it is written (local copies in a job).
+    `fetch(files)`: brings those data files' part parquets into the parts directory, called in
+    batches just before they are read (a job downloads them; with `drop_parts` at most a batch and
+    a meta file's parts are on disk at once, not every part: robocap's 30.9 GB, 2026-12-03).
+    `store`: each meta/episodes file handed to `store.put` as soon as it is written (a job uploads
+    and deletes it), and skipped when `store.done` returns its stored table (a retry, same inputs)."""
     from r4r import episodes_parquet
 
-    info = json.loads(Path(root.path("meta/info.json")).read_text())
+    exported = json.loads(Path(root.path("meta/info.json")).read_text())
+    info = delivered_info(exported)  # a redo replaces an earlier ego export's features
     parts = out / PARTS
     sources = sorted(Path(root.path("meta/episodes")).glob("chunk-*/file-*.parquet"))
-    episodes = pa.concat_tables([pq.read_table(p) for p in sources])
+
+    def read_episodes(path: Path) -> pa.Table:
+        table = pq.read_table(path)
+        return table.drop_columns(previous_episode_columns(table.column_names, exported))
+
+    episodes = pa.concat_tables([read_episodes(p) for p in sources])
     files = sorted(
         {
             info["data_path"].format(chunk_index=int(c), file_index=int(f))
@@ -739,7 +860,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     missing = [f for f in files if not (parts / f"{part_name(f)}.json").exists()]
     if missing:
         raise SystemExit(f"{len(missing)} of {len(files)} data files not converted: {missing[:5]}")
-    summaries = [json.loads((parts / f"{part_name(f)}.json").read_text()) for f in files]
+    # every part read 32 at a time: they are symlinks into the bucket mount (0.42 s per serial read,
+    # 0.025 s at 32 threads; h1m 22310db8's 38k files serially would outlast the 12 h finalize, 2026-12-02)
+    import concurrent.futures as cf
+
+    pool = cf.ThreadPoolExecutor(32)
+    summaries = list(pool.map(lambda f: json.loads((parts / f"{part_name(f)}.json").read_text()), files))
     features: dict[str, list] = {}
     for s in summaries:
         for name, spec in s["features"].items():
@@ -758,32 +884,109 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         raise SystemExit(f"no ego feature: every episode failed ({failed_total} of {episodes_total})")
     if failed_total > max(1, MAX_FAILED * episodes_total) and not allow_failed:
         raise SystemExit(f"{failed_total} of {episodes_total} episodes failed (> {MAX_FAILED:.0%}): held")
-    added = pa.concat_tables(
-        [pq.read_table(parts / f"{part_name(f)}.parquet") for f in files], promote_options="permissive"
-    ).sort_by("episode_index")
-    if added["episode_index"].to_pylist() != sorted(episodes["episode_index"].to_pylist()):
+    # the parts are read per meta/episodes file, not all at once: human-1m's 12-14 GB of parts
+    # OOM-killed 32 GB finalize jobs (part3, part4, 2026-12-02); one schema for all (permissive)
+    part_of = {f: parts / f"{part_name(f)}.parquet" for f in files}
+
+    def ensure(group: list[str]) -> None:  # the parts of `group` on disk (fetched when absent)
+        if fetch is not None and (absent := [f for f in group if not part_of[f].exists()]):
+            fetch(absent)
+
+    schemas, part_episodes, bugs = [], [], {}
+
+    def ids_errors(f: str) -> pa.Table:
+        names = pq.read_schema(part_of[f]).names
+        return pq.read_table(part_of[f], columns=[c for c in ("episode_index", "r4r/error") if c in names])
+
+    for k in range(0, len(files), FETCH_BATCH):  # schemas and episodes: a batch of parts at a time
+        batch = files[k : k + FETCH_BATCH]
+        ensure(batch)
+        schemas += pool.map(lambda f: pq.read_schema(part_of[f]), batch)
+        for t in pool.map(ids_errors, batch):
+            part_episodes += t["episode_index"].to_pylist()
+            if "r4r/error" in t.column_names:
+                for label, n in code_bugs(t["r4r/error"].to_pylist()).items():
+                    bugs[label] = bugs.get(label, 0) + n
+        if drop_parts and fetch is not None:  # fetched again when their meta file is written
+            for f in batch:
+                part_of[f].unlink()
+    if bugs:
+        raise SystemExit(f"episodes failed on code bugs, not missing data: {bugs}: convert those files again")
+    schema = pa.unify_schemas(schemas, promote_options="permissive")
+    part_episodes.sort()
+    if part_episodes != sorted(episodes["episode_index"].to_pylist()):
         raise SystemExit("the parts' episodes differ from meta/episodes")
-    where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+    converted_total = len(part_episodes)
+    file_of = {int(e): info["data_path"].format(chunk_index=int(c), file_index=int(f)) for e, c, f in zip(
+        episodes["episode_index"].to_pylist(), episodes["data/chunk_index"].to_pylist(),
+        episodes["data/file_index"].to_pylist(), strict=True)}  # fmt: skip
+    del episodes
+
+    def added_for(numbers: list[int]) -> pa.Table:
+        """The parts' rows of these episodes, in the unified schema, sorted by episode."""
+        tables = []
+        group = sorted({file_of[e] for e in numbers})
+        ensure(group)
+        for t in pool.map(lambda f: pq.read_table(part_of[f]), group):
+            # only differing columns cast: a whole-table cast fails validation on the list<null>
+            # stats columns parquet hands back (egosuite egopro-fps30-schemaA, 2026-12-02)
+            columns = [pa.nulls(t.num_rows, field.type) if field.name not in t.column_names
+                       else t[field.name] if t.schema.field(field.name).type == field.type
+                       else t[field.name].cast(field.type) for field in schema]  # fmt: skip
+            tables.append(pa.Table.from_arrays(columns, schema=schema))
+        return pa.concat_tables(tables).sort_by("episode_index")
+
     layout, located = _layout(info, summaries, files)
-    if sorted(located) != sorted(int(e) for e in episodes["episode_index"].to_pylist()):
+    if sorted(located) != part_episodes:
         raise SystemExit("the pieces' episode ranges differ from meta/episodes")
     (parts / "layout.json").write_text(json.dumps(layout, indent=1) + "\n")
     stats = {n: _Stats() for n in features}
+    # parts still needed, per data file (a data file's episodes can span two meta/episodes files):
+    # robocap's 30.9 GB of parts plus the ~20 GB meta written from them got the finalize evicted at
+    # the 50 GB pod disk (6b10d3d2, 2026-12-03)
+    pending: dict[str, int] = {}
+    if drop_parts:
+        for source in sources:
+            for f in {file_of[int(e)] for e in pq.read_table(source, columns=["episode_index"])["episode_index"].to_pylist()}:
+                pending[f] = pending.get(f, 0) + 1
+    def drop_used(numbers: list[int]) -> None:  # parts no other meta file needs: deleted
+        if drop_parts:
+            for f in {file_of[e] for e in numbers}:
+                pending[f] -= 1
+                if not pending[f]:
+                    part_of[f].unlink(missing_ok=True)
+
+    def add_stats(table: pa.Table) -> None:
+        for name, s in stats.items():
+            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
+            for row in table.select(columns).to_pylist():
+                s.add({c.split("/")[-1]: v for c, v in row.items()})
+
     # a root whose earlier export failed every episode (openaoe 2026-12-01: no feature, only the
     # r4r_ego block and these two columns) is exported again over them
     redo = "r4r_ego" in info and not any(n.startswith(("observation.base.", "observation.camera.", "observation.ee.",
                                                        "publisher.observation.hand_unified")) for n in info["features"])  # fmt: skip
     for source in sources:
-        table = pq.read_table(source)
+        table = read_episodes(source)
         if redo:
             table = table.drop_columns([c for c in ("r4r/error", "r4r/source_episode_index") if c in table.column_names])
         refilled = {n for x in summaries for n in x.get("filled_delivered", [])}
         table = table.drop_columns([c for c in table.column_names if any(c.startswith(f"stats/{n}/") for n in refilled)])
-        clash = [c for c in added.column_names if c != "episode_index" and c in table.column_names]
+        clash = [c for c in schema.names if c != "episode_index" and c in table.column_names]
         if clash:
             raise SystemExit(f"{source.name} already has {clash[:3]}")
-        take = pa.array([where[int(e)] for e in table["episode_index"].to_pylist()], pa.int64())
+        numbers = [int(e) for e in table["episode_index"].to_pylist()]
+        relative = source.relative_to(Path(root.path("")))
+        kept = store.done(str(relative), source) if store is not None else None
+        if kept is not None:  # written and stored by an earlier attempt (same inputs): its stats only
+            drop_used(numbers)
+            add_stats(kept)
+            continue
+        added = added_for(numbers)
+        where = {int(e): k for k, e in enumerate(added["episode_index"].to_pylist())}
+        take = pa.array([where[e] for e in numbers], pa.int64())
         extra = added.take(take)
+        del added
         extra = extra.append_column(
             "r4r/source_episode_index", table["episode_index"].cast(pa.int64())
         )
@@ -794,13 +997,12 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
             values = [located[int(e)][k] for e in table["episode_index"].to_pylist()]
             table = table.set_column(table.column_names.index(c), c,
                                      pa.array(values, table.schema.field(c).type))  # fmt: skip
-        relative = source.relative_to(Path(root.path("")))
         (out / relative).parent.mkdir(parents=True, exist_ok=True)
         episodes_parquet.write(table, out / relative)
-        for name, s in stats.items():
-            columns = [c for c in table.column_names if c.startswith(f"stats/{name}/")]
-            for row in table.select(columns).to_pylist():
-                s.add({c.split("/")[-1]: v for c, v in row.items()})
+        drop_used(numbers)
+        add_stats(table)
+        if store is not None:  # stored (and its local copy deleted) as soon as it is written
+            store.put(out / relative, str(relative), source)
 
     new_info = json.loads(json.dumps(info))
     feats = new_info["features"]
@@ -814,7 +1016,8 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         shared = next((i["cameras"].get(cam, {}) for p in summaries for i in p["infos"].values()), {})
         ours = {
             "camera.lens": shared.get("lens"),
-            "camera.calibrated": bool(calib),
+            # a camera whose every episode has source "none" (no intrinsics anywhere) is not calibrated
+            "camera.calibrated": any(c["source"] != "none" for c in calib),
             "camera.calibration": _calibration(calib),
             "camera.pose_key": f"observation.camera.{cam}.pose",
             "camera.intrinsics_key": f"observation.camera.{cam}.intrinsics",
@@ -846,7 +1049,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
         "spec": "docs/ego-spec.md",
         "family": family,
         "date": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-        "episodes": {"converted": len(added) - len(failed), "failed": len(failed)},
+        "episodes": {"converted": converted_total - len(failed), "failed": len(failed)},
         "failed_episodes": failed[:200],
         "source_frame": (next(iter(summaries[0]["notes"].values()), {}) or {}).get("source_frame"),
         "replaced_video_info": {k: v for k, v in replaced.items() if v},
@@ -856,6 +1059,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     (out / "meta" / "info.json").write_text(dumps(new_info, indent=2) + "\n")
     old_stats = Path(root.path("meta/stats.json"))
     out_stats = json.loads(old_stats.read_text()) if old_stats.exists() else {}
+    out_stats = {k: v for k, v in out_stats.items() if k not in previous_ego(exported)}
     for name, s in stats.items():
         found = s.result()
         if found is None:  # no value anywhere in the root (a hand the source never has): nulls
@@ -868,7 +1072,7 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     summary = {
         "family": family,
         "files": len(files),
-        "episodes": len(added),
+        "episodes": converted_total,
         "frames": total,
         "failed": len(failed),
         "data_files": {"before": len(files), "after": layout["files_after"],

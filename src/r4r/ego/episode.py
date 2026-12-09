@@ -71,6 +71,10 @@ class EgoEpisode:
     body_source: str = ""
     # Known quality limits of the publisher hands, kept in the hand feature info (`qa`)
     hand_qa: dict | None = None
+    # Orientation-only head (docs/ego-spec.md): `world_from_head` holds the attitude (rotation
+    # finite where known) and NaN positions; the dict says how (`source`, `yaw`, `lag_s`, ...).
+    # The published poses then carry `x y z` NaN and a finite quaternion.
+    orientation: dict | None = None
 
     @property
     def length(self) -> int:
@@ -82,6 +86,13 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
     the MANO columns NaN, not fitted; `hands.fit_mano`)."""
     t = episode.length
     head_ok = np.isfinite(episode.world_from_head).all((-1, -2))
+    rotation_ok = np.isfinite(episode.world_from_head[:, :3, :3]).all((-1, -2))
+    world_from_head = episode.world_from_head
+    if episode.orientation is not None:  # attitude only: posed at the origin, positions NaN after
+        assert not head_ok.any(), "an orientation-only head has no position"
+        world_from_head = world_from_head.copy()
+        world_from_head[rotation_ok, :3, 3] = 0.0
+        head_ok = rotation_ok
     notes = {
         k: v for k, v in episode.notes.items() if not k.startswith("_")
     }  # "_": arrays for checks
@@ -89,12 +100,15 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
     columns: dict[str, np.ndarray] = {}
 
     if head_ok.any():
-        world_to_episode = episode_from_world(episode.world_from_head, head_ok, episode.world_up)
-        episode_from_head = world_to_episode @ episode.world_from_head
+        world_to_episode = episode_from_world(world_from_head, head_ok, episode.world_up)
+        episode_from_head = world_to_episode @ world_from_head
     else:
         world_to_episode = np.full((4, 4), np.nan)
         episode_from_head = np.full((t, 4, 4), np.nan)
-    columns["observation.base.pose"] = to_pose7(episode_from_head)
+    no_position = episode.orientation is not None  # poses below: x y z NaN, the quaternion kept
+    if no_position:
+        episode_from_head = np.where(rotation_ok[:, None, None], episode_from_head, np.nan)
+    columns["observation.base.pose"] = _pose7(episode_from_head, no_position)
     if episode.body is not None:
         # Episode frame (the body is not bound to a camera); NaN with the head pose's world
         columns[BODY] = apply(world_to_episode, episode.body)
@@ -110,12 +124,15 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
         "available": bool(head_ok.any()),
         "gravity_aligned": episode.gravity_aligned,
         "metric": episode.metric,
-        "tracked_fraction": float(head_ok.mean()),
+        "tracked_fraction": float(head_ok.mean()) if episode.orientation is None else 0.0,
+        **({"position": False, "orientation": episode.orientation,
+            "orientation_fraction": float(rotation_ok.mean())}
+           if episode.orientation is not None else {}),
     }
 
     meta["cameras"] = {}
     for camera in episode.cameras:
-        spec_lens, residual = lenses.fit(camera.lens, SPEC_MODEL[camera.lens.model])
+        spec_lens, residual = lenses.fit_cached(camera.lens, SPEC_MODEL[camera.lens.model])
         intrinsics, distortion = spec_lens.spec()
         columns[f"observation.camera.{camera.key}.intrinsics"] = np.tile(intrinsics, (t, 1))
         columns[f"observation.camera.{camera.key}.distortion"] = np.tile(distortion, (t, 1))
@@ -124,7 +141,7 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
         elif camera.head_from_camera is None:
             pose = np.full((t, 7), np.nan)
         else:
-            pose = to_pose7(episode_from_head @ camera.head_from_camera)
+            pose = _pose7(episode_from_head @ camera.head_from_camera, no_position)
         columns[f"observation.camera.{camera.key}.pose"] = pose
         meta["cameras"][camera.key] = {
             "lens": "fisheye" if spec_lens.model == "kb4" else "pinhole",
@@ -167,9 +184,10 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
     }
     main = episode.cameras[0]
     assert main.head_from_camera is not None, "the main camera is on the head"
-    for name, value in end_effectors(
-        hands, wrist, episode_from_head @ main.head_from_camera
-    ).items():
+    ee_from_camera = episode_from_head @ main.head_from_camera
+    if no_position:  # a hand's position in the episode frame needs the head's
+        ee_from_camera[:, :3, 3] = np.nan
+    for name, value in end_effectors(hands, wrist, ee_from_camera).items():
         columns[f"observation.ee.{name}"] = value
     meta["hands"] = {
         "camera": f"observation.images.{main.key}",
@@ -180,6 +198,14 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
     }
     columns = {k: v.astype(np.bool_ if v.dtype == bool else np.float32) for k, v in columns.items()}
     return columns, meta
+
+
+def _pose7(matrix: np.ndarray, no_position: bool = False) -> np.ndarray:
+    """`to_pose7`; `no_position` (orientation-only head): x y z NaN, the quaternion kept."""
+    out = to_pose7(matrix)
+    if no_position:
+        out[..., :3] = np.nan
+    return out
 
 
 def _stats(values: np.ndarray) -> dict[str, float]:

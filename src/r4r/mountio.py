@@ -334,6 +334,16 @@ def _stream(source: Path, target: Path) -> None:
     with open(source, "rb") as reader, open(partial, "wb") as writer:
         while block := reader.read(BLOCK):
             writer.write(block)
+        writer.flush()
+        os.fsync(writer.fileno())
+    # the mount's upload of `partial` can still be in flight: the rename then fails with ENOENT
+    # while the partial is in the bucket (human-1m converts, ~10 % of files, 2026-12-02)
+    for wait in (2, 5, 10, 20, 30):
+        try:
+            os.replace(partial, target)
+            return
+        except FileNotFoundError:
+            time.sleep(wait)
     os.replace(partial, target)
 
 

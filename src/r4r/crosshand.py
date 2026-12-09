@@ -802,19 +802,25 @@ def _place_worlds(
     from r4r.crossworld import apply as move
 
     cameras = config.cameras or config.hands
+    wcfg = config.worlds or WorldConfig()
     matrices, stats = episode(
         scene,
         root,
         segmenter,
         (cameras[0], cameras[1]),
         (config.hands[0], config.hands[1]),
-        config.worlds or WorldConfig(),
+        wcfg,
         statics,
         clock,
     )
     apply_it = matrices is not None and not (stats["flagged"] and config.mode == "skip")
     if apply_it:
         part = move(part, matrices, config.hands[1], cameras[1])  # type: ignore[assignment]
+    if stats.get("hand_dist_exceeded"):
+        record["invalid"] = (
+            record.get("invalid")
+            or f"crosshand: max_hand_dist_m {stats.get('max_hand_dist_m')} > {wcfg.max_hand_dist_m}"
+        )
     stats["applied"] = bool(apply_it)
     stats["seconds"] = round(time.perf_counter() - began, 2)
     record["crosshand"] = stats

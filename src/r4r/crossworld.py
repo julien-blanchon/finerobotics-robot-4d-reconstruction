@@ -76,6 +76,8 @@ class WorldConfig:
     min_inlier_share: float = 0.5
     min_observations: int = 15
     max_unexplained: float = 0.5
+    # Maximum physically plausible separation between the two hands' TCPs (m); None disables.
+    max_hand_dist_m: float | None = None
 
     @classmethod
     def parse(cls, raw: dict[str, object]) -> WorldConfig:
@@ -589,6 +591,19 @@ def statistics(
         split_px(scene, o, curve, config, cameras, tcp, keep) if curve is not None else float("nan")
     )
     unexplained = _unexplained(o, errors, length, config)
+    max_hand_dist: float | None = None
+    if curve is not None:
+        mats = curve.matrices()
+        t1_in_0 = np.einsum("tij,tj->ti", mats[:, :3, :3], tcp[1]) + mats[:, :3, 3]
+        d = np.linalg.norm(tcp[0] - t1_in_0, axis=1)
+        finite = np.isfinite(d)
+        if finite.any():
+            max_hand_dist = float(d[finite].max())
+    dist_exceeded = (
+        config.max_hand_dist_m is not None
+        and max_hand_dist is not None
+        and max_hand_dist > config.max_hand_dist_m
+    )
     flagged = (
         curve is None
         or unexplained > config.max_unexplained
@@ -597,6 +612,7 @@ def statistics(
         or split > config.flag_split_px
         or cover < config.min_coverage
         or share < config.min_inlier_share
+        or dist_exceeded
     )
     out: dict[str, object] = {
         "placement": "worlds",
@@ -608,6 +624,8 @@ def statistics(
         "coverage": round(cover, 3),
         "split_px": round(split, 2) if np.isfinite(split) else None,
         "unexplained": round(unexplained, 3),
+        "max_hand_dist_m": None if max_hand_dist is None else round(max_hand_dist, 3),
+        "hand_dist_exceeded": bool(dist_exceeded),
         "flagged": bool(flagged),
     }
     if curve is not None:

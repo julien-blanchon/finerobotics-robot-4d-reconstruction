@@ -266,7 +266,11 @@ def check_mount_drift(table: pa.Table) -> Result:
                     continue
                 pose = values[take]
                 centre = np.median(pose[:, :3], axis=0)
-                q = pose[:, 3:] * np.sign(pose[:, 6:7] + 1e-12)
+                q = pose[:, 3:]
+                q_norm = np.linalg.norm(q, axis=1, keepdims=True)
+                q = np.where(q_norm > 0, q / np.where(q_norm > 0, q_norm, 1.0), 0.0)
+                ref = np.linalg.eigh(q.T @ q)[1][:, -1]
+                q = q * np.where((q @ ref) < 0, -1.0, 1.0)[:, None]
                 mean_q = np.median(q, axis=0)
                 far = (np.linalg.norm(pose[:, :3] - centre, axis=1) * 1e3 > MOUNT_MM) | (
                     _quat_angle(q, mean_q[None]) > MOUNT_DEG

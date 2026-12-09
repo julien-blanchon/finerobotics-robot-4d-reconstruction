@@ -45,6 +45,9 @@ class Camera:
     world_from_camera: np.ndarray | None = None
     # Extra facts for the video feature's `camera.calibration` (e.g. a self-calibration's spread)
     calibration_info: dict | None = None
+    # Optional overrides for video feature `camera.role` / `camera.mount` (when delivered info is wrong)
+    role: str | None = None
+    mount: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -157,6 +160,8 @@ def convert(episode: EgoEpisode, mano: ManoModel | None) -> tuple[dict[str, np.n
             "link": "head"
             if camera.head_from_camera is not None
             else ("world" if camera.world_from_camera is not None else None),
+            **({"role": camera.role} if camera.role is not None else {}),
+            **({"mount": camera.mount} if camera.mount is not None else {}),
             "link_from_camera": None
             if camera.head_from_camera is None
             else (

@@ -652,7 +652,8 @@ def _shared(meta: dict) -> dict:
     """The parts of an episode's metadata that describe the root (feature info)."""
     return {
         "cameras": {
-            c: {k: v[k] for k in ("lens", "link") if k in v} for c, v in meta["cameras"].items()
+            c: {k: v[k] for k in ("lens", "link", "role", "mount") if k in v}
+            for c, v in meta["cameras"].items()
         },
         "base": {k: meta["base"][k] for k in ("link", "gravity_aligned", "metric")}
         | ({"position": False, "orientation": {k: v for k, v in meta["base"]["orientation"].items()
@@ -1027,22 +1028,33 @@ def finalize(root: Root, out: Path, family: str, provenance: dict, mano_fitted: 
     feats = new_info["features"]
     replaced: dict[str, dict] = {}
     cameras = sorted({n.split(".")[2] for n in features if n.startswith("observation.camera.")})
+    from r4r.ego import verdicts
+
     for cam in cameras:
         key = f"observation.images.{cam}"
         if key not in feats:
             raise SystemExit(f"{key}: no such video feature")
         calib = [c[cam] for p in summaries for c in p["calibrations"].values() if cam in c]
         shared = next((i["cameras"].get(cam, {}) for p in summaries for i in p["infos"].values()), {})
+        cal_block = _calibration(calib)
+        if cal_block is not None and "verification" not in cal_block:
+            # Preserve lens audit verdicts across re-exports (e.g. stera-10m fixE wiped them when
+            # delivered_info stripped camera.calibration and finalize rebuilt it without verdicts).
+            found_verdict = verdicts.verdict(root.repo, root.root, cam)
+            if found_verdict is not None:
+                cal_block = {**cal_block, **found_verdict}
         ours = {
             "camera.lens": shared.get("lens"),
             # a camera whose every episode has source "none" (no intrinsics anywhere) is not calibrated
             "camera.calibrated": any(c["source"] != "none" for c in calib),
-            "camera.calibration": _calibration(calib),
+            "camera.calibration": cal_block,
             "camera.pose_key": f"observation.camera.{cam}.pose",
             "camera.intrinsics_key": f"observation.camera.{cam}.intrinsics",
             "camera.distortion_key": f"observation.camera.{cam}.distortion",
             "camera.extrinsics_frame": "episode",
             "camera.link": shared.get("link"),
+            **({"camera.role": shared["role"]} if shared.get("role") else {}),
+            **({"camera.mount": shared["mount"]} if shared.get("mount") else {}),
         }
         old = feats[key].get("info") or {}
         replaced[key] = {k: old[k] for k in ours if k in old and old[k] != ours[k]}

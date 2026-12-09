@@ -166,8 +166,13 @@ def load(root: Root, episode: int) -> EgoEpisode:
         if k is not None:
             lens = lens.with_vector(np.array([*k, 0.0, 0.0, 0.0]))
             source = "recorded"
+        pose_desc = (
+            f"none: {pose_notes['frozen_reason']}"
+            if pose_notes.get("frozen_slam")
+            else "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"
+        )
         pose_notes |= {"egoverse_prefix": record["prefix"], "frame_offset": 0, "lag_s": 0.0,
-                       "pose": "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"}  # fmt: skip
+                       "pose": pose_desc}  # fmt: skip
     return EgoEpisode(
         dataset="dreamzero-egoverse-360-pretrain",
         episode=episode,
@@ -177,7 +182,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         gravity_aligned=True,
         metric=True,
         cameras=(Camera(key=KEY, lens=lens, source=source, head_from_camera=np.eye(4),
-                        calibration_info=calibration_info({"mecka"})),),
+                        calibration_info=calibration_info({"mecka"}), role="ego"),),
         hands=unify(joints, present, valid, None),
         hand_source="egoverse-mecka:observation.hand_pose (wrist + 5 tips), camera frame",
         notes={

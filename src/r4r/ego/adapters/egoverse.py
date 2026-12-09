@@ -104,6 +104,9 @@ def device(fx: float, fy: float) -> str:
 
 
 JUMP_M, JUMP_DEG, JUMP_PAD = 0.10, 25.0, 3
+FROZEN_MIN_FRAMES = 60  # matches r4r.checks.release.MIN_FROZEN
+FROZEN_POS_M = 2e-4  # translation span / origin radius (m)
+FROZEN_QUAT = 2e-5  # quaternion component span (matches release.py FROZEN_Q)
 QA = {
     "source": "upstream: EgoVerse obs_head_pose (rldb bucket, processed_v3/<device>/<uid>.zarr), "
     "world_from_camera, wxyz, gravity z-up, metric; nearest sample = the zarr frame of the row",
@@ -162,8 +165,34 @@ def jumps(world_from_head: np.ndarray, exempt: np.ndarray) -> np.ndarray:
     return bad
 
 
+def frozen_head_track(pose: np.ndarray, ok: np.ndarray) -> str | None:
+    """Detect frozen-at-origin or strictly constant SLAM head tracks (audit 2026-12-09: 2,871 mecka,
+    133 aria/scale, 2,865 dreamzero eps stuck at [0, 0, 0] with tracked_fraction == 1.0)."""
+    valid = pose[ok]
+    if len(valid) < FROZEN_MIN_FRAMES:
+        return None
+    pos = valid[:, :3]
+    pos_span = float(np.max(np.ptp(pos, axis=0)))
+    max_abs_pos = float(np.max(np.abs(pos)))
+    q = valid[:, 3:]
+    q = np.where((q @ q[0])[:, None] < 0, -q, q)
+    quat_span = float(np.max(np.ptp(q, axis=0)))
+    if pos_span < FROZEN_POS_M and quat_span < FROZEN_QUAT:
+        where = "at origin [0,0,0]" if max_abs_pos < FROZEN_POS_M else "constant pose"
+        return (
+            f"frozen SLAM {where} for {len(valid)}/{len(pose)} frames "
+            f"(pos_span={pos_span:.1e} m, quat_span={quat_span:.1e})"
+        )
+    if max_abs_pos < FROZEN_POS_M:
+        return (
+            f"frozen SLAM stuck at origin [0,0,0] for {len(valid)}/{len(pose)} frames "
+            f"(max_abs_pos={max_abs_pos:.1e} m, quat_span={quat_span:.1e})"
+        )
+    return None
+
+
 def head_track(record: dict, offset: int, length: int) -> tuple[np.ndarray, dict]:
-    """world_from_head [length, 4, 4] of rows offset.. of a fetched record (NaN: untracked/jump)."""
+    """world_from_head [length, 4, 4] of rows offset.. of a fetched record (NaN: untracked/jump/frozen)."""
     head = record["head"][offset : offset + length]
     assert len(head) == length, (record["uid"], offset, length, len(record["head"]))
     ok = np.isfinite(head).all(1) & (np.abs(head).sum(1) > 0) & (np.abs(head[:, :3]).max(1) < 1e6)
@@ -173,6 +202,16 @@ def head_track(record: dict, offset: int, length: int) -> tuple[np.ndarray, dict
     for c in record.get("cuts") or []:
         if 0 <= c - offset < length - 1:
             cuts[c - offset] = True
+    frozen_reason = frozen_head_track(pose, ok)
+    if frozen_reason is not None:
+        world_from_head[:] = np.nan
+        return world_from_head, {
+            "tracked_source": 0.0,
+            "jump_frames": 0,
+            "cuts": int(cuts.sum()),
+            "frozen_slam": True,
+            "frozen_reason": frozen_reason,
+        }
     bad = jumps(world_from_head, cuts)
     world_from_head[bad] = np.nan
     return world_from_head, {"tracked_source": float(ok.mean()), "jump_frames": int(bad.sum()),
@@ -235,8 +274,13 @@ def load(root: Root, episode: int) -> EgoEpisode:
             lens_notes["delivered_k"] = [lens.fx, lens.fy, lens.cx, lens.cy]
             lens = lens.with_vector(np.array([*k, 0.0, 0.0, 0.0]))
         source = "upstream" if found == "aria" else "recorded"
+        pose_desc = (
+            f"none: {track_notes['frozen_reason']}"
+            if track_notes.get("frozen_slam")
+            else "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"
+        )
         pose_notes |= {"egoverse_prefix": record["prefix"], "frame_offset": offset, "lag_s": 0.0,
-                       "pose": "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"}  # fmt: skip
+                       "pose": pose_desc}  # fmt: skip
     elif found == "aria" and "delivered_k" not in lens_notes:
         lens_notes["delivered_k"] = [lens.fx, lens.fy, lens.cx, lens.cy]
         lens = lens.with_vector(np.array([*ARIA_LENS, 0.0, 0.0, 0.0]))
@@ -257,6 +301,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
                 source=source,
                 head_from_camera=np.eye(4),
                 calibration_info=calibration_info(ROOT_DEVICES.get(name, {found})),
+                role="ego",
             ),
         ),
         hands=hand_pose.hands(rows),

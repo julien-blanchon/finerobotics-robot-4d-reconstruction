@@ -156,7 +156,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         world_up=np.array([0.0, -1.0, 0.0]),
         gravity_aligned=True,
         metric=True,
-        cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
+        cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4), mount="dynamic"),),
         hands=unify(joints, present, valid, None),
         hand_source="publisher:observation.state 21 OpenPose joints, world (VIO) frame",
         notes={

@@ -225,10 +225,16 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
     from r4r.rago.robot import HINGE, compile_model
 
     assets = assets or Assets()  # shared by the descriptions of one dataset
+    model = compile_model(source)
     if source.suffix.lower() == ".urdf":
         visuals = _urdf_visuals(source, assets)
     else:
-        visuals = _mjcf_visuals(compile_model(source), source.parent, assets)
+        visuals = _mjcf_visuals(model, source.parent, assets)
+    limits: dict[str, tuple[float, float]] = {}
+    for j in range(model.njnt):
+        if model.jnt_limited[j]:
+            lo, hi = model.jnt_range[j]
+            limits[model.joint(j).name] = (float(lo), float(hi))
     chain = {j for joints in bases.values() for j in joints}
     held = {robot.joint_body[i] for i, j in enumerate(robot.joint_names) if j in chain}
     dropped = {b for b in held if robot.body_names[b] not in bases}
@@ -278,22 +284,31 @@ def urdf(  # noqa: C901  (one pass over the tree; the cases are the module doc's
         for k, i in enumerate(joints):
             last = k == len(joints) - 1
             axis, anchor, reference = axes[i], anchors[i], float(references[i])
+            jname = robot.joint_names[i]
+            jlim = limits.get(jname)
             if robot.joint_kind[i] == HINGE:
                 pose = start @ _translation(anchor) @ _axis_angle(axis, -reference)
                 after = _translation(-anchor)
-                kind = "continuous"
+                kind = "revolute" if jlim is not None else "continuous"
             else:
                 pose = start @ _translation(-axis * reference)
                 after = np.eye(4)
                 kind = "prismatic"
             direct = last and np.allclose(after, np.eye(4), atol=0, rtol=0)
-            child = body if direct else f"{body}__{robot.joint_names[i]}"
+            child = body if direct else f"{body}__{jname}"
             if not direct:
                 link(child)
-            element = joint(kind, robot.joint_names[i], parent, child, pose)
+            element = joint(kind, jname, parent, child, pose)
             ET.SubElement(element, "axis", xyz=" ".join(repr(float(v)) for v in axis))
-            if kind == "prismatic":
-                ET.SubElement(element, "limit", lower="-1e3", upper="1e3", effort="0", velocity="0")
+            if kind == "revolute" and jlim is not None:
+                ET.SubElement(
+                    element, "limit", lower=repr(jlim[0]), upper=repr(jlim[1]), effort="0", velocity="0"
+                )
+            elif kind == "prismatic":
+                lo, hi = jlim if jlim is not None else (-1e3, 1e3)
+                ET.SubElement(
+                    element, "limit", lower=repr(lo), upper=repr(hi), effort="0", velocity="0"
+                )
             if robot.joint_names[i] in mimic:
                 source_joint, offset, gain = mimic[robot.joint_names[i]]
                 ET.SubElement(

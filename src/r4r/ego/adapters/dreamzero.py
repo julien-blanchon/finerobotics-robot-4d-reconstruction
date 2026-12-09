@@ -15,16 +15,24 @@ each episode is an EgoVerse mecka clip (reports/g2.md):
 - mecka (`finerobotics/egoverse` `datasets/mecka`): a constant pinhole in
   `observation.hand_pose.camera` `[fx fy cx cy W H]` (delivered 512×288, distortion 0); hands in
   the camera frame (OpenCV, metres) as `observation.hand_pose.<side>_<joint>` with only the wrist
-  and the five tips valid (`*_joint_valid`), `*_valid` per hand. No head pose.
+  and the five tips valid (`*_joint_valid`), `*_valid` per hand.
+- head pose and per-episode K (2026-12-02): EgoVerse's own mecka zarr of the same uid
+  (`r4r.ego.egoverse_store`, `processed_v3/mecka/{freeform,flagship}/<uid>.zarr`, frame i = row i,
+  the zarr one frame longer), as the egoverse mecka root (`adapters.egoverse`): world_from_camera,
+  gravity z-up, metric, jump frames NaN, recorded K scaled to 512×288. The 914 clips without a
+  twin have no EgoVerse record either: pose NaN, mecka constant K, no hands.
 """
 
 from __future__ import annotations
 
 import functools
+import os
 
 import numpy as np
 import pyarrow.parquet as pq
 
+from r4r.ego import egoverse_store
+from r4r.ego.adapters.egoverse import QA, calibration_info, head_track, recorded_lens
 from r4r.ego.episode import Camera, EgoEpisode
 from r4r.ego.hands import OPENPOSE, hand_valid, unify
 from r4r.ego.lens import Lens
@@ -39,10 +47,12 @@ from r4r.ego.source import (
 )
 
 KEY = "front"
+# the mecka root at a revision that exists (squashes drop the earlier ones; delivered hand
+# columns are the same at every revision): egoverse's head after its 2026-12-02 pose redo
 MECKA = Root(
     repo="finerobotics/egoverse",
     root="datasets/mecka",
-    revision="fa03c2d9eecec3d62976df88258a4de3a92f275e",
+    revision=os.environ.get("R4R_DREAMZERO_MECKA_REVISION", "eda9790dc26ea63dc23d9d778a476b8bb3378d86"),
 )
 SIDES = ("left", "right")
 # Mecka's pinhole `fx fy cx cy` at 512×288: one value over the whole root (episode stats)
@@ -142,15 +152,32 @@ def load(root: Root, episode: int) -> EgoEpisode:
     height, width = info(root)["features"][f"observation.images.{KEY}"]["shape"][:2]
     assert (lens.width, lens.height) == (width, height), (lens, width, height)
     valid = hand_valid(flags, joints, present)
+    record = egoverse_store.lookup(uid)
+    world_from_head = np.full((length, 4, 4), np.nan)
+    pose_notes: dict = {"pose": "none in the EgoVerse store"}
+    source = "upstream"
+    if record is not None and record["total_frames"] != length + 1:  # zarr reprocessed: not aligned
+        pose_notes = {"pose": f"none: EgoVerse zarr {record['prefix']} has {record['total_frames']} frames, "
+                              f"this clip {length} (+1 expected; reprocessed upstream)"}  # fmt: skip
+        record = None
+    if record is not None:
+        world_from_head, pose_notes = head_track(record, 0, length)
+        k = recorded_lens(record, width, height, "mecka")
+        if k is not None:
+            lens = lens.with_vector(np.array([*k, 0.0, 0.0, 0.0]))
+            source = "recorded"
+        pose_notes |= {"egoverse_prefix": record["prefix"], "frame_offset": 0, "lag_s": 0.0,
+                       "pose": "EgoVerse obs_head_pose (world_from_camera, wxyz, z-up)"}  # fmt: skip
     return EgoEpisode(
         dataset="dreamzero-egoverse-360-pretrain",
         episode=episode,
         fps=float(info(root)["fps"]),
-        world_from_head=np.full((length, 4, 4), np.nan),
+        world_from_head=world_from_head,
         world_up=np.array([0.0, 0.0, 1.0]),
-        gravity_aligned=False,
-        metric=False,
-        cameras=(Camera(key=KEY, lens=lens, source="upstream", head_from_camera=np.eye(4)),),
+        gravity_aligned=True,
+        metric=True,
+        cameras=(Camera(key=KEY, lens=lens, source=source, head_from_camera=np.eye(4),
+                        calibration_info=calibration_info({"mecka"})),),
         hands=unify(joints, present, valid, None),
         hand_source="egoverse-mecka:observation.hand_pose (wrist + 5 tips), camera frame",
         notes={
@@ -158,5 +185,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "uid": uid,
             "frame_offset": 0,
             "valid_fraction": valid.mean(0).tolist(),
+            **pose_notes,
+            "base_qa": QA,
         },
     )

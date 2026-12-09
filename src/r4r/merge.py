@@ -183,12 +183,21 @@ def group_mapping(
 
 
 # Station blocks that change what the published replayer must know: the joint map, the end
-# effectors or the description (ABC-130k's linear-gripper stations, `r4r.data.priors`)
+# effectors, the description, or a camera lens (ABC-130k's linear-gripper and fisheye stations,
+# `r4r.data.priors`)
 STATION_ROBOT_KEYS = ("joints", "ee", "description")
 
 
+def _station_has_lens(block: Mapping[str, object]) -> bool:
+    cameras = block.get("cameras")
+    return isinstance(cameras, dict) and any(
+        isinstance(c, dict) and c.get("lens") is not None for c in cameras.values()
+    )
+
+
 def _station_key(root: Path, episode: int) -> str | None:
-    """The episode's station when its block sets `STATION_ROBOT_KEYS` (else None)."""
+    """The episode's station when its block sets `STATION_ROBOT_KEYS` or a camera lens
+    (else None)."""
 
     from r4r.data.lerobot import _root
     from r4r.data.priors import load_episode_record
@@ -199,19 +208,47 @@ def _station_key(root: Path, episode: int) -> str | None:
     record = load_episode_record(root, episode)
     station = None if record is None else record.station
     block = stations.get(station) if station is not None else None
-    return station if block and any(k in block for k in STATION_ROBOT_KEYS) else None
+    return (
+        station
+        if block and (any(k in block for k in STATION_ROBOT_KEYS) or _station_has_lens(block))
+        else None
+    )
 
 
 def _robot_signature(root: Path, layout: JsonObject, group: str | None, station: str | None) -> str:
     """What the published description of (group, station) episodes depends on: the joint map
-    (without offsets), the end effectors and the description file."""
+    (without offsets), the end effectors, the description file and each camera's lens."""
 
     from r4r.data.lerobot import _episode_priors
 
     priors = _episode_priors(root, group, station)
     ee = {k: repr(v) for k, v in sorted(priors.ee.items())}
+    lenses = {
+        cam: priors.cameras[cam].lens if cam in priors.cameras else "pinhole"
+        for key in sorted(layout["cameras"])
+        for cam in (key.removeprefix("observation.images.").removeprefix("observation."),)
+    }
     mapping = _published_map(group_mapping(root, layout, group, station))
-    return json.dumps([mapping, ee, priors.description], default=str)
+    return json.dumps([mapping, ee, priors.description, lenses], default=str)
+
+
+def _station_group_name(
+    root: Path, group: str | None, station: str, existing: set[str | None]
+) -> str:
+    """Published `robot.json` group name for a station block, disambiguated by lens if needed."""
+
+    from r4r.data.lerobot import _episode_priors
+
+    priors = _episode_priors(root, group, station)
+    stem = Path(priors.description).stem if priors.description else f"station-{station}"
+    name = stem if group is None else f"{group}.{stem}"
+    if name in existing:
+        tag = "-".join(sorted({c.lens for c in priors.cameras.values()}))
+        if tag and f"{name}-{tag}" not in existing:
+            return f"{name}-{tag}"
+    while name in existing:
+        name += "_"
+    return name
 
 
 def mapping_groups(
@@ -250,8 +287,6 @@ def mapping_groups(
         return None
     if all(v == level for v in signs.values()):
         return None
-    from r4r.data.lerobot import _episode_priors
-
     names: dict[str, str | None] = {}  # signature -> published group name
     keys: dict[str | None, tuple[str | None, str | None]] = {}
     out: dict[str | None, list[int]] = {}
@@ -265,11 +300,7 @@ def mapping_groups(
         elif station is None:
             name = group
         else:
-            described = _episode_priors(root, group, station).description
-            stem = Path(described).stem if described else f"station-{station}"
-            name = stem if group is None else f"{group}.{stem}"
-            while name in names.values():
-                name += "_"
+            name = _station_group_name(root, group, station, set(names.values()))
         names.setdefault(sign, name)
         keys.setdefault(name, key)
         out.setdefault(name, []).extend(members)
@@ -713,7 +744,8 @@ def model_from_keys(root: Path, layout: JsonObject, keys: JsonObject, assets: ob
     cameras = {}
     for key, facts in layout["cameras"].items():
         cam = key.removeprefix("observation.images.").removeprefix("observation.")
-        cameras[cam] = {"video": key, "lens": facts["camera.lens"], "mount": facts["camera.mount"]}
+        lens = ee_priors.cameras[cam].lens if cam in ee_priors.cameras else facts["camera.lens"]
+        cameras[cam] = {"video": key, "lens": lens, "mount": facts["camera.mount"]}
     free = set(keys["bodies"])
     origins = {b: (robot.body(b), first_joint_name(robot, robot.body(b))) for b in sorted(free)}
     fitted = priors.kinematics

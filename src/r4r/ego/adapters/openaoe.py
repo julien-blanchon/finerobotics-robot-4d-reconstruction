@@ -50,11 +50,31 @@ COLUMNS = (
     f"{P}.hand_valid",
 )
 SOURCE_SIZES = ((1920, 1080), (1280, 720))
+# Corrupt-K guards (2026-12-09 audit, 204 of 20,411 eps):
+# - 117 placeholder-K eps have exact square source fx = fy = 1921.0 (1920+1, ~1.5x too large);
+# - 87 HONOR DNN-AN00/MEY-AN00 eps have quarter-focal K (delivered fx ≈ 86.1, hfov ≈ 142.8°;
+#   widest legitimate wide-angle lens in OpenAoE is 111.2°). Both distort 3D hands & SLAM.
+PLACEHOLDER_F = 1921.0
+MAX_HFOV_DEG = 130.0
 
 
 @functools.cache
 def mano_model(path: Path = MANO_PATH) -> ManoModel:
     return ManoModel(path)
+
+
+def validate_intrinsics(fx: float, fy: float, lens: Lens) -> None:
+    """Refuse OpenAoE's two corrupt-K cohorts (placeholder 1921 and quarter-focal HONOR > 130°)."""
+    if abs(fx - PLACEHOLDER_F) < 0.5 and abs(fy - PLACEHOLDER_F) < 0.5:
+        raise ValueError(
+            f"corrupt placeholder intrinsics (source fx={fx:.2f}, fy={fy:.2f}; expected real device K)"
+        )
+    hfov = lens.fov_deg()["h"]
+    if not np.isfinite(hfov) or hfov > MAX_HFOV_DEG:
+        raise ValueError(
+            f"corrupt quarter-focal intrinsics (delivered fx={lens.fx:.2f}, fy={lens.fy:.2f}, "
+            f"hfov={hfov:.1f} deg > {MAX_HFOV_DEG:.0f} deg)"
+        )
 
 
 def nested(values: object, shape: tuple[int, ...]) -> np.ndarray:
@@ -117,6 +137,7 @@ def load(root: Root, episode: int) -> EgoEpisode:
         width=source_w,
         height=source_h,
     ).mapped(PixelMap.resize(source_w, source_h, width, height), width, height)
+    validate_intrinsics(fx, fy, lens)
 
     world_from_head = from_pose7(nested(rows[f"{P}.camera_pose"], (7,)))
     pose_valid = rows[f"{P}.camera_pose_valid"].to_numpy(bool)

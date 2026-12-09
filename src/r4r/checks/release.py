@@ -116,7 +116,7 @@ def episodes_table(files, wanted) -> pa.Table:
 def _episode_columns(name: str) -> bool:
     if name in ("episode_index", "length", "data/chunk_index", "data/file_index", "source/is_simulation"):
         return True
-    if name in ("r4r/valid", "r4r/route", "r4r/error", "r4r/group"):
+    if name in ("r4r/valid", "r4r/route", "r4r/error", "r4r/group", "r4r/base/tracked_fraction"):
         return True
     if re.match(r"r4r/camera/[^/]+/(source|verdict|error_px|qa_px|link|link_from_camera)$", name):
         return True
@@ -469,7 +469,10 @@ def pose_spans(table: pa.Table, info: dict) -> dict[str, tuple[np.ndarray, np.nd
 def check_frozen(table: pa.Table, spans: dict) -> Result:
     """A pose constant over the whole episode while another pose of the episode moves (> 5 cm),
     in an episode published valid; a pose constant in most episodes is so by design (a static
-    camera, a fixed base)."""
+    camera, a fixed base). On ego / single-pose roots (where `ee.*.pose` are absent or all NaN
+    so no other pose moves), a strictly constant `observation.base.pose` over >= MIN_FROZEN
+    frames with `r4r/base/tracked_fraction > 0` (or finite base pose when moving in most episodes)
+    is also flagged as frozen SLAM."""
 
     length = _floats(table, "length")
     valid = _valid(table) & (np.isnan(length) | (length >= MIN_FROZEN))  # a few frames stand still anyway
@@ -485,13 +488,32 @@ def check_frozen(table: pa.Table, spans: dict) -> Result:
         if share <= BY_DESIGN:
             frozen_any |= frozen
         moving_any |= finite & (trans > MOVING_M)
-    bad = frozen_any & moving_any & valid
+    base_frozen = np.zeros(table.num_rows, bool)
+    if "observation.base.pose" in spans:
+        b_trans, b_quat, b_cnt = spans["observation.base.pose"]
+        b_finite = np.isfinite(b_trans) & np.isfinite(b_quat)
+        b_const = b_finite & (b_trans < FROZEN_M) & (b_quat < FROZEN_Q)
+        enough = np.isnan(b_cnt) | (b_cnt >= MIN_FROZEN)
+        if "r4r/base/tracked_fraction" in table.column_names:
+            tracked = _floats(table, "r4r/base/tracked_fraction") > 0
+            base_frozen = b_const & tracked & enough
+        else:
+            b_share = float(b_const.sum() / max(b_finite.sum(), 1))
+            if b_share <= BY_DESIGN:
+                other_moving = np.zeros(table.num_rows, bool)
+                for c, (trans, quat, _) in spans.items():
+                    if c != "observation.base.pose" and not c.startswith("observation.camera."):
+                        other_moving |= np.isfinite(trans) & np.isfinite(quat)
+                base_frozen = b_const & ~other_moving & enough
+        if base_frozen.any():
+            detail["observation.base.pose"]["single_pose_frozen"] = int((base_frozen & valid).sum())
+    bad = ((frozen_any & moving_any) | base_frozen) & valid
     n, total = int(bad.sum()), int(valid.sum())
     if not spans:
         return Result("frozen_signal", "skip", "no per-episode pose stats")
     fail = n >= 2 and n > FROZEN_SHARE * total
     return Result("frozen_signal", "fail" if fail else ("warn" if n else "ok"),
-                  f"{n} of {total} valid episodes with a pose constant over the episode while another moves",
+                  f"{n} of {total} valid episodes with a frozen pose (constant over the episode)",
                   n, total, [int(i) for i in index[bad][:10]], detail)  # fmt: skip
 
 

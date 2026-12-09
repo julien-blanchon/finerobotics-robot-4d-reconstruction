@@ -113,6 +113,8 @@ class Robot[L: IntVar, J: IntVar, C: IntVar]:
     free_cameras: dict[str, Freedom]
     free_bodies: dict[str, Freedom]
     nq: int
+    # Per-joint (lower, upper) limits from MuJoCo (rad for hinge, m for slide), or None if free
+    joint_limits: tuple[tuple[float, float] | None, ...] = ()
 
     def body(self, name: str) -> int:
         return self.body_names.index(name)
@@ -394,6 +396,13 @@ def load_robot(
         free_cameras={name: f for (kind, name), f in priors.items() if kind == "camera"},
         free_bodies={name: f for (kind, name), f in priors.items() if kind == "body"},
         nq=int(model.nq),
+        joint_limits=tuple(
+            (float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1]))
+            if bool(model.jnt_limited[j])
+            and float(model.jnt_range[j, 0]) < float(model.jnt_range[j, 1])
+            else None
+            for j in range(model.njnt)
+        ),
     )
 
 

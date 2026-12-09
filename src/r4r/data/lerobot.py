@@ -803,6 +803,12 @@ def _floating(
     longest = FILL_FRAMES if pose.fill is None else pose.fill
     rotation, position, done = _filled(rotation, position, longest)
     rotation, position = rotation[index], position[index]
+    if pose.world_rotation is not None:
+        q = torch.tensor(pose.world_rotation, dtype=rotation.dtype)
+        q = q / q.norm()
+        rw = se3.quaternion_to_matrix(q)
+        rotation = rw @ rotation
+        position = position @ rw.T
     return torch.cat([position, rotations.zyx_angles(rotation)], dim=1), done[index]
 
 

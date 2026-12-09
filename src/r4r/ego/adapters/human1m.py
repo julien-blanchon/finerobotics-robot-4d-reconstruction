@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from r4r.ego.adapters.egoverse import frozen_head_track
 from r4r.ego.episode import Camera, EgoEpisode
-from r4r.ego.frames import quat_to_matrix, transform
+from r4r.ego.frames import matrix_to_quat, quat_to_matrix, transform
 from r4r.ego.hands import hand_valid, to_openpose, unify
 from r4r.ego.lens import Lens, PixelMap
 from r4r.ego.source import Root, column, episode_meta, episode_rows, info
@@ -196,6 +197,14 @@ def load(root: Root, episode: int, self_k: dict | None = None) -> EgoEpisode:
     world_from_head = transform(rotation, position)
     lost = ~np.isfinite(world_from_head).all((-1, -2)) | (np.abs(position).sum(-1) == 0)
     world_from_head[lost] = np.nan
+    ok_head = np.isfinite(world_from_head).all((-1, -2))
+    pose7 = np.full((len(world_from_head), 7), np.nan)
+    if ok_head.any():
+        pose7[ok_head, :3] = world_from_head[ok_head, :3, 3]
+        pose7[ok_head, 3:] = matrix_to_quat(world_from_head[ok_head, :3, :3])
+    frozen_reason = frozen_head_track(pose7, ok_head)
+    if frozen_reason is not None:
+        world_from_head[:] = np.nan
 
     joints = np.stack(
         [
@@ -242,5 +251,10 @@ def load(root: Root, episode: int, self_k: dict | None = None) -> EgoEpisode:
             "hand_mask_nan_fraction": mask_nan.mean(0).tolist(),
             "source_size_assumed": SOURCE_SIZE,
             "hands_flag_but_zero": float((flags & ~valid & present.any(-1)).mean()),
+            **(
+                {"pose": f"none: {frozen_reason}", "frozen_slam": True}
+                if frozen_reason is not None
+                else {}
+            ),
         },
     )

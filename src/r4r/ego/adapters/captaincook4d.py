@@ -160,7 +160,7 @@ def spatial_hands(packets: dict, length: int) -> tuple[np.ndarray, np.ndarray]:
     """World joints [T, 2, 26, 3] (NaN where the hand is not valid) and hand flags [T, 2] of si packets."""
     joints = np.full((length, 2, 26, 3), np.nan)
     flags = np.zeros((length, 2), bool)
-    for i in range(length):
+    for i in range(min(length, len(packets))):
         state = packets[i][1].state
         valid = int(np.asarray(state["_valid"]).reshape(-1)[0])
         data = bytes(state["_data"])
@@ -170,6 +170,12 @@ def spatial_hands(packets: dict, length: int) -> tuple[np.ndarray, np.ndarray]:
                 joints[i, side] = block[:, 4:7]
                 flags[i, side] = True
     return joints, flags
+
+
+def _allowed_tail_pad(length: int) -> int:
+    """Maximum trailing shortfall allowed between an upstream sync pickle and the delivered video
+    (8 recordings have 2-18 fewer sync pose entries than video frames, <= 0.06 % at the tail)."""
+    return max(20, int(0.002 * length))
 
 
 def jumps(world_from_head: np.ndarray) -> np.ndarray:
@@ -199,19 +205,26 @@ def load(root: Root, episode: int) -> EgoEpisode:
     if poses is None:
         world_from_head = np.full((t, 4, 4), np.nan)
         notes["pose"] = "no sync pv_pose upstream"
+        n_pose = 0
     else:
-        assert len(poses) == t, (len(poses), t)
-        rows = np.stack([np.asarray(poses[i][1], np.float64) for i in range(t)])
+        n_pose = len(poses)
+        pad = t - n_pose
+        assert 0 <= pad <= _allowed_tail_pad(t), (n_pose, t)
+        rows = np.stack([np.asarray(poses[i][1], np.float64) for i in range(n_pose)])
         world_from_source = np.swapaxes(rows, -1, -2)
-        world_from_head = world_from_source @ transform(OPENGL_FROM_OPENCV, np.zeros(3))
-        lost = ~np.isfinite(world_from_head).all((-1, -2)) | (np.abs(rows).sum((-1, -2)) == 0)
-        world_from_head[lost] = np.nan
+        world_from_head = np.full((t, 4, 4), np.nan)
+        valid_poses = world_from_source @ transform(OPENGL_FROM_OPENCV, np.zeros(3))
+        lost = ~np.isfinite(valid_poses).all((-1, -2)) | (np.abs(rows).sum((-1, -2)) == 0)
+        valid_poses[lost] = np.nan
+        world_from_head[:n_pose] = valid_poses
         jumped = jumps(world_from_head)
         world_from_head[jumped] = np.nan
         notes["pose_jump_frames"] = int(jumped.sum())
-        stamps = np.array([poses[i][0] for i in range(t)], np.float64)
+        stamps = np.array([poses[i][0] for i in range(n_pose)], np.float64)
         notes["pose_dt_ms"] = float(np.median(np.diff(stamps)) / 1e4)
-        notes["pose_lost"] = float(lost.mean())
+        notes["pose_lost"] = float((lost.sum() + pad) / t)
+        if pad:
+            notes["pose_tail_pad"] = pad
 
     if packets is None or poses is None:
         hands = none(t)
@@ -219,14 +232,19 @@ def load(root: Root, episode: int) -> EgoEpisode:
             "no sync spatial upstream" if packets is None else "no pose to bring them in"
         )
     else:
-        assert len(packets) == t, (len(packets), t)
+        n_si = len(packets)
+        si_pad = t - n_si
+        assert 0 <= si_pad <= _allowed_tail_pad(t), (n_si, t)
         world, flags = spatial_hands(packets, t)
         world21, present = to_openpose(world, "openxr26")
         joints = apply(invert(world_from_head)[:, None], world21)
         hands = unify(joints, present, hand_valid(flags, joints, present), None)
-        si_stamps = np.array([packets[i][0] for i in range(t)], np.float64)
-        pv_stamps = np.array([poses[i][0] for i in range(t)], np.float64)
+        n_both = min(n_si, n_pose)
+        si_stamps = np.array([packets[i][0] for i in range(n_both)], np.float64)
+        pv_stamps = np.array([poses[i][0] for i in range(n_both)], np.float64)
         notes["si_minus_pv_ms"] = np.percentile((si_stamps - pv_stamps) / 1e4, [5, 50, 95]).tolist()
+        if si_pad:
+            notes["spatial_tail_pad"] = si_pad
 
     return EgoEpisode(
         dataset="captaincook4d-hololens",

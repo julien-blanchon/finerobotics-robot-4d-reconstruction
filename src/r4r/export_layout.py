@@ -806,7 +806,8 @@ def push_layout(
 
     data, videos = referenced(info, episodes)
     meta = {p for p in final if p.startswith("meta/episodes/")}
-    orphans = sorted(p for p in final if p not in data | videos | meta)
+    keep = data | videos | meta
+    orphans = sorted(p for p in final if p not in keep)
     problems = [f"missing {p}" for p in sorted((data | videos) - set(final))]
     count: dict[str, int] = {}
     for c, f in zip(episodes["data/chunk_index"].to_pylist(),

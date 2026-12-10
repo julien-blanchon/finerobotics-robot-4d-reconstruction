@@ -74,6 +74,7 @@ episodes table. End effectors and fingertips likewise.
 - **dtype:** `float32` for every per-frame feature (LeRobot's float dtype; replay is exact to
   its rounding). Per-episode replay parameters are `float64`.
 - **First and last frame:** written like every other frame, never fitted, chosen or scored.
+- **Depth video codec (universal FineRobotics standard, 2026-12-10):** Every depth video stream (`observation.images.<cam>_depth`, paired to `observation.images.<cam>` via `camera.depth_key` and/or `_depth` suffix) MUST be encoded with **FFV1 v3 lossless all-intra (`-c:v ffv1 -level 3 -g 1 -coder 0 -context 0 -slices 4 -pix_fmt gray16le -movflags +faststart`)** (`gray16le` at 1 mm/code `0..65.535 m` for all new depth datasets, or `gray12le` when losslessly transcoding an existing 12-bit quantized source). This guarantees O(1) 1-frame random-access decode for training dataloaders, fast browser WASM decoding, and full LeRobot FFV1 alignment.
 
 ## Per-frame features (data parquet)
 

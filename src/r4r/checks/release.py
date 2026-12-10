@@ -399,7 +399,10 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None, *, simula
         if not ok.any():
             continue
         fx, fy, cx, cy = (k[:, i] for i in range(4))
-        stereo = width / height >= STEREO_ASPECT
+        intr_feat = info["features"].get(f"observation.camera.{cam}.intrinsics") or {}
+        vid_key = (intr_feat.get("info") or {}).get("camera") or f"observation.images.{cam}"
+        vinfo = (info["features"].get(vid_key) or info["features"].get(f"observation.images.{cam}") or {}).get("info") or {}
+        stereo = width / height >= STEREO_ASPECT or vinfo.get("camera.stereo") == "sbs"
         half = width / 2 if stereo else width
         u = (cx % half) / half if stereo else cx / width
         v = cy / height
@@ -408,7 +411,6 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None, *, simula
             off_centre &= (np.abs(cx - dcx) > 2.0) | (np.abs(cy - dcy) > 2.0)
         median = np.median(fx[ok])
         ratio = fx / median
-        vinfo = (info["features"].get(f"observation.images.{cam}") or {}).get("info") or {}
         cal = vinfo.get("camera.calibration") or {}
         multi_device = bool(cal.get("params_per_episode"))
         if multi_device:
@@ -558,35 +560,50 @@ def pose_spans(table: pa.Table, info: dict) -> dict[str, tuple[np.ndarray, np.nd
 
 def check_frozen(table: pa.Table, spans: dict, *, simulated: bool = False) -> Result:
     """A pose constant over the whole episode while another pose of the episode moves (> 5 cm),
-    in an episode published valid; a pose constant in most episodes is so by design (a static
-    camera, a fixed base). On ego / single-pose roots (where `ee.*.pose` are absent or all NaN
-    so no other pose moves), a strictly constant `observation.base.pose` over >= MIN_FROZEN
-    frames with `r4r/base/tracked_fraction > 0` (or finite base pose when moving in most episodes)
-    is also flagged as frozen SLAM."""
+    in an episode published valid; a pose constant in most episodes (evaluated per `r4r/group`
+    when present) is so by design (a static camera, a fixed base, a locked-waist or single-arm
+    subset). On ego / single-pose roots (where `ee.*.pose` are absent or all NaN so no other
+    pose moves), a strictly constant `observation.base.pose` over >= MIN_FROZEN frames with
+    `r4r/base/tracked_fraction > 0` (or finite base pose when moving in most episodes) is also
+    flagged as frozen SLAM."""
 
     length = _floats(table, "length")
     valid = _valid(table) & (np.isnan(length) | (length >= MIN_FROZEN))  # a few frames stand still anyway
     index = np.asarray(_column(table, "episode_index"))
+    groups = np.array([g or "" for g in _column(table, "r4r/group")], dtype=object)
+    unique_groups = np.unique(groups)
     frozen_any = np.zeros(table.num_rows, bool)
     moving_any = np.zeros(table.num_rows, bool)
     detail = {}
     fm, fq = (SIM_FROZEN_M, SIM_FROZEN_Q) if simulated else (FROZEN_M, FROZEN_Q)
-    fixed_sim_base = False
-    if simulated and "observation.base.pose" in spans:
-        b_tr, b_qr, b_cnt = spans["observation.base.pose"]
-        b_fin = np.isfinite(b_tr) & np.isfinite(b_qr)
-        b_en = np.isnan(b_cnt) | (b_cnt >= MIN_FROZEN)
-        fixed_sim_base = float((b_fin & b_en & (b_tr < fm) & (b_qr < fq)).sum() / max(b_fin.sum(), 1)) > BY_DESIGN
     for c, (trans, quat, cnt) in spans.items():
         finite = np.isfinite(trans) & np.isfinite(quat)
         enough = np.isnan(cnt) | (cnt >= MIN_FROZEN)  # sparse detections (e.g. 1 frame) trivially have min == max
         frozen = finite & enough & (trans < fm) & (quat < fq)
         share = float(frozen.sum() / max(finite.sum(), 1))
         detail[c] = {"frozen": int(frozen.sum()), "share": round(share, 4)}
-        # In simulation with a fixed base (e.g. DexEngine), a stationary virtual camera is not frozen SLAM
-        if share <= BY_DESIGN and not (fixed_sim_base and c.startswith("observation.camera.")):
-            frozen_any |= frozen
         moving_any |= finite & (trans > MOVING_M)
+    for group in unique_groups:
+        gmask = groups == group
+        fixed_sim_base = False
+        if simulated and "observation.base.pose" in spans:
+            b_tr, b_qr, b_cnt = spans["observation.base.pose"]
+            b_fin = gmask & np.isfinite(b_tr) & np.isfinite(b_qr)
+            b_en = np.isnan(b_cnt) | (b_cnt >= MIN_FROZEN)
+            fixed_sim_base = float((b_fin & b_en & (b_tr < fm) & (b_qr < fq)).sum() / max(b_fin.sum(), 1)) > BY_DESIGN
+        for c, (trans, quat, cnt) in spans.items():
+            finite = gmask & np.isfinite(trans) & np.isfinite(quat)
+            enough = np.isnan(cnt) | (cnt >= MIN_FROZEN)
+            frozen = finite & enough & (trans < fm) & (quat < fq)
+            share = float(frozen.sum() / max(finite.sum(), 1))
+            if len(unique_groups) > 1:
+                detail[c].setdefault("by_group", {})[group or "_default"] = {
+                    "frozen": int(frozen.sum()),
+                    "share": round(share, 4),
+                }
+            # In simulation with a fixed base (e.g. DexEngine), a stationary virtual camera is not frozen SLAM
+            if share <= BY_DESIGN and not (fixed_sim_base and c.startswith("observation.camera.")):
+                frozen_any |= frozen
     base_frozen = np.zeros(table.num_rows, bool)
     if "observation.base.pose" in spans:
         b_trans, b_quat, b_cnt = spans["observation.base.pose"]
@@ -597,13 +614,15 @@ def check_frozen(table: pa.Table, spans: dict, *, simulated: bool = False) -> Re
             tracked = _floats(table, "r4r/base/tracked_fraction") > 0
             base_frozen = b_const & tracked & enough
         else:
-            b_share = float(b_const.sum() / max(b_finite.sum(), 1))
-            if b_share <= BY_DESIGN:
-                other_moving = np.zeros(table.num_rows, bool)
-                for c, (trans, quat, _) in spans.items():
-                    if c != "observation.base.pose" and not c.startswith("observation.camera."):
-                        other_moving |= np.isfinite(trans) & np.isfinite(quat)
-                base_frozen = b_const & ~other_moving & enough
+            other_moving = np.zeros(table.num_rows, bool)
+            for c, (trans, quat, _) in spans.items():
+                if c != "observation.base.pose" and not c.startswith("observation.camera."):
+                    other_moving |= np.isfinite(trans) & np.isfinite(quat)
+            for group in unique_groups:
+                gmask = groups == group
+                b_share = float((b_const & gmask).sum() / max((b_finite & gmask).sum(), 1))
+                if b_share <= BY_DESIGN:
+                    base_frozen |= b_const & gmask & ~other_moving & enough
         if base_frozen.any():
             detail["observation.base.pose"]["single_pose_frozen"] = int((base_frozen & valid).sum())
     bad = ((frozen_any & moving_any) | base_frozen) & valid

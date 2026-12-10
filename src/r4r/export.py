@@ -81,6 +81,7 @@ from r4r.merge import (
     _side_values,
     _stats,
     _union,
+    _video_widths,
     _write_card,
     _write_robot,
     checks_of,
@@ -238,9 +239,10 @@ class State:
         # episode: its column exists for every episode (null where not checked), in every worker
         # alike; a sample (`r4r.checks.gripper_sample`) is published in `meta/info.json` only
         self.gripper_views: dict[int, dict[str, str]] | None = None
+        widths = _video_widths(self.info)
         for name in dict.fromkeys(p["directory"] for p in self.context["parts"]):
             directory = reconstruction / name
-            self.checks |= checks_of(rows(directory / "checks.parquet"))
+            self.checks |= checks_of(rows(directory / "checks.parquet"), widths)
             with_integrity(self.checks, rows(directory / "integrity.parquet"))
             self.verdicts |= verdicts_of(rows(directory / "verdicts.parquet"))
             for path in [] if is_sample(directory) else view_files(directory):

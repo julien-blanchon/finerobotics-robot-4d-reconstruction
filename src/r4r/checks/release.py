@@ -173,11 +173,13 @@ def _posed(table: pa.Table, cam: str) -> np.ndarray:
 
 
 def _numeric(table: pa.Table, cam: str) -> np.ndarray:
-    """Per episode the camera's worst numeric QA (px at 512), NaN when none."""
+    """Per episode the camera's numeric QA (px at 512), NaN when none.
 
-    both = np.stack([_floats(table, f"r4r/camera/{cam}/error_px"), _floats(table, f"r4r/camera/{cam}/qa_px")])
-    with np.errstate(all="ignore"):
-        return np.where(np.isnan(both).all(0), np.nan, np.nanmax(np.nan_to_num(both, nan=-1.0), 0))
+    Prefers authoritative mask QA (`qa_px`) when finite over noisy CPU Canny `error_px`."""
+
+    qa = _floats(table, f"r4r/camera/{cam}/qa_px")
+    err = _floats(table, f"r4r/camera/{cam}/error_px")
+    return np.where(np.isfinite(qa), qa, err)
 
 
 def qa_cameras(table: pa.Table) -> list[str]:
@@ -352,6 +354,33 @@ def check_failed_valid(table: pa.Table, all_nan: set[int]) -> Result:
                   f"{n} of {table.num_rows} episodes failed (no r4r/valid column; at most {FAILED_SHARE:.0%})",
                   n, table.num_rows, [int(i) for i in index[failed][:10]])  # fmt: skip
 
+def _declared_principals(priors: dict | None, cam: str, width: int, height: int) -> list[tuple[float, float]]:
+    """Declared calibrated principal points (cx, cy) in video pixels for `cam` across priors base + stations."""
+
+    if not priors:
+        return []
+    base = (priors.get("cameras") or {}).get(cam) or {}
+    blocks = [base] if base.get("principal") is not None else []
+    for st in (priors.get("stations") or {}).values():
+        scam = (st.get("cameras") or {}).get(cam) or {}
+        if scam.get("principal") is not None:
+            blocks.append(scam)
+    out: list[tuple[float, float]] = []
+    for block in blocks:
+        p = block.get("principal")
+        if p is None or len(p) != 2:
+            continue
+        cx, cy = float(p[0]), float(p[1])
+        res = block.get("resolution") or block.get("size") or base.get("resolution") or base.get("size")
+        if res and len(res) == 2 and float(res[0]) > 0 and float(res[1]) > 0:
+            sx, sy = width / float(res[0]), height / float(res[1])
+            cx = (cx + 0.5) * sx - 0.5
+            cy = (cy + 0.5) * sy - 0.5
+        if math.isfinite(cx) and math.isfinite(cy):
+            out.append((cx, cy))
+    return out
+
+
 def check_intrinsics(table: pa.Table, info: dict, priors: dict | None, *, simulated: bool = False) -> Result:
     cams = cameras(info)
     index = np.asarray(_column(table, "episode_index"))
@@ -375,6 +404,8 @@ def check_intrinsics(table: pa.Table, info: dict, priors: dict | None, *, simula
         u = (cx % half) / half if stereo else cx / width
         v = cy / height
         off_centre = ok & ((u < CENTRE[0]) | (u > CENTRE[1]) | (v < CENTRE[0]) | (v > CENTRE[1]))
+        for dcx, dcy in _declared_principals(priors, cam, width, height):
+            off_centre &= (np.abs(cx - dcx) > 2.0) | (np.abs(cy - dcy) > 2.0)
         median = np.median(fx[ok])
         ratio = fx / median
         vinfo = (info["features"].get(f"observation.images.{cam}") or {}).get("info") or {}

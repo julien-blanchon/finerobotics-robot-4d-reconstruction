@@ -24,6 +24,7 @@ frames); an MJCF source's geoms (meshes, boxes, spheres, cylinders, capsules as 
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -102,18 +103,25 @@ def _pose(pos: np.ndarray, wxyz: np.ndarray) -> np.ndarray:
 
 
 class Assets:
-    """Mesh files the URDF references: source path → name under `assets/` (unique)."""
+    """Mesh files the URDF references: source path → content-addressed name under `assets/`.
+
+    Content hashing makes asset filenames independent of group export order and prevents
+    partial/incremental URDF exports from aliasing different meshes with the same basename
+    (e.g. YAM crank_4310/gripper.stl vs linear_4310/gripper.stl)."""
 
     def __init__(self) -> None:
         self.files: dict[Path, str] = {}
+        self._by_name: dict[str, bytes] = {}
 
     def add(self, source: Path) -> str:
         source = source.resolve()
         if source not in self.files:
-            taken = set(self.files.values())
-            name, n = source.name, 1
-            while name in taken:
-                name, n = f"{source.stem}_{n}{source.suffix}", n + 1
+            data = source.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()[:8]
+            name = f"{source.stem}-{digest}{source.suffix}"
+            if (prev := self._by_name.get(name)) is not None and prev != data:
+                name = f"{source.stem}-{hashlib.sha256(data).hexdigest()[:16]}{source.suffix}"
+            self._by_name[name] = data
             self.files[source] = name
         return f"assets/{self.files[source]}"
 

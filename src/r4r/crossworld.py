@@ -49,7 +49,7 @@ class WorldConfig:
     """`worlds` of a `crosshand` entry (`placement: "worlds"`)."""
 
     # the point of the other gripper its yellow jaw pixels look at, in its lens frame (m)
-    target: tuple[float, float, float] = (0.0, 0.03, 0.10)
+    target: tuple[float, float, float] = (0.0, 0.044, 0.125)
     stride: int = 10
     knot: int = 30
     walk_deg: float = 4.0

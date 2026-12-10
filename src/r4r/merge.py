@@ -108,8 +108,9 @@ def merge(root: Path, reconstruction: Path, dest: Path, config: MergeConfig) -> 
     checks: dict[int, JsonObject] = {}
     verdicts: dict[int, JsonObject] = {}
     views: dict[int, dict[str, str]] | None = None
+    widths = _video_widths(info)
     for directory in dict.fromkeys(part.shards[0].parent for part in parts):
-        checks |= _checks(directory)
+        checks |= _checks(directory, widths)
         verdicts |= _verdicts(directory)
         found = _gripper_views(directory)
         if found is not None:
@@ -354,13 +355,34 @@ def _summaries(shards: list[Path]) -> tuple[JsonObject, dict[int, JsonObject]]:
     return layout, records
 
 
-def _checks(directory: Path) -> dict[int, JsonObject]:
+def _video_widths(info: JsonObject) -> dict[str, float]:
+    """Camera -> video width (px) from a LeRobot root's `meta/info.json`."""
+
+    from r4r.data.lerobot import camera_name
+
+    out: dict[str, float] = {}
+    for key, feature in (info.get("features") or {}).items():
+        if feature.get("dtype") != "video":
+            continue
+        width = (feature.get("info") or {}).get("video.width")
+        names = feature.get("names") or []
+        if width is None and "width" in names:
+            width = feature["shape"][names.index("width")]
+        if width is None and len(feature.get("shape") or []) >= 2:
+            width = feature["shape"][1]
+        if width:
+            out[camera_name(key)] = float(width)
+    return out
+
+
+def _checks(directory: Path, widths: Mapping[str, float] | None = None) -> dict[int, JsonObject]:
     """Per source episode, the `r4r check` results in `directory/checks.parquet` (none when
     the checks were not run): the mean sync ρ and its flag, the frozen arm state (None when not
-    checked), and per camera its sync ρ and estimated pixel error (`r4r.checks.episode`)."""
+    checked), and per camera its sync ρ and estimated pixel error (`r4r.checks.episode`,
+    normalised to 512 px wide when `widths` is given)."""
 
     path = directory / "checks.parquet"
-    found = checks_of(pq.read_table(path).to_pylist()) if path.exists() else {}
+    found = checks_of(pq.read_table(path).to_pylist(), widths) if path.exists() else {}
     integrity = directory / "integrity.parquet"
     if integrity.exists():
         with_integrity(found, pq.read_table(integrity).to_pylist())
@@ -388,8 +410,11 @@ def with_integrity(checks: dict[int, JsonObject], table_rows: list[dict]) -> Non
         }
 
 
-def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
-    """`_checks` from the check table's rows."""
+def checks_of(
+    table_rows: list[dict], widths: Mapping[str, float] | None = None
+) -> dict[int, JsonObject]:
+    """`_checks` from the check table's rows (normalising `error_px` to 512 px wide per
+    `docs/output-spec.md` when `widths` maps camera -> video width)."""
 
     from r4r.checks.episode import CheckConfig, episode_frozen, episode_sync, episode_video_black
 
@@ -397,8 +422,8 @@ def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
     for row in table_rows:
         rows.setdefault(int(row["episode"]), []).append(row)
 
-    def value(x: float) -> float | None:
-        return None if not np.isfinite(x) else round(float(x), 3)
+    def value(x: float | None) -> float | None:
+        return None if x is None or not np.isfinite(x) else round(float(x), 3)
 
     out: dict[int, JsonObject] = {}
     for episode, found in rows.items():
@@ -408,7 +433,11 @@ def checks_of(table_rows: list[dict]) -> dict[int, JsonObject]:
             if r["method"] == "sync":
                 cameras.setdefault(r["camera"], {})["sync_rho"] = value(1.0 - r["score"])
             elif r["method"] == "camera":
-                cameras.setdefault(r["camera"], {})["error_px"] = value(r["estimate_px"])
+                px = r["estimate_px"]
+                width = None if widths is None else widths.get(str(r["camera"]))
+                if px is not None and width and np.isfinite(px):
+                    px = float(px) * 512.0 / float(width)
+                cameras.setdefault(r["camera"], {})["error_px"] = value(px)
         out[episode] = {
             "sync_rho": value(rho),
             "sync_flagged": flagged,
@@ -547,6 +576,10 @@ def _write_robot(
     for source, asset in assets.files.items():  # type: ignore[attr-defined]
         out = meta / "robot" / "assets" / asset
         out.parent.mkdir(parents=True, exist_ok=True)
+        if out.exists():
+            if out.read_bytes() != source.read_bytes():
+                raise ValueError(f"URDF asset filename collision at {out} from {source}")
+            continue
         shutil.copyfile(source, out)
     shutil.copyfile(Path(replay.__file__), meta / "robot" / "replay.py")
     shutil.copyfile(Path(replay.__file__).with_name("schema.json"), meta / "robot" / "schema.json")
@@ -1415,7 +1448,11 @@ def _quality(
             f"r4r/camera/{cam}/reasons": verdict.get("reasons") or [],
             f"r4r/camera/{cam}/qa_px": _float(verdict.get("qa_px")),
             f"r4r/camera/{cam}/risk": _float(verdict.get("risk")),
-            f"r4r/camera/{cam}/error_px": _float(camera_checks.get("error_px")),
+            f"r4r/camera/{cam}/error_px": _float(
+                verdict["check_px"]
+                if verdict.get("check_px") is not None
+                else camera_checks.get("error_px")
+            ),
         }
     if gripper_check:
         faults = record.get("gripper_faults") or {}

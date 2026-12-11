@@ -798,9 +798,20 @@ def check_data(scan: dict, valid_of: dict[int, bool], strokes_m: dict[str, float
         if scale <= 0:
             continue
         used = [(e, r) for e, r in rows if r[2] - r[1] > 0.2 * scale]
-        railed = [e for e, r in used
-                  if np.mean((r[4] - r[1] < RAIL_M) | (r[2] - r[4] < RAIL_M)) >= RAILED_FRAMES
-                  and r[1] < RAIL_M and r[2] > 0.5 * scale]  # fmt: skip
+        def _is_railed(r: tuple) -> bool:
+            v = r[4]
+            if not (r[1] < RAIL_M and r[2] > 0.5 * scale):
+                return False
+            if float(np.mean((v - r[1] < RAIL_M) | (r[2] - v < RAIL_M))) < RAILED_FRAMES:
+                return False
+            # Long continuous thin-object episodes (e.g. primebot batch3 cloth loading: ~830 frames,
+            # 11-14 smooth ramp frames across 5..35 mm) traverse many distinct intermediate openings;
+            # binary / commanded 0/1 or railed encoders jump between rails (< 6 distinct mid values).
+            span = r[2] - r[1]
+            mid = v[(v > r[1] + 0.1 * span) & (v < r[2] - 0.1 * span)]
+            return len(np.unique(np.round(mid, 4))) < 6
+
+        railed = [e for e, r in used if _is_railed(r)]
         railed_set = set(railed)
         by_file: dict[str, list[int]] = {}
         for e, _ in used:

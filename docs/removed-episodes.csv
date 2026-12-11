@@ -1,7 +1,9 @@
 dataset,fault_class,status,episodes
 abc-130k/abc-1280x720,unit_excluded,removed on the Hub,13
+abc-130k/abc-640x480,camera_no_pose,removed on the Hub,60
 abc-130k/abc-640x480,misplaced_video,removed on the Hub,33
 abc-130k/abc-640x480,not_published_upstream,removed on the Hub,2722
+abc-130k/abc-848x480,camera_no_pose,removed on the Hub,4
 abc-130k/abc-848x480,misplaced_video,removed on the Hub,96
 abc-130k/abc-848x480,not_published_upstream,removed on the Hub,50
 actionnet/actionnet,joint_jump_candidate,to_review,7653
@@ -33,6 +35,7 @@ bridgedata2/rgb3,duplicate_copy,"flagged (duplicate, kept)",177
 bridgedata2/rgb3,too_short,to_remove,5
 bridgedata2/rgb4,duplicate_copy,"flagged (duplicate, kept)",50
 bridgedata2/rgb4,too_short,to_remove,1
+captaincook4d/human-egocentric--hololens_sync_pv_video,camera_no_pose,removed on the Hub,47
 daimon-infinity/datadex,joint_jump_candidate,to_review,624
 daimon-infinity/datadex,joint_jumps,to_remove,20
 daimon-infinity/ugripper-left,duplicate_copy,"flagged (duplicate, kept)",5426
@@ -45,12 +48,14 @@ diverseumi-sample100/datasets--44a040875250d773c35b,missing_signal,to_review,121
 diverseumi-sample100/datasets--5633fbb44602738e5019,missing_signal,to_review,44
 diverseumi-sample100/datasets--c931c541048177419120,missing_signal,to_review,583
 diverseumi-sample100/datasets--dd3a4c77bd101644e260,missing_signal,to_review,679
+dreamzero-egoverse-360-pretrain/dreamzero-egoverse-360-pretrain,camera_no_pose,removed on the Hub,3779
 droid/droid,camera_no_pose,"excluded in priors, re-export pending",12088
 droid/droid,duplicate_copy,"flagged (duplicate, kept)",96
 droid/droid,idle_robot,"excluded in priors, re-export pending",1580
 droid/droid,robot_idle,"excluded in priors, re-export pending",29
 droid/droid,stale_state,"excluded in priors, re-export pending",2
 droid/droid,too_short,to_remove,267
+egoverse/mecka,camera_no_pose,removed on the Hub,2870
 fastumi-100k/fastumi-dual-arm,too_short,to_remove,2
 fastumi-100k/fastumi-single-arm,idle_robot,"excluded in priors, re-export pending",2
 fastumi-100k/fastumi-single-arm,tracker_frozen,removed on the Hub,13
@@ -68,6 +73,7 @@ galaxea-open-world/r1-lite,joint_jumps,removed on the Hub,8
 grail/unitree-g1,joint_jump_candidate,to_review,1
 grail/unitree-g1-trajectory-only,joint_jump_candidate,to_review,3
 groot-x-embodiment-sim/gr1-arms-and-waist-fourier-hands,joint_jump_candidate,to_review,99
+habit/habit,camera_no_pose,removed on the Hub,4
 high-quality-folding/high-quality-folding,camera_no_pose,"excluded in priors, re-export pending",58
 high-quality-folding/high-quality-folding,idle_robot,"excluded in priors, re-export pending",1
 high-quality-folding/high-quality-folding,joint_jump_candidate,to_review,32
@@ -82,6 +88,7 @@ hrdexdb/inspire-f1,duplicate_copy,"flagged (duplicate, kept)",471
 humanoid-everyday/g1,duplicate_copy,"flagged (duplicate, kept)",40
 humanoid-everyday/h1,joint_jump_candidate,to_review,5
 hy-embodied/hy-embodied,camera_no_pose,"excluded in priors, re-export pending",5047
+hy-embodied/hy-embodied,camera_no_pose,removed on the Hub,23
 hy-embodied/hy-embodied,duplicate_copy,"flagged (duplicate, kept)",359
 hy-embodied/hy-embodied,idle_robot,"excluded in priors, re-export pending",1
 interndata-a1-sim/agilex-split-aloha,duplicate_copy,"flagged (duplicate, kept)",8043
@@ -216,10 +223,12 @@ rw-rl-hil/rw-rl-hil,duplicate_copy,"flagged (duplicate, kept)",2
 rw-rl-hil/rw-rl-hil,joint_jump_candidate,to_review,3
 rw-rl/piperx,joint_jump_candidate,to_review,5
 rw-rl/r1lite,stale_state,to_remove,2
+rw-rl/r1lite,sync_mismatch,removed on the Hub,5
 rw-rl/so101,idle_robot,to_remove,4
 rw-rl/so101,stale_state,to_remove,1
 rw-rl/so101,too_short,to_remove,1
 sharpadex/sharpadex,duplicate_copy,"flagged (duplicate, kept)",345
+sharpadex/sharpadex,missing_signal,removed on the Hub,1
 sharpadex/sharpadex,stale_state,to_remove,3
 soft-yubi-100h/soft-yubi-100h,black_camera,"flagged (top blank by source, episode kept)",5212
 soft-yubi-100h/soft-yubi-100h,black_video,to_remove,25
@@ -232,7 +241,12 @@ trex/trex,duplicate_copy,"flagged (duplicate, kept)",28
 vista-umi-5k/fastumi-pro-20fps,cross_hand_unsolved,"excluded in priors, re-export pending",79
 vista-umi-5k/fastumi-pro-40fps,cross_hand_unsolved,"excluded in priors, re-export pending",138
 vista-umi-5k/fastumi-pro-40fps,missing_signal,"excluded in priors, re-export pending",48
-xrobotwin/jaco2-7dof,joint_jump_candidate,to_review,2
-xrobotwin/ur10e,joint_jump_candidate,to_review,3
+xrobotwin/fanuc-m710ic,urdf_kinematic_mismatch,dataset removed from the Hub,4200
+xrobotwin/flexiv-rizon4,urdf_kinematic_mismatch,dataset removed from the Hub,4200
+xrobotwin/flexiv-rizon4s,urdf_kinematic_mismatch,dataset removed from the Hub,4200
+xrobotwin/jaco2-7dof,urdf_kinematic_mismatch,dataset removed from the Hub,4200
+xrobotwin/ur10e,urdf_kinematic_mismatch,dataset removed from the Hub,4191
+xrobotwin/viperx-300,urdf_kinematic_mismatch,dataset removed from the Hub,4200
+xrobotwin/xarm7,urdf_kinematic_mismatch,dataset removed from the Hub,4200
 xrobotwin/yumi,joint_jump_candidate,to_review,2
 xvla-soft-fold/xvla-soft-fold,joint_jump_candidate,to_review,2
